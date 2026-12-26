@@ -15,7 +15,6 @@
   @MainActor final class ReleaseDesk: ObservableObject {
     @Published var info: UpdateStatus?
     @Published var offers: [Channel: Offer] = [:]
-    @Published var hashes: [Channel: String] = [:]
     @Published var approval: Approval?
     @Published var progress: String?
     @Published var outcome: String?
@@ -34,7 +33,7 @@
     func currentVersion(_ channel: Channel) -> String {
       channel == .software
         ? (info?.software ?? Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString")
-          as? String ?? "0.5.0") : (current?.manifest.version ?? "未安装")
+          as? String ?? "0.5.1") : (current?.manifest.version ?? "未安装")
     }
     func refresh() {
       #if !AUTOSALI_MAC_CHECK
@@ -70,24 +69,19 @@
       let detail: String
       switch op {
       case "install":
-        let digest = (hashes[channel] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-          .lowercased()
-        let candidate = file?.lastPathComponent ?? (name + " " + (offers[channel]?.version ?? ""))
-        guard
-          (digest.isEmpty && !isApp && (file != nil || offers[channel]?.version == "0.1"))
-            || digest.range(of: "^[a-f0-9]{64}$", options: .regularExpression) != nil
-        else {
-          failed = true
-          outcome = "请输入可信交付清单中的完整 SHA-256，再确认安装。"
-          return
+        let policy = isApp ? "自动备份数据库，安装到新目录，保留原版。请自行启动新版。" : "仅切换本机离线研究模型，无需重启，不改变策略。"
+        if let file {
+          request.file = file.path
+          title = "核对并安装本机 " + name
+          detail = file.lastPathComponent + "\n将核对 ZIP 的 SHA-256 和兼容性。" + policy
+        } else {
+          guard let info, let offer = offers[channel], offer.canInstall(channel, on: info) else {
+            return
+          }
+          request.offer = offer
+          title = "安装 " + name + " " + offer.version + "？"
+          detail = "已核对 GitHub 发布来源。确认后将自动下载，校验 SHA-256 和兼容性。\n" + policy
         }
-        request.digest = digest
-        request.file = file?.path
-        request.offer = file == nil ? offers[channel] : nil
-        title = isApp ? "核对并安装 AutoSali" : "核对并导入 ProvMO"
-        let policy = isApp ? "核对摘要和兼容性后先备份数据库，再安装到新目录。不会自动运行。" : "仅导入离线数据。不会启用策略或改动软件。"
-        detail =
-          candidate + "\n" + (digest.isEmpty ? "只接受与固定 SHA-256 匹配的 0.1 包。" : digest) + "\n" + policy
       case "locate":
         request.file = file?.path
         title = "核对 0.3.0 目录"
@@ -123,7 +117,6 @@
           }
           if reply.ok == true && ["install", "revert"].contains(action.op) {
             offset = 0
-            hashes[action.channel] = nil
             offers[action.channel] = nil
           }
           if action.op == "install" && reply.ok != true && action.file == nil {
@@ -132,6 +125,12 @@
           if info?.damaged == true && reply.ok == true {
             failed = true
             outcome = "模型副本校验异常，已停止显示异常数据。请重新下载完整包或恢复可用副本。"
+          }
+          if action.op == "check", reply.ok == true, let offer = reply.offer,
+            let state = reply.state,
+            offer.canInstall(action.channel, on: state)
+          {
+            prepare(action.channel, "install")
           }
         } catch {
           failed = true
@@ -149,10 +148,6 @@
     private var software: Bool { channel == .software }
     private var title: String { software ? "AutoSali" : "ProvMO" }
     private var offer: Offer? { desk.offers[channel] }
-    private var hash: Binding<String> {
-      Binding(get: { desk.hashes[channel] ?? "" }, set: { desk.hashes[channel] = $0 })
-    }
-
     var body: some View {
       VStack(alignment: .leading, spacing: 16) {
         Panel(
@@ -170,40 +165,40 @@
             }
             Spacer()
             Button("检查版本") { desk.send(UpdateRequest(op: "check", channel: channel)) }
-            Button(software ? "选择软件包…" : "导入模型包…") { desk.selectFile(channel) }
           }
+          Label("发现新版后，确认一次即可自动下载、校验 SHA-256 并安装。", systemImage: "checkmark.shield")
+            .font(.caption).foregroundStyle(.secondary)
           if let offer {
-            let installed = software ? desk.info?.installed : nil
-            let newer =
-              (software || desk.current != nil)
-              && offer.newer(than: desk.currentVersion(channel)) && installed != offer.version
+            let pending = software && desk.info?.pendingSoftware == true
+            let newer = desk.info.map { offer.canInstall(channel, on: $0) } ?? false
             HStack {
               VStack(alignment: .leading, spacing: 5) {
                 Text((newer ? "发现新版  " : "仓库版本  ") + offer.version).fontWeight(.medium)
                 if let bytes = offer.bytes {
-                  Text("模型包 " + String(bytes) + " 字节").font(.caption)
+                  Text("安装包 " + String(bytes) + " 字节").font(.caption)
                 }
                 Text(offer.commit).font(.caption.monospaced()).textSelection(.enabled)
                   .foregroundStyle(.secondary)
               }
               Spacer()
-              if newer || (!software && desk.info?.model == nil) {
-                Button(software ? "下载并安装…" : "下载并导入…") {
+              if newer {
+                Button("重新确认安装…") {
                   desk.prepare(channel, "install")
                 }.buttonStyle(.borderedProminent)
               } else {
                 Tag(
-                  name: installed == offer.version && offer.version != desk.currentVersion(channel)
+                  name: pending
                     ? "已安装，待启动" : "无需更新")
               }
             }
           }
-          TextField("可信发布说明中的 SHA-256", text: hash)
-            .textFieldStyle(.roundedBorder).font(.system(.callout, design: .monospaced))
-          Text(
-            software ? "请独立核对版本包的 64 位摘要。不要使用未知来源提供的校验值。" : "ProvMO 0.1 已内置可信摘要，留空即可。其他版本需独立核对摘要。"
-          )
-          .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+          DisclosureGroup("离线安装本机 ZIP") {
+            VStack(alignment: .leading, spacing: 8) {
+              Text(software ? "自动匹配上次检查版本时核实的发布摘要。" : "自动匹配上次核实的发布摘要。ProvMO 0.1 可直接离线导入。")
+                .font(.caption).foregroundStyle(.secondary)
+              Button(software ? "选择软件包…" : "导入模型包…") { desk.selectFile(channel) }
+            }
+          }
           Divider()
           if software {
             softwareActions
@@ -249,7 +244,7 @@
       .alert(item: $desk.approval) { item in
         Alert(
           title: Text(item.title), message: Text(item.detail),
-          primaryButton: .default(Text("确认")) {
+          primaryButton: .default(Text(item.request.offer == nil ? "确认" : "确认下载安装")) {
             var request = item.request
             request.confirmed = true
             desk.send(request)

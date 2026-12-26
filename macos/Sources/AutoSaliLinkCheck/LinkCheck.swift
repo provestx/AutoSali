@@ -78,18 +78,26 @@ struct LinkCheck {
           let result = try await helper.run(UpdateRequest(op: "check", channel: channel)) {
             print($0)
           }
-          guard result.ok == true, let offer = result.offer else {
+          guard result.ok == true, let offer = result.offer,
+            offer.digest?.count == 64, (offer.bytes ?? 0) > 0
+          else {
             print(result.message ?? "版本检查失败")
             throw ClientError.mismatch
           }
           print(channel.rawValue, offer.version, offer.commit)
-          if channel == .model { install.offer = offer }
+          if channel == .model {
+            guard offer.canInstall(.model, on: status) else { throw ClientError.mismatch }
+            install.offer = offer
+          }
         }
       } else {
         install.file = zip
       }
       install.confirmed = true
       let state = try await check(install)
+      if let offer = install.offer, offer.canInstall(.model, on: state) {
+        throw ClientError.mismatch
+      }
       guard let card = state.model, card.manifest.version == "0.1",
         card.weights.count == 6, card.evaluation.blocks.count == 20,
         card.evaluation.calibration.compactMap(\.mean).count == 4,

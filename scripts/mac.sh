@@ -62,6 +62,7 @@ if [[ "$mode" == recover ]]; then
   exec "${clean[@]}" "$PWD/.venv/bin/python" -I -m autosali.updates --recover
 fi
 if [[ "$mode" == update ]]; then
-  exec "${clean[@]}" "$PWD/.venv/bin/python" -I -m autosali.updates --terminal
+  exec "${clean[@]}" PATH="$PATH:/opt/homebrew/bin:/usr/local/bin" \
+    "$PWD/.venv/bin/python" -I -m autosali.updates --terminal
 fi
 exec "${clean[@]}" "$PWD/.venv/bin/python" -I -m autosali.local "$mode"

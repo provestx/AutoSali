@@ -5,12 +5,27 @@ public struct Offer: Codable, Sendable {
   public let version, commit: String
   public let digest, manifestSha256, modelSha256: String?
   public let bytes: Int?
+  fileprivate static func numbers(_ v: String) -> [Int] {
+    let parts = v.split(separator: ".").compactMap { Int($0) }
+    return Array((parts + [0, 0, 0]).prefix(3))
+  }
   public func newer(than current: String) -> Bool {
-    func numbers(_ v: String) -> [Int] {
-      let parts = v.split(separator: ".").compactMap { Int($0) }
-      return Array((parts + [0, 0, 0]).prefix(3))
+    Self.numbers(current).lexicographicallyPrecedes(Self.numbers(version))
+  }
+
+  /// 仅在后台已核实发布信息且确有可安装版本时弹出一次确认。
+  public func canInstall(_ channel: Channel, on state: UpdateStatus) -> Bool {
+    guard let digest, digest.count == 64,
+      digest.allSatisfy({ "0123456789abcdef".contains($0) }), (bytes ?? 0) > 0
+    else { return false }
+    switch channel {
+    case .software:
+      guard !state.pendingSoftware else { return false }
+      return newer(than: state.software)
+    case .model:
+      guard let current = state.model else { return true }
+      return newer(than: current.manifest.version)
     }
-    return numbers(current).lexicographicallyPrecedes(numbers(version))
   }
 }
 public struct UpdateRequest: Encodable, Sendable {
@@ -37,6 +52,10 @@ public struct UpdateStatus: Decodable, Sendable {
   public let events: [Entry]
   public let running, canRevertModel: Bool
   public let damaged, legacy: Bool?
+  public var pendingSoftware: Bool {
+    guard let installed else { return false }
+    return Offer.numbers(software).lexicographicallyPrecedes(Offer.numbers(installed))
+  }
 }
 
 public struct UpdateReply: Decodable, Sendable {

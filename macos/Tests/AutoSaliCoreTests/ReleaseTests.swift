@@ -3,6 +3,40 @@ import Foundation
 import XCTest
 
 final class ReleaseTests: XCTestCase {
+  func testOfferRequiresValidDigestNewerVersionAndNoPendingInstall() throws {
+    func state(_ installed: String = "null") throws -> UpdateStatus {
+      let data = Data(
+        """
+        {"software":"0.5.1","installed":\(installed),"events":[],"running":false,"canRevertModel":false}
+        """.utf8)
+      return try JSONDecoder().decode(UpdateStatus.self, from: data)
+    }
+    func offer(_ version: String, _ digest: String = String(repeating: "a", count: 64)) throws
+      -> Offer
+    {
+      let data = Data(
+        """
+        {"version":"\(version)","commit":"release","bytes":120,"digest":"\(digest)"}
+        """.utf8)
+      return try JSONDecoder().decode(Offer.self, from: data)
+    }
+    let next = try offer("0.5.2")
+    XCTAssertTrue(try next.canInstall(.software, on: state()))
+    XCTAssertTrue(try next.canInstall(.software, on: state("\"0.5.0\"")))
+    XCTAssertFalse(try next.canInstall(.software, on: state("\"0.5.2\"")))
+    XCTAssertFalse(try offer("0.5.1").canInstall(.software, on: state()))
+    XCTAssertFalse(try offer("0.5.2", "invalid").canInstall(.software, on: state()))
+    XCTAssertTrue(try offer("0.1").canInstall(.model, on: state()))
+    var action = UpdateRequest(op: "install", channel: .software)
+    action.offer = next
+    XCTAssertFalse(action.confirmed)
+    action.confirmed = true
+    let json = try XCTUnwrap(
+      JSONSerialization.jsonObject(with: JSONEncoder().encode(action)) as? [String: Any])
+    XCTAssertNil(json["digest"])
+    XCTAssertEqual((json["offer"] as? [String: Any])?["digest"] as? String, next.digest)
+  }
+
   func testModelOfferRoundTripAndVersionComparison() throws {
     let data = Data(
       """
@@ -27,7 +61,7 @@ final class ReleaseTests: XCTestCase {
     for damaged in [true, false] {
       let data = Data(
         """
-        {"software":"0.5.0","events":[],"running":false,"canRevertModel":false,"damaged":\(damaged)}
+        {"software":"0.5.1","events":[],"running":false,"canRevertModel":false,"damaged":\(damaged)}
         """.utf8)
       let status = try JSONDecoder().decode(UpdateStatus.self, from: data)
       XCTAssertNil(status.model)

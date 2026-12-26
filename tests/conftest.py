@@ -1,3 +1,4 @@
+import subprocess
 from uuid import uuid4
 
 import psycopg
@@ -6,6 +7,33 @@ from psycopg import sql
 
 from autosali.settings import setting
 from autosali.store import database
+from autosali.updates import delivery
+
+
+@pytest.fixture
+def github_record(monkeypatch):
+    """用真实本机 Git 提交和树模拟 GitHub API 的已签名结果，联网联调另行执行。"""
+
+    def attach(root):
+        def record(channel):
+            def resolve(ref):
+                return subprocess.check_output(
+                    ["git", "rev-parse", ref], cwd=root, text=True
+                ).strip()
+
+            return {
+                "sha": resolve("HEAD"),
+                "author": {"id": 306046961},
+                "committer": {"id": 19864447},
+                "commit": {
+                    "tree": {"sha": resolve("HEAD^{tree}")},
+                    "verification": {"verified": True, "reason": "valid"},
+                },
+            }
+
+        monkeypatch.setattr(delivery, "github_main", record)
+
+    return attach
 
 
 @pytest.fixture
