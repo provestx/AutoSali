@@ -21,6 +21,7 @@
     @Published var failed = false
     @Published var selected = 0
     @Published var offset = 0
+    @Published var sampleID = ""
     @Published var split = "holdout24"
     var busy: Bool { progress != nil }
     var current: ProvMO? { info?.model }
@@ -33,7 +34,7 @@
     func currentVersion(_ channel: Channel) -> String {
       channel == .software
         ? (info?.software ?? Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString")
-          as? String ?? "0.5.1") : (current?.manifest.version ?? "未安装")
+          as? String ?? "0.5.2") : (current?.manifest.version ?? "未安装")
     }
     func refresh() {
       #if !AUTOSALI_MAC_CHECK
@@ -69,7 +70,8 @@
       let detail: String
       switch op {
       case "install":
-        let policy = isApp ? "自动备份数据库，安装到新目录，保留原版。请自行启动新版。" : "仅切换本机离线研究模型，无需重启，不改变策略。"
+        let restart = info?.desktop == true ? "退出后重新打开 AutoSali 即可。" : "请自行启动新版。"
+        let policy = isApp ? "自动备份数据库，安装到新目录，保留原版。" + restart : "仅切换本机离线研究模型，无需重启，不改变策略。"
         if let file {
           request.file = file.path
           title = "核对并安装本机 " + name
@@ -280,10 +282,16 @@
         HStack {
           Text("已安装  " + installed).monospacedDigit()
           Spacer()
-          Button("在访达中显示启动文件") {
-            NSWorkspace.shared.activateFileViewerSelecting([
-              URL(fileURLWithPath: path).appendingPathComponent("start.command")
-            ])
+          if desk.info?.desktop == true {
+            if installed != desk.currentVersion(.software) {
+              Text("退出后重新打开 AutoSali 即可切换版本。").foregroundStyle(.secondary)
+            }
+          } else {
+            Button("在访达中显示启动文件") {
+              NSWorkspace.shared.activateFileViewerSelecting([
+                URL(fileURLWithPath: path).appendingPathComponent("start.command")
+              ])
+            }
           }
         }
       }

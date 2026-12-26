@@ -51,7 +51,7 @@ public struct UpdateStatus: Decodable, Sendable {
   public let model, previousModel: ProvMO?
   public let events: [Entry]
   public let running, canRevertModel: Bool
-  public let damaged, legacy: Bool?
+  public let damaged, legacy, desktop: Bool?
   public var pendingSoftware: Bool {
     guard let installed else { return false }
     return Offer.numbers(software).lexicographicallyPrecedes(Offer.numbers(installed))

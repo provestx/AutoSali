@@ -5,7 +5,7 @@ umask 077
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin
 cd -P "$(dirname "$0")/.."
 case "${1:-}" in
-  public|account|api|backup|history|update|recover) mode="$1" ;;
+  public|account|api|backup|history|update|recover|desktop) mode="$1" ;;
   *) printf '请使用版本目录中的命令文件。\n' >&2; exit 2 ;;
 esac
 if [[ "${AUTOOKX_ENV-demo}" != demo || -n "${AUTOOKX_LIVE_KEY+x}${AUTOOKX_BASE_URL+x}${AUTOOKX_WS_URL+x}" ||
@@ -27,6 +27,12 @@ if [[ -f SHA256SUMS ]]; then
     printf '版本文件已变更或不完整。请重新解压到新目录。\n' >&2
     exit 1
   }
+fi
+clean=(/usr/bin/env -i HOME="$HOME" USER="$(id -un)" LOGNAME="$(id -un)" LANG=en_US.UTF-8
+  PATH="$PATH" TMPDIR="${TMPDIR:-/tmp}" AUTOSALI_ENV=demo)
+if [[ "$mode" == desktop && -x .venv/bin/python && -f .tools/desktop-ready &&
+      "$(< .tools/desktop-ready)" == "$(uname -m)" ]]; then
+  exec "${clean[@]}" "$PWD/.venv/bin/python" -I -m autosali.local desktop
 fi
 case "$(uname -m)" in
   arm64)
@@ -54,10 +60,11 @@ unzip -p "$wheel" 'uv-0.13.9.data/scripts/uv' > "$stage/uv"
 chmod 700 "$stage/uv"
 mv "$stage/uv" .tools/uv
 rmdir "$stage"
-clean=(/usr/bin/env -i HOME="$HOME" USER="$(id -un)" LOGNAME="$(id -un)" LANG=en_US.UTF-8
-  PATH="$PATH" TMPDIR="${TMPDIR:-/tmp}" AUTOSALI_ENV=demo)
 "${clean[@]}" "$PWD/.tools/uv" sync --locked --python 3.12 --managed-python --no-dev \
   --no-config --extra local --extra research
+if [[ "$mode" == desktop ]]; then
+  uname -m > .tools/desktop-ready
+fi
 if [[ "$mode" == recover ]]; then
   exec "${clean[@]}" "$PWD/.venv/bin/python" -I -m autosali.updates --recover
 fi
