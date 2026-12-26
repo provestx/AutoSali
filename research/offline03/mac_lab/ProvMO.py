@@ -1,4 +1,4 @@
-"""AutoSali · ProvMO v0.1. Research on frozen historical samples only. Python 3.10+ standard library."""
+"""AutoSali · ProvMO v0.1. 仅评估封存的历史样本。使用 Python 3.10 及以上版本的标准库。"""
 
 from __future__ import annotations
 
@@ -603,11 +603,11 @@ def _main():
     import sys
 
     cli = argparse.ArgumentParser(description=__doc__)
-    cli.add_argument("--version", default=VERSION, help="registered version ID")
+    cli.add_argument("--version", default=VERSION, help="已登记的版本号")
     tasks = cli.add_subparsers(dest="command", required=True)
-    tasks.add_parser("list", help="read registry metadata")
+    tasks.add_parser("list", help="查看注册表和摘要")
     tasks.add_parser(
-        "verify", help="check files and replay all released scores"
+        "verify", help="核对文件并复算全部评分"
     ).add_argument("--refit", action="store_true")
     for name in ("evaluate", "compare", "predict"):
         parser = tasks.add_parser(name)
@@ -615,7 +615,7 @@ def _main():
         if name == "predict":
             parser.add_argument(
                 "sample_id",
-                help="registered historical symbol and UTC day, e.g. BTC-USDT-SWAP@2024-09-01",
+                help="历史样本标识和 UTC 日期，如 BTC-USDT-SWAP@2024-09-01",
             )
     opt = cli.parse_args()
     try:
@@ -635,7 +635,7 @@ def _main():
             )
         )
     except (OSError, ValueError, TypeError, KeyError, OverflowError) as exc:
-        print("Offline verification refused.", str(exc), file=sys.stderr)
+        print("离线校验未通过。", str(exc), file=sys.stderr)
         return 2
     return 0
 

@@ -1,4 +1,4 @@
-"""Measure the read-only API in fresh Python processes, including a no-network check."""
+"""AutoSali 本机复验。在独立 Python 进程中核对只读接口并限制网络访问。"""
 
 from __future__ import annotations
 
@@ -57,9 +57,9 @@ def _trial(job):
 def check(count, require_mac=False):
     is_mac = sys.platform == "darwin" and platform.machine() == "arm64"
     if require_mac and not is_mac:
-        raise SystemExit("Local Apple Silicon macOS required for this check.")
+        raise SystemExit("本项需 Apple Silicon Mac 原生环境。")
     if sys.version_info < (3, 10):  # noqa: UP036
-        raise SystemExit("Use Python 3.10 or newer.")
+        raise SystemExit("需使用 Python 3.10 或更新版本。")
     report = {
         "python": platform.python_version(),
         "system": platform.system(),

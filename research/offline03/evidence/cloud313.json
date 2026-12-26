@@ -1,0 +1,60 @@
+{
+  "jobs": {
+    "evaluation": {
+      "max_rss_bytes": 21979136,
+      "median_s": 0.130337,
+      "trials": [
+        {
+          "cpu_s": 0.130325,
+          "result_sha256": "6d134ed8835df9ac2293d7942e4b799bbe33e35c56c8d0addb94adca65d76b20",
+          "rss_bytes": 21979136,
+          "time_s": 0.130337
+        }
+      ]
+    },
+    "one": {
+      "max_rss_bytes": 20770816,
+      "median_s": 0.062107,
+      "trials": [
+        {
+          "cpu_s": 0.062107,
+          "result_sha256": "09286119e1c63c385eff6111b2121a463b7da0424f973b1b17b05c300939bb46",
+          "rss_bytes": 20770816,
+          "time_s": 0.062107
+        }
+      ]
+    },
+    "retrain": {
+      "max_rss_bytes": 38518784,
+      "median_s": 2.474927,
+      "trials": [
+        {
+          "byte_match": true,
+          "cpu_s": 2.463226,
+          "result_sha256": "d264809b4f6ce6d242644e7f20022219fd04a77bfc042ee60bd1edf3532e3ffa",
+          "rss_bytes": 38518784,
+          "time_s": 2.474927
+        }
+      ]
+    },
+    "verify": {
+      "max_rss_bytes": 36614144,
+      "median_s": 0.415333,
+      "trials": [
+        {
+          "cpu_s": 0.415314,
+          "result_sha256": "adf2f4f64fbc131eac2f947d86a99c42a465530ae4e31e3c9c3dce9beaa15d65",
+          "rss_bytes": 36614144,
+          "time_s": 0.415333
+        }
+      ]
+    }
+  },
+  "machine": "x86_64",
+  "measure": "fresh interpreter process per call, timer includes import and validation, excludes Python startup",
+  "native_apple_silicon": false,
+  "network_guard": true,
+  "python": "3.13.5",
+  "repeat": 1,
+  "system": "Linux"
+}
