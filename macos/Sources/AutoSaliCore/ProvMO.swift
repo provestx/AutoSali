@@ -1,6 +1,6 @@
 import Foundation
 
-/// 研究线清单的只读投影。没有预测、策略或委托入口。
+/// 来自本机已校验副本的只读投影。只展示封存样本，不参与策略或委托。
 public struct ProvMO: Decodable, Sendable {
   public struct Artifact: Decodable, Sendable {
     public let sha256: String
@@ -76,6 +76,13 @@ public struct ProvMO: Decodable, Sendable {
     }
   }
 
+  public struct Replay: Decodable, Sendable {
+    public let sampleId: String
+    public let count: Int
+    public let up: Bool
+    public let probability, brier, referenceBrier: Double
+  }
+  public let replay: Replay
   public let manifest: Manifest
   public let model: Coefficients
   public let evaluation: Evidence
@@ -89,10 +96,6 @@ public struct ProvMO: Decodable, Sendable {
   public static let sections = [
     ("fit24", "训练"), ("validation24", "验证"), ("holdout24", "保留期"), ("forward26", "时间外推"),
   ]
-  public static var source: URL? {
-    Bundle.main.url(forResource: "ProvMO-0.1.model", withExtension: "json")
-      ?? Bundle.module.url(forResource: "ProvMO-0.1.model", withExtension: "json")
-  }
   public func checked() throws -> Self {
     guard manifest.scope == "offline_history_only", model.purpose == manifest.scope,
       manifest.name == "ProvMO", manifest.product == "AutoSali",
@@ -100,21 +103,15 @@ public struct ProvMO: Decodable, Sendable {
       manifest.compatible.adapter == "research-only",
       model.version == manifest.version, model.features == manifest.features,
       weights.count == model.features.count, Set(model.features).count == weights.count,
-      weights.count == model.weights.count, (1...4096).contains(weights.count),
+      weights.count == model.weights.count, weights.count == 6,
+      (0...1).contains(replay.probability), replay.count == evaluation.eligible,
+      abs(replay.brier - evaluation.candidate.brier) <= 1e-10,
+      abs(replay.referenceBrier - evaluation.trainingRate.brier) <= 1e-10,
       model.scale.count == weights.count, model.center.count == weights.count,
       model.scale.allSatisfy({ $0 > 0 }), evaluation.part == "holdout24",
       evaluation.candidate.n == manifest.evaluation["holdout24"]?.usable,
       Self.sections.allSatisfy({ manifest.evaluation[$0.0] != nil })
     else { throw ClientError.mismatch }
     return self
-  }
-  public static func reference() throws -> Self {
-    guard
-      let url = Bundle.main.url(forResource: "ProvMO", withExtension: "json")
-        ?? Bundle.module.url(forResource: "ProvMO", withExtension: "json")
-    else { throw ClientError.unavailable }
-    let decoder = JSONDecoder()
-    decoder.keyDecodingStrategy = .convertFromSnakeCase
-    return try decoder.decode(Self.self, from: Data(contentsOf: url)).checked()
   }
 }

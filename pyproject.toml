@@ -1,6 +1,6 @@
 [project]
 name = "autosali"
-version = "0.4.0"
+version = "0.5.0"
 description = "OKX 全球站模拟环境只读接入、离线风控与组合研究"
 requires-python = ">=3.12"
 dependencies = [

@@ -3,16 +3,37 @@ import Foundation
 import XCTest
 
 final class ReleaseTests: XCTestCase {
-  func testModelEvidence() throws {
-    let m = try ProvMO.reference()
-    XCTAssertEqual(m.weights.count, 6)
-    XCTAssertEqual(m.manifest.version, "0.1")
-    XCTAssertEqual(m.evaluation.blocks.count, 20)
-    XCTAssertEqual(m.evaluation.calibration.compactMap(\.mean).count, 4)
-    XCTAssertEqual(m.evaluation.candidate.errorCount, 1503)
-    XCTAssertGreaterThan(try XCTUnwrap(m.manifest.evaluation["holdout24"]).delta, 0)
-    XCTAssertGreaterThan(try XCTUnwrap(m.manifest.evaluation["forward26"]).delta, 0)
-    XCTAssertEqual(try Data(contentsOf: XCTUnwrap(ProvMO.source)).count, 1089)
+  func testModelOfferRoundTripAndVersionComparison() throws {
+    let data = Data(
+      """
+      {"version":"0.10","commit":"abc","bytes":120,"digest":"zip",
+       "manifestSha256":"manifest","modelSha256":"model"}
+      """.utf8)
+    let decoder = JSONDecoder()
+    decoder.keyDecodingStrategy = .convertFromSnakeCase
+    let offer = try decoder.decode(Offer.self, from: data)
+    XCTAssertTrue(offer.newer(than: "0.9.5"))
+    XCTAssertFalse(offer.newer(than: "0.10.0"))
+    var install = UpdateRequest(op: "install", channel: .model)
+    install.offer = offer
+    let dict = try XCTUnwrap(
+      JSONSerialization.jsonObject(with: JSONEncoder().encode(install)) as? [String: Any])
+    XCTAssertEqual(dict["confirmed"] as? Bool, false)
+    XCTAssertEqual(
+      dict["offer"] as? NSDictionary, try JSONSerialization.jsonObject(with: data) as? NSDictionary)
+  }
+
+  func testEmptyAndDamagedModelStates() throws {
+    for damaged in [true, false] {
+      let data = Data(
+        """
+        {"software":"0.5.0","events":[],"running":false,"canRevertModel":false,"damaged":\(damaged)}
+        """.utf8)
+      let status = try JSONDecoder().decode(UpdateStatus.self, from: data)
+      XCTAssertNil(status.model)
+      XCTAssertEqual(status.damaged, damaged)
+      XCTAssertFalse(status.canRevertModel)
+    }
   }
 
   func testLegacyHomeAndConflicts() throws {

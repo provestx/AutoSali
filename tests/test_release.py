@@ -85,7 +85,7 @@ def test_merged_repository_software_is_independent_of_research(tmp_path, monkeyp
     git("init", "-b", delivery.BRANCH["software"])
     commit()
     monkeypatch.setattr(release, "ROOT", root)
-    monkeypatch.setattr(delivery, "REMOTE", root.as_uri())
+    monkeypatch.setitem(delivery.REMOTE, "software", root.as_uri())
     label, items = release.committed()
     assert set(items) == paths | {"SOURCE_COMMIT.txt"}
     assert manager.inventory(root) == sha(manifest(items))

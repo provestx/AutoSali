@@ -3,6 +3,8 @@ import Foundation
 public enum Channel: String, Codable, Sendable { case software, model }
 public struct Offer: Codable, Sendable {
   public let version, commit: String
+  public let digest, manifestSha256, modelSha256: String?
+  public let bytes: Int?
   public func newer(than current: String) -> Bool {
     func numbers(_ v: String) -> [Int] {
       let parts = v.split(separator: ".").compactMap { Int($0) }
@@ -14,7 +16,7 @@ public struct Offer: Codable, Sendable {
 public struct UpdateRequest: Encodable, Sendable {
   public let op: String
   public let channel: Channel
-  public var file, digest: String?
+  public var file, digest, sample: String?
   public var offer: Offer?
   public var confirmed = false
   public init(op: String, channel: Channel) {
@@ -71,7 +73,14 @@ public struct UpdateClient: Sendable {
       var environment = ProcessInfo.processInfo.environment.filter {
         ["USER", "LOGNAME", "HOME", "TMPDIR", "LANG", "XDG_RUNTIME_DIR"].contains($0.key)
       }
-      environment["PATH"] = "/usr/bin:/bin:/usr/sbin:/sbin"
+      if request.op == "check" || (request.op == "install" && request.file == nil) {
+        let network = ["HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR"]
+        for (key, value) in ProcessInfo.processInfo.environment
+        where network.contains(key.uppercased()) {
+          environment[key] = value
+        }
+      }
+      environment["PATH"] = "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin"
       environment["AUTOSALI_ENV"] = "demo"
       environment["AUTOSALI_HOME"] = home.path
       process.environment = environment

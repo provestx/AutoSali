@@ -35,7 +35,7 @@
               title: "ProvMO  " + card.manifest.version,
               detail: "未来 24 小时上涨概率  /  池化二元逻辑回归  /  L2 正则化")
             Tag(name: "仅离线研究", tint: Style.violet)
-            Tag(name: desk.info?.model == nil ? "冻结摘要" : "本机副本")
+            Tag(name: "已校验本机副本")
           }
           Picker("模型信息", selection: $desk.selected) {
             Text("模型卡").tag(0)
@@ -45,14 +45,21 @@
           }.pickerStyle(.segmented).labelsHidden()
           switch desk.selected {
           case 1: CoefficientsView(card: card, offset: $desk.offset)
-          case 2: EvaluationView(card: card, split: $desk.split)
+          case 2:
+            ReplayView(card: card, desk: desk)
+            EvaluationView(card: card, split: $desk.split)
           case 3:
             UpdateControls(desk: desk, channel: .model)
             ComparisonView(card: card, previous: desk.previous)
           default: ModelSummary(card: card, path: desk.info?.modelPath)
           }
         } else {
-          Label("研究摘要未通过核对，请检查模型包。", systemImage: "exclamationmark.triangle")
+          Heading(title: "ProvMO", detail: "本机离线研究  /  模型与软件分别更新")
+          Panel(desk.info?.damaged == true ? "模型校验未通过" : "安装模型后即可离线查看") {
+            Text("点击“检查版本”，从GitHub 的 ProvMO 仓库下载并导入。已有 ZIP 时可直接导入，无需解压。")
+            Text("安装后可核对权重、评估与历史样本。模型不会启用策略或发送订单。")
+              .foregroundStyle(.secondary)
+          }
           UpdateControls(desk: desk, channel: .model)
         }
       }.onAppear { desk.refresh() }
@@ -134,11 +141,16 @@
         DetailRow("数据快照", m.lineage.snapshotSha256)
         DetailRow("训练提交", m.lineage.trainingCommit)
         DetailRow("评估提交", m.lineage.evaluationCommit)
-        if let url = path.map({ URL(fileURLWithPath: $0) }) ?? ProvMO.source {
+        if let path {
+          let url = URL(fileURLWithPath: path)
           Button("在访达中查看真实模型文件") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
         }
       }
       Panel("研究局限") {
+        if m.version == "0.1" {
+          Text("0.1 在验证、保留和外推区间的概率误差均高于固定基准，尚未证明预测优势或盈利。")
+            .foregroundStyle(Style.amber).fixedSize(horizontal: false, vertical: true)
+        }
         Text(
           "模型按小时历史数据构造每日样本，只预测方向概率。时间外推同时改变市场时期与合约构成。历史评估没有模拟滑点、手续费和仓位执行，不能换算成收益。研究线其他规则的资金曲线不属于 ProvMO。"
         )
@@ -207,6 +219,40 @@
         DetailRow("标准化", "按训练集均值和标准差归一化，截断至 ±" + String(card.model.clip) + "。")
         DetailRow("输出", card.model.output + "  ·  0 到 1 的概率，缺少合格输入时为空。")
         DetailRow("标签", "t+23 小时收盘价严格高于 t 时刻开盘价记为上涨，相等时记为未上涨。")
+      }
+    }
+  }
+
+  private struct ReplayView: View {
+    let card: ProvMO
+    @ObservedObject var desk: ReleaseDesk
+    @State private var sample = ""
+
+    var body: some View {
+      let output = card.replay
+      Panel("本机离线推理", "只读取包内保留期的历史样本。预测使用 25 根收盘价，标签用于事后核对。") {
+        DetailRow("样本", output.sampleId)
+        DetailRow(
+          "24 小时上涨概率", Style.percent(output.probability) + (output.up ? "  ·  实际上涨" : "  ·  实际未上涨"))
+        DetailRow(
+          "本机复算",
+          String(output.count) + " 行  ·  Brier " + decimal(output.brier)
+            + "  ·  基准 " + decimal(output.referenceBrier))
+        HStack {
+          TextField("合约@日期，例如 BTC-USDT-SWAP@2024-09-01", text: $sample)
+            .textFieldStyle(.roundedBorder)
+          Button("离线计算") {
+            var request = UpdateRequest(op: "predict", channel: .model)
+            request.digest = card.digest
+            request.sample = sample.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+            desk.send(request)
+          }.disabled(sample.isEmpty || desk.busy)
+        }
+        if let label = desk.progress {
+          Text(label).foregroundStyle(.secondary)
+        } else if desk.failed, let outcome = desk.outcome {
+          Text(outcome).foregroundStyle(Style.amber)
+        }
       }
     }
   }

@@ -27,7 +27,8 @@ def perform(request):
         manager = Manager(home, Path.cwd(), lambda s: emit(step=s))
         try:
             message, offer = manager.execute(request)
-            emit(ok=True, message=message, offer=offer, state=manager.report())
+            sample = request["sample"] if request["op"] == "predict" else None
+            emit(ok=True, message=message, offer=offer, state=manager.report(sample=sample))
             return 0
         except Exception as exc:  # noqa: BLE001  未知异常均折叠，禁止输出远端内容
             message = (
@@ -35,8 +36,9 @@ def perform(request):
                 if isinstance(exc, Rejected)
                 else "操作未完成。请核查压缩包、可用空间、文件权限及安装版本。"
             )
-            with suppress(OSError, ValueError):
-                manager.commit(channel, "操作未完成 · " + message)
+            if request.get("op") not in ("status", "predict"):
+                with suppress(OSError, ValueError):
+                    manager.commit(channel, "操作未完成 · " + message)
             emit(ok=False, message=message, state=manager.report())
             return 1
 

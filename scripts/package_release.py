@@ -27,8 +27,6 @@ STANDALONE = {
 DATA = {
     "macos/Sources/AutoSaliCore/Resources/review.json",
     "macos/Scripts/Info.plist",
-    "macos/Sources/AutoSaliCore/Resources/ProvMO.json",
-    "macos/Sources/AutoSaliCore/Resources/ProvMO-0.1.model.json",
     "src/autosali/okx/reviewed_notices.json",
 }
 

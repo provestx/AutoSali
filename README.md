@@ -2,21 +2,21 @@
 
 面向 OKX 全球站独立模拟子账户的 USDT 本位永续合约研究系统。Python 后台负责只读接入、行情和离线账本，PostgreSQL 保存可回放记录，SwiftUI 管理端单独运行。
 
-**当前为 AutoSali 0.4.0 原生管理与离线研究版。第一阶段尚缺真实模拟专户验收。** 网络适配器只发往模拟环境的只读接口。仓库不包含交易所写入客户端，不会在后台发送订单、改杠杆、取消保护、切换到实盘或自动启用研究参数。
+**当前为 AutoSali 0.5.0 原生管理与离线研究版。第一阶段尚缺真实模拟专户验收。** 网络适配器只发往模拟环境的只读接口。仓库不包含交易所写入客户端，不会在后台发送订单、改杠杆、取消保护、切换到实盘或自动启用研究参数。
 
 [开发进度](DEVELOPMENT.md) · [系统架构](ARCHITECTURE.md) · [验收与故障处置](docs/运行与验收.md) · [研究结果](docs/组合研究.md) · [Mac 验收](macos/README.md) · [版本记录](CHANGELOG.md)
 
 ## 新版入口
 
-- **ProvMO** 查看研究线提供的真实模型卡、特征系数、验证误差和校准曲线，单独管理离线模型包。随附冻结摘要，不需要账户。
-- **更新中心** 检查软件版本、备份本机库、核对摘要后并排安装、停止后台和回退。不会运行刚下载的脚本。
+- **ProvMO** 从 [独立模型仓库](https://github.com/provestx/ProvMO) 获取纯数据包，查看真实权重、评估和校准曲线，按历史样本离线推理。首次打开可直接检查版本或导入 ZIP，不需要交易账户。
+- **更新中心** 从 AutoSali 的 main 检查软件版本、备份本机库、核对摘要后并排安装、停止后台和回退。不会运行刚下载的脚本。
 - [更新与迁移约定](docs/更新与迁移.md) · [ProvMO 数据说明](docs/ProvMO.md) · [本轮验收](docs/验收记录.md)
 
 ## 在 Mac 上开始
 
 [安装、模拟 API 配置与更新](docs/Mac使用与更新.md) · [本轮交接清单](DEVELOPMENT.md)
 
-使用 macOS 14 及以上和带 Swift 5.10 以上版本的开发工具。将本版 ZIP 解压至新目录。在访达双击根目录的 `start.command`。首次需联网。脚本核对包内文件，自动准备 Python、专用 PostgreSQL、独立后台和 SwiftUI 应用。保持终端开启，按 Control+C 停止。
+使用 macOS 14 及以上和带 Swift 5.10 以上版本的开发工具。先备份并停止旧版后台，核对 SHA-256，再将 AutoSali-0.5.0.zip 解压至新目录。在访达双击根目录的 `start.command`。首次需联网。脚本核对包内文件，自动准备 Python、专用 PostgreSQL、独立后台和 SwiftUI 应用。保持终端开启，按 Control+C 停止。
 
 - 无密钥即可使用“总览 → 发单准备”“币池评分 → 本轮观察”“风险与演练 → 运行双向检查”。在交易所执行的订单数为零。
 - 只读模拟专户可选。停掉原后台，用 `api.command` 在本机配置，再用 `account.command` 启动。禁止使用实盘 API，切勿分享凭证。
@@ -37,7 +37,7 @@ uv run --locked --extra local --extra research autosali replay
 uv run --locked --extra local --extra research autosali probe
 ```
 
-未设置专用测试库时，pytest 会跳过 PostgreSQL 集成用例。完整测试请固定 Python 3.12，并保留 `--extra local --extra research`。安装 Swift 后可用 `uv run --locked --extra local --extra research python scripts/verify_link.py` 创建临时数据库并串联测试。CLI 的 `--help` 列出全部命令。退出码 0 表示本次命令完成，1 表示运行失败或存在待核实项，2 表示参数或环境被拒绝。退出码不能授权交易。
+未设置专用测试库时，pytest 会跳过 PostgreSQL 集成用例。完整测试请固定 Python 3.12，并保留 `--extra local --extra research`。安装 Swift 后可用 `uv run --locked --extra local --extra research python scripts/verify_link.py` 创建临时数据库并串联测试。附加 `--model /path/to/ProvMO-0.1.zip` 验证本机模型或 `--github` 核对两仓与在线下载。CLI 的 `--help` 列出全部命令。退出码 0 表示本次命令完成，1 表示运行失败或存在待核实项，2 表示参数或环境被拒绝。退出码不能授权交易。
 
 ## 数据库与后台
 

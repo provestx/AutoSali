@@ -1,4 +1,4 @@
-"""向私有仓库请求数据。只使用独立的临时裸库，不检出或运行远端代码。"""
+"""向 GitHub 仓库请求数据。只使用独立的临时裸库，不检出或运行远端代码。"""
 
 import os
 import re
@@ -7,15 +7,35 @@ import tempfile
 import tomllib
 from pathlib import Path
 
-from autosali.settings import LEGACY, PREFIX, Rejected
+from autosali.settings import Rejected
 
 from .archive import RESEARCH_PREFIX, write
-from .payload import MAX, require, safe_name, version
+from .payload import MAX, decode, require, safe_name, sha, version
 
-REMOTE = "https://github.com/provestx/autookx.git"
-BRANCH = {"software": "dev/mac-backend", "model": "research/offline-okx-03"}
-RELEASES = "research/offline03/releases"
-MODEL_NAME = re.compile(r"ProvMO-([0-9.]+)\.zip")
+REMOTE = {
+    "software": "https://github.com/provestx/AutoSali.git",
+    "model": "https://github.com/provestx/ProvMO.git",
+}
+BRANCH = {"software": "main", "model": "main"}
+
+
+def release_index(raw):
+    index = decode(raw)
+    require(
+        isinstance(index, dict)
+        and set(index)
+        == {"schema", "version", "bytes", "sha256", "manifest_sha256", "model_sha256"}
+        and index["schema"] == "provmo.release.v1"
+        and type(index["bytes"]) is int
+        and 0 < index["bytes"] <= MAX
+        and version(index["version"]) >= version("0.1")
+        and all(
+            isinstance(index[key], str) and re.fullmatch("[0-9a-f]{64}", index[key])
+            for key in ("sha256", "manifest_sha256", "model_sha256")
+        ),
+        "ProvMO 发布索引不兼容",
+    )
+    return index
 
 
 def fetch(channel, requested=None):
@@ -25,12 +45,23 @@ def fetch(channel, requested=None):
         root = Path(folder)
 
         def git(*args):
-            env = {
-                k: v
-                for k, v in os.environ.items()
-                if not k.startswith((PREFIX, LEGACY, "GIT_", "PG"))
+            # HTTPS 认证交给本机 Git 和已配置的钥匙串助手。绝不接收用户输入的远端或凭证。
+            keep = {
+                "HOME",
+                "USER",
+                "LOGNAME",
+                "PATH",
+                "TMPDIR",
+                "LANG",
+                "XDG_CONFIG_HOME",
+                "HTTPS_PROXY",
+                "HTTP_PROXY",
+                "NO_PROXY",
+                "SSL_CERT_FILE",
+                "SSL_CERT_DIR",
             }
-            env.update(GIT_TERMINAL_PROMPT="0", GIT_LFS_SKIP_SMUDGE="1", GIT_CONFIG_NOSYSTEM="1")
+            env = {k: v for k, v in os.environ.items() if k.upper() in keep}
+            env.update(GIT_TERMINAL_PROMPT="0", GIT_LFS_SKIP_SMUDGE="1", GCM_INTERACTIVE="never")
             try:
                 return subprocess.run(
                     [
@@ -39,6 +70,8 @@ def fetch(channel, requested=None):
                         "core.hooksPath=/dev/null",
                         "-c",
                         "fetch.recurseSubmodules=false",
+                        "-c",
+                        "http.followRedirects=false",
                         *args,
                     ],
                     cwd=root,
@@ -51,11 +84,13 @@ def fetch(channel, requested=None):
                 ).stdout
             except (OSError, subprocess.SubprocessError):
                 raise Rejected(
-                    "未能读取 GitHub 私有仓库，请检查网络与 Git 授权，或选择本机 ZIP"
+                    "未能读取 "
+                    + REMOTE[channel].split("/")[-1].removesuffix(".git")
+                    + " GitHub 仓库，请检查网络与 Git HTTPS 授权，或选择本机 ZIP"
                 ) from None
 
         git("init", "--bare", "-q")
-        git("remote", "add", "origin", REMOTE)
+        git("remote", "add", "origin", REMOTE[channel])
         options = ["--filter=blob:none"] if channel == "model" or requested is None else []
         git(
             "fetch",
@@ -68,30 +103,45 @@ def fetch(channel, requested=None):
         )
         commit = git("rev-parse", "FETCH_HEAD").decode().strip()
         require(re.fullmatch("[0-9a-f]{40}", commit))
+
+        def blob(path, limit):
+            # 路径由本机决定，拒绝符号链接、子模块和超限对象。
+            row = git("ls-tree", "-z", commit, "--", path)
+            require(row.startswith(b"100644 blob ") and row.count(b"\0") == 1)
+            target = f"{commit}:{path}"
+            size = int(git("cat-file", "-s", target))
+            require(0 < size <= limit)
+            data = git("cat-file", "blob", target)
+            require(len(data) == size)
+            return data
+
         if channel == "model":
-            choices = {}
-            for filename in (
-                git("ls-tree", "-z", "--name-only", commit + ":" + RELEASES).decode().split("\0")
-            ):
-                match = MODEL_NAME.fullmatch(filename)
-                if match:
-                    value = match.group(1)
-                    choices[version(value)] = value
-            require(choices, "研究线尚无可用模型包")
-            latest = choices[max(choices)]
+            index = release_index(blob("releases/current.json", 4096))
+            latest = index["version"]
         else:
-            spec = tomllib.loads(git("show", commit + ":pyproject.toml").decode())
+            spec = tomllib.loads(blob("pyproject.toml", 128 * 1024).decode())
             require(spec["project"]["name"] == "autosali", "远程产品标识不匹配")
             latest = spec["project"]["version"]
             version(latest)
+            require(len(latest.split(".")) == 3, "软件版本格式不兼容")
         offer = {"version": latest, "commit": commit}
+        if channel == "model":
+            offer.update(
+                digest=index["sha256"],
+                bytes=index["bytes"],
+                manifestSha256=index["manifest_sha256"],
+                modelSha256=index["model_sha256"],
+            )
         if requested is None:
             return offer
         require(requested == offer, "远程版本已变更，请重新检查并核对摘要")
         if channel == "model":
-            target = f"{commit}:{RELEASES}/ProvMO-{latest}.zip"
-            require(0 < int(git("cat-file", "-s", target)) <= MAX)
-            return git("cat-file", "blob", target)
+            raw = blob(f"releases/ProvMO-{latest}.zip", offer["bytes"])
+            require(
+                len(raw) == offer["bytes"] and sha(raw) == offer["digest"],
+                "ProvMO 数据包与发布索引不一致",
+            )
+            return raw
 
         # 只使用已安装的打包逻辑。远端文件当成字节读取，不导入远程模块。
         items = {}
