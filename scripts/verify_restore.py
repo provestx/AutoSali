@@ -6,7 +6,7 @@ import psycopg
 
 from autosali.ledger.repository import load
 from autosali.okx.wire import Rejected
-from autosali.settings import setting
+from autosali.settings import required
 from autosali.store import select_path
 
 
@@ -47,4 +47,4 @@ def verify(dsn: str) -> dict:
 
 
 if __name__ == "__main__":
-    print(json.dumps(verify(setting("AUTOSALI_RESTORE_DSN", "")), ensure_ascii=False, indent=2))
+    print(json.dumps(verify(required("RESTORE_DSN")), ensure_ascii=False, indent=2))

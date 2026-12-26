@@ -27,6 +27,9 @@ if [[ "${1:-}" == "--verify" ]]; then
     plutil -replace CFBundleIdentifier -string local.autosali.verify "$app/Contents/Info.plist"
 fi
 install -m 644 Sources/AutoSaliCore/Resources/review.json "$app/Contents/Resources/review.json"
+for asset in ProvMO.json ProvMO-0.1.model.json; do
+    install -m 644 "Sources/AutoSaliCore/Resources/$asset" "$app/Contents/Resources/$asset"
+done
 xcrun swift Scripts/make-icon.swift "$out/AppIcon.iconset"
 iconutil --convert icns --output "$app/Contents/Resources/AppIcon.icns" "$out/AppIcon.iconset"
 plutil -lint "$app/Contents/Info.plist"

@@ -42,3 +42,10 @@ def data_home():
             raise Rejected("同时存在新旧数据目录，请先核对，未自动合并或切换")
         return previous
     return current
+
+
+def required(key: str):
+    value = setting(key)
+    if not value:
+        raise Rejected("缺少必要的本机配置 " + PREFIX + key)
+    return value

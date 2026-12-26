@@ -5,7 +5,7 @@ umask 077
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin
 cd -P "$(dirname "$0")/.."
 case "${1:-}" in
-  public|account|api|backup|history) mode="$1" ;;
+  public|account|api|backup|history|update|recover) mode="$1" ;;
   *) printf '请使用版本目录中的命令文件。\n' >&2; exit 2 ;;
 esac
 if [[ "${AUTOOKX_ENV-demo}" != demo || -n "${AUTOOKX_LIVE_KEY+x}${AUTOOKX_BASE_URL+x}${AUTOOKX_WS_URL+x}" ||
@@ -58,4 +58,10 @@ clean=(/usr/bin/env -i HOME="$HOME" USER="$(id -un)" LOGNAME="$(id -un)" LANG=en
   PATH="$PATH" TMPDIR="${TMPDIR:-/tmp}" AUTOSALI_ENV=demo)
 "${clean[@]}" "$PWD/.tools/uv" sync --locked --python 3.12 --managed-python --no-dev \
   --no-config --extra local --extra research
+if [[ "$mode" == recover ]]; then
+  exec "${clean[@]}" "$PWD/.venv/bin/python" -I -m autosali.updates --recover
+fi
+if [[ "$mode" == update ]]; then
+  exec "${clean[@]}" "$PWD/.venv/bin/python" -I -m autosali.updates --terminal
+fi
 exec "${clean[@]}" "$PWD/.venv/bin/python" -I -m autosali.local "$mode"

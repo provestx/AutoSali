@@ -19,7 +19,12 @@ LEGACY_SERVICE = "local.autookx.demo.readonly"
 
 def service():
     # 旧安装保留同一条目。绝不在两个账户之间静默回退。
-    return LEGACY_SERVICE if data_home().name == LEGACY_DIR else SERVICE
+    home = data_home()
+    return (
+        LEGACY_SERVICE
+        if home.name == LEGACY_DIR or (home / "legacy-storage").is_file()
+        else SERVICE
+    )
 
 
 SLOT = "demo-v1"

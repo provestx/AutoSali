@@ -45,3 +45,8 @@ line-length = 100
 
 [tool.ruff.lint]
 extend-select = ["I"]
+
+[tool.autosali]
+storage = 1
+postgres = 16
+control = 1

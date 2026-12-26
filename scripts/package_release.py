@@ -4,12 +4,12 @@ import hashlib
 import io
 import json
 import plistlib
-import stat
 import subprocess
 import tarfile
 import tomllib
 from pathlib import Path, PurePosixPath
-from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
+
+from autosali.updates.archive import write
 
 ROOT = Path(__file__).resolve().parents[1]
 STANDALONE = {
@@ -22,10 +22,13 @@ STANDALONE = {
     "update.command",
     "history.command",
     "backup.command",
+    "recover.command",
 }
 DATA = {
     "macos/Sources/AutoSaliCore/Resources/review.json",
     "macos/Scripts/Info.plist",
+    "macos/Sources/AutoSaliCore/Resources/ProvMO.json",
+    "macos/Sources/AutoSaliCore/Resources/ProvMO-0.1.model.json",
     "src/autosali/okx/reviewed_notices.json",
 }
 
@@ -83,22 +86,6 @@ def committed():
         raise ValueError("前后端版本不同")
     items["SOURCE_COMMIT.txt"] = (revision + "\n").encode()
     return f"AutoSali-{version}", items
-
-
-def write(folder, name, items):
-    folder.mkdir(parents=True, exist_ok=True)
-    destination = folder / f"{name}.zip"
-    manifest = "".join(
-        f"{hashlib.sha256(data).hexdigest()}  {path}\n" for path, data in sorted(items.items())
-    ).encode()
-    with ZipFile(destination, "x") as archive:
-        for path, data in sorted({**items, "SHA256SUMS": manifest}.items()):
-            info = ZipInfo(f"{name}/{path}", date_time=(2026, 12, 26, 18, 0, 0))
-            info.create_system = 3
-            mode = 0o755 if path.endswith((".sh", ".command")) else 0o644
-            info.external_attr = (stat.S_IFREG | mode) << 16
-            archive.writestr(info, data, compress_type=ZIP_DEFLATED, compresslevel=9)
-    return destination
 
 
 if __name__ == "__main__":

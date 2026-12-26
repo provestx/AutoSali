@@ -101,7 +101,11 @@ def cluster(home, *, maintenance=False):
     if marker.is_symlink():
         raise Rejected("版本记录异常，未操作数据库")
     old = marker.read_text().strip() if marker.is_file() else None
-    if old and tuple(map(int, old.split("."))) > tuple(map(int, VERSION.split("."))):
+    if (
+        not maintenance
+        and old
+        and tuple(map(int, old.split("."))) > tuple(map(int, VERSION.split(".")))
+    ):
         raise Rejected("数据库已由更新版本使用，禁止旧程序自动降级")
     if not data.exists():
         if old or maintenance:
@@ -159,6 +163,8 @@ def cluster(home, *, maintenance=False):
                 backup(home, dsn)
             with database(dsn):
                 pass
+            if dbname == OLD_DB and not (home / "legacy-storage").exists():
+                (home / "legacy-storage").touch(mode=0o600, exist_ok=False)
             if old != VERSION:
                 write_marker(home, VERSION)
         yield dsn
@@ -176,7 +182,7 @@ def child(role):
             from .vault import keychain, load
 
             keys = load(keychain())
-        asyncio.run(serve(dsn, home / "history", home / "reports", keys=keys))
+        asyncio.run(serve(dsn, home / "history", home / "reports", keys=keys, managed=True))
     elif role == "observer":
         from .observer import observe
 
@@ -306,6 +312,8 @@ def run(mode):
                 print("停止请在本终端按 Ctrl+C。实盘和模拟盘发单均未启用。", flush=True)
                 while all(p.poll() is None for p in procs):
                     time.sleep(1)
+                if procs[0].returncode == 0:
+                    return
                 raise Rejected("后台进程意外退出，服务已停止，请核对终端提示")
 
 

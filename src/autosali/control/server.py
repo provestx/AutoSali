@@ -54,6 +54,8 @@ class Control:
         self.reports = reports
         self.archive = archive
         self.journal = Journal(conn)
+        self.stopping = False
+        self.managed = False
         self.account = None
         self.challenge = None
         self.task = None
@@ -164,6 +166,17 @@ class Control:
             note = getattr(self.account, "note", "未连接，运行 API 配置向导后用专户只读模式启动")
             data["checks"] = readiness(data, note)
             return {"data": data}
+        if cmd == "stopLocal":
+            if (
+                not self.managed
+                or req != {"op": "stopLocal", "confirmed": True}
+                or req.get("confirmed") is not True
+            ):
+                raise Rejected("停止请求不属于本机套件")
+            if self.task and not self.task.done():
+                raise Rejected("研究任务尚在运行，完成后再停止")
+            self.stopping = True
+            return {"message": "正在停止本机套件"}
         if cmd == "drill":
             if set(req) != {"op"}:
                 raise Rejected("演练不接受自定义仓位或账户")
@@ -266,10 +279,11 @@ class Control:
             await writer.wait_closed()
 
 
-async def serve(dsn: str, archive: Path, reports: Path, *, keys=None):
+async def serve(dsn: str, archive: Path, reports: Path, *, keys=None, managed=False):
     path = directory() / "control.sock"
     with database(dsn) as conn, Lease(conn, SCOPE) as lease:
         control = Control(conn, lease, reports, archive)
+        control.managed = managed
         if path.exists() or path.is_symlink():
             if path.is_symlink() or not path.is_socket():
                 raise Rejected("控制路径已有非套接字文件")
@@ -289,7 +303,7 @@ async def serve(dsn: str, archive: Path, reports: Path, *, keys=None):
             account_task = asyncio.create_task(control.account.run())
         try:
             async with server:
-                while True:
+                while not control.stopping:
                     lease.heartbeat()
                     await asyncio.sleep(5)
         finally:
