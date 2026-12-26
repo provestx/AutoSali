@@ -160,7 +160,7 @@
                   endPoint: .bottomTrailing), in: RoundedRectangle(cornerRadius: 11))
             VStack(alignment: .leading, spacing: 3) {
               Text("AutoSali").font(.system(size: 19, weight: .bold, design: .rounded))
-              Text("全球站  /  0.5.0").font(.caption).foregroundStyle(.secondary)
+              Text("全球站  /  0.5.1").font(.caption).foregroundStyle(.secondary)
             }
             Spacer()
           }.padding(18)

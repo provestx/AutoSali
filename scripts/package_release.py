@@ -1,5 +1,6 @@
 """只从指定 Git 提交构建可复核的 Mac 源码包，不读取工作区中的运行数据。"""
 
+import argparse
 import hashlib
 import io
 import json
@@ -10,6 +11,7 @@ import tomllib
 from pathlib import Path, PurePosixPath
 
 from autosali.updates.archive import SOFTWARE_PATHS, write
+from autosali.updates.payload import version
 
 ROOT = Path(__file__).resolve().parents[1]
 STANDALONE = {
@@ -88,6 +90,32 @@ def committed():
     return f"AutoSali-{version}", items
 
 
+def tag_release(output, items):
+    """仅创建本机附注标签。维护者验证后单独推送，绝不移动已存在标签。"""
+    revision = items["SOURCE_COMMIT.txt"].decode().strip()
+    number = output.stem.removeprefix("AutoSali-")
+    version(number)
+    raw = output.read_bytes()
+    index = {
+        "schema": "autosali.release.v1",
+        "version": number,
+        "commit": revision,
+        "bytes": len(raw),
+        "sha256": hashlib.sha256(raw).hexdigest(),
+    }
+    subprocess.run(
+        ["git", "tag", "-a", "v" + number, "-m", json.dumps(index, sort_keys=True), revision],
+        cwd=ROOT,
+        check=True,
+    )
+
+
 if __name__ == "__main__":
-    output = write(ROOT / "dist", *committed())
+    options = argparse.ArgumentParser(description=__doc__)
+    options.add_argument("--tag", action="store_true", help="同时生成带整包 SHA-256 的本机发布标签")
+    args = options.parse_args()
+    label, items = committed()
+    output = write(ROOT / "dist", label, items)
     print(hashlib.sha256(output.read_bytes()).hexdigest(), output.name)
+    if args.tag:
+        tag_release(output, items)

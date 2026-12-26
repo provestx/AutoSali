@@ -62,18 +62,14 @@ def terminal(recover=False):
         if version(offer["version"]) <= version(VERSION):
             print("当前已是最新版本。")
             return 0
-        print("请从独立发布说明核对该提交", offer["commit"])
-        pin = input("输入已确认的软件 ZIP SHA-256 继续，直接回车取消  ").strip().lower()
-        if not pin:
-            return 0
-        if input("将备份并并排安装，不自动启动。输入 INSTALL 确认  ") != "INSTALL":
+        print("已核对发布提交", offer["commit"], "将自动校验 SHA-256", offer["digest"])
+        if input("将下载、校验、备份并并排安装，不自动启动。输入 INSTALL 确认  ") != "INSTALL":
             return 0
         result, _ = manager.execute(
             {
                 "op": "install",
                 "channel": "software",
                 "confirmed": True,
-                "digest": pin,
                 "offer": offer,
             }
         )

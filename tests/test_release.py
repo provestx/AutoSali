@@ -50,7 +50,9 @@ def test_reproducible_archive(tmp_path):
             assert hashlib.sha256(archive.read("fixture/" + path)).hexdigest() == digest
 
 
-def test_merged_repository_software_is_independent_of_research(tmp_path, monkeypatch):
+def test_merged_repository_software_is_independent_of_research(
+    tmp_path, monkeypatch, github_record
+):
     """合并后的程序包、离线克隆清单和更新器应一致，原有检查仍生效。"""
     root = tmp_path / "合并候选"
     root.mkdir()
@@ -89,7 +91,14 @@ def test_merged_repository_software_is_independent_of_research(tmp_path, monkeyp
     label, items = release.committed()
     assert set(items) == paths | {"SOURCE_COMMIT.txt"}
     assert manager.inventory(root) == sha(manifest(items))
-    local = release.write(tmp_path / "local", label, items).read_bytes()
+    github_record(root)
+    monkeypatch.setenv("GIT_COMMITTER_NAME", "test")
+    monkeypatch.setenv("GIT_COMMITTER_EMAIL", "fixture@example.invalid")
+    zip_path = release.write(tmp_path / "local", label, items)
+    release.tag_release(zip_path, items)
+    with pytest.raises(subprocess.CalledProcessError):
+        release.tag_release(zip_path, items)
+    local = zip_path.read_bytes()
     assert delivery.fetch("software", delivery.fetch("software")) == local
     (root / "unreviewed.txt").write_text("must reject")
     commit()

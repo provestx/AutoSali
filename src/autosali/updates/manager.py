@@ -274,8 +274,14 @@ class Manager:
         self.commit("model", "已切换离线研究副本", model=previous, previousModel=current)
         return "已恢复上一模型" if previous else "已撤销导入，保留本机副本供恢复"
 
-    def install(self, raw, pin):
+    def install(self, raw, pin, offer):
         release, files = software(raw, pin, VERSION)
+        require(
+            release == offer["version"]
+            and len(raw) == offer["bytes"]
+            and files["SOURCE_COMMIT.txt"] == (offer["commit"] + "\n").encode(),
+            "软件版本或提交与发布记录不一致",
+        )
         installed = self.state.get("installed")
         require(
             not installed or version(installed["version"]) <= version(VERSION),
@@ -366,10 +372,10 @@ class Manager:
             )
             return "已用本机权重完成离线复算", None
         if op == "check":
-            self.progress("正在核对 GitHub 仓库版本")
+            self.progress("正在核对 GitHub 发布提交和 SHA-256")
             info = fetch(channel)
-            message = "已读取 GitHub 版本 " + info["version"]
-            self.commit(channel, message)
+            message = "已核对发布来源和摘要 · " + info["version"]
+            self.commit(channel, message, **{channel + "Offer": info})
             return message, info
         require(request.get("confirmed") is True, "请先确认本机操作")
         if op == "locate" and channel == "software":
@@ -407,22 +413,33 @@ class Manager:
         if op == "revert":
             return (self.revert_model() if channel == "model" else self.revert_app()), None
         require(op == "install")
-        pin = request.get("digest") or (PIN if channel == "model" else "")
-        require(re.fullmatch("[0-9a-f]{64}", pin), "请从独立可信发布说明取得 SHA-256")
         offer = None
         if request.get("file"):
+            require(request.get("offer") is None, "请选择一种安装来源")
             self.progress("正在读取本机 ZIP")
             raw = read(Path(request["file"]))
+            if channel == "model" and sha(raw) == PIN:
+                pin = PIN
+            else:
+                offer = self.state.get(channel + "Offer")
+                require(isinstance(offer, dict), "本机没有对应的发布摘要，请先联网检查版本")
+                pin = offer["digest"]
+            require(request.get("digest") in (None, pin), "发布摘要不一致，请重新检查")
         else:
             offer = request.get("offer")
             require(isinstance(offer, dict), "请先检查可用版本")
-            if channel == "model":
-                require(offer.get("digest") == pin, "请核对独立可信的模型包 SHA-256")
-            else:
+            pin = offer.get("digest")
+            require(
+                isinstance(pin, str)
+                and re.fullmatch("[0-9a-f]{64}", pin)
+                and request.get("digest") in (None, pin),
+                "发布摘要缺失或不一致，请重新检查",
+            )
+            if channel == "software":
                 require(version(offer["version"]) > version(VERSION), "已有相同或更高的软件版本")
-            self.progress("正在按选定版本下载")
+            self.progress("正在复核发布提交、下载并自动校验 SHA-256")
             raw = fetch(channel, offer)
         self.progress("正在核对 SHA-256、格式、用途和版本兼容性")
         if channel == "model":
             return self.import_model(raw, pin, offer=offer), None
-        return self.install(raw, pin), None
+        return self.install(raw, pin, offer), None

@@ -47,7 +47,7 @@ def release(tag):
     return files
 
 
-def candidate(tmp_path, tag="0.5.1", change=None):
+def candidate(tmp_path, tag="0.5.2", change=None):
     files = {**release(tag), "SOURCE_COMMIT.txt": b"1" * 40 + b"\n"}
     if change:
         change(files)
@@ -68,10 +68,42 @@ def test_repository_versions_agree():
     assert version("1.10") > version("1.9.9")
 
 
-def test_no_checkout_git_update_and_offline(tmp_path, monkeypatch):
+def publish_tag(remote, folder, number="0.5.2", **changes):
+    revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=remote)
+    raw = write(
+        folder, "AutoSali-" + number, {**release(number), "SOURCE_COMMIT.txt": revision}
+    ).read_bytes()
+    index = {
+        "schema": "autosali.release.v1",
+        "version": number,
+        "commit": revision.decode().strip(),
+        "bytes": len(raw),
+        "sha256": sha(raw),
+        **changes,
+    }
+    subprocess.run(
+        [
+            "git",
+            "-c",
+            "user.name=test",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "tag",
+            "-a",
+            "v" + number,
+            "-m",
+            json.dumps(index),
+        ],
+        cwd=remote,
+        check=True,
+    )
+    return raw
+
+
+def test_no_checkout_git_update_and_offline(tmp_path, monkeypatch, github_record):
     remote = tmp_path / "模拟 远端"
     remote.mkdir()
-    manager.write_files(remote, release("0.5.1"))
+    manager.write_files(remote, release("0.5.2"))
 
     def git(*args):
         return subprocess.run(["git", *args], cwd=remote, capture_output=True, check=True)
@@ -80,12 +112,31 @@ def test_no_checkout_git_update_and_offline(tmp_path, monkeypatch):
     git("add", ".")
     git("-c", "user.name=fixture", "-c", "user.email=test@example.invalid", "commit", "-m", "test")
     monkeypatch.setitem(delivery.REMOTE, "software", remote.as_uri())
+    github_record(remote)
+    with pytest.raises(Rejected, match="发布摘要"):
+        delivery.fetch("software")
+    published = publish_tag(remote, tmp_path / "trusted")
     offer = delivery.fetch("software")
-    assert offer["version"] == "0.5.1"
+    assert offer["version"] == "0.5.2"
     data = delivery.fetch("software", offer)
-    assert software(data, sha(data), local.VERSION)[0] == "0.5.1"
+    assert data == published and sha(data) == offer["digest"] and len(data) == offer["bytes"]
+    assert software(data, sha(data), local.VERSION)[0] == "0.5.2"
     with pytest.raises(Rejected, match="远程版本"):
         delivery.fetch("software", {**offer, "commit": "0" * 40})
+    with pytest.raises(Rejected, match="远程版本"):
+        delivery.fetch("software", {**offer, "digest": "0" * 64})
+    git(
+        "-c",
+        "user.name=test",
+        "-c",
+        "user.email=fixture@example.invalid",
+        "commit",
+        "--allow-empty",
+        "-m",
+        "moved",
+    )
+    with pytest.raises(Rejected, match="发布摘要"):
+        delivery.fetch("software", offer)
     monkeypatch.setitem(delivery.REMOTE, "software", (tmp_path / "no-repo").as_uri())
     with pytest.raises(Rejected, match="网络"):
         delivery.fetch("software")
@@ -112,7 +163,7 @@ def test_conflicting_archive_and_integrity(tmp_path):
 
 
 @pytest.mark.parametrize("via_git", [False, True])
-def test_software_recovery(tmp_path, monkeypatch, via_git):
+def test_software_recovery(tmp_path, monkeypatch, github_record, via_git):
     if not shutil.which("python"):
         pytest.skip("未安装 Python")
     pytest.importorskip("pgserver")
@@ -123,36 +174,35 @@ def test_software_recovery(tmp_path, monkeypatch, via_git):
         root = installed(tmp_path)
         old_hash = inventory(root)
         agent = Manager(home, root)
-        archive = candidate(tmp_path)
-        target = tmp_path / "AutoSali-0.5.1"
-        action = {
-            "op": "install",
-            "channel": "software",
-            "file": str(archive),
-            "digest": sha(archive.read_bytes()),
-            "confirmed": True,
-        }
+        target = tmp_path / "AutoSali-0.5.2"
+        action = {"op": "install", "channel": "software", "confirmed": True}
+        remote = tmp_path / "AutoSali"
+        remote.mkdir()
+        manager.write_files(remote, release("0.5.2"))
+        for args in (["init", "-b", "main"], ["add", "."], ["commit", "-m", "candidate"]):
+            subprocess.run(
+                ["git", "-c", "user.name=test", "-c", "user.email=test@example.invalid", *args],
+                cwd=remote,
+                check=True,
+                capture_output=True,
+            )
+        monkeypatch.setitem(delivery.REMOTE, "software", remote.as_uri())
+        github_record(remote)
+        expected = publish_tag(remote, tmp_path / "trusted")
+        _, offer = agent.execute({"op": "check", "channel": "software"})
+        assert offer["digest"] == sha(expected)
         if via_git:
-            remote = tmp_path / "AutoSali"
-            remote.mkdir()
-            manager.write_files(remote, release("0.5.1"))
-            for args in (["init", "-b", "main"], ["add", "."], ["commit", "-m", "candidate"]):
-                subprocess.run(
-                    ["git", "-c", "user.name=test", "-c", "user.email=test@example.invalid", *args],
-                    cwd=remote,
-                    check=True,
-                    capture_output=True,
-                )
-            monkeypatch.setitem(delivery.REMOTE, "software", remote.as_uri())
-            _, offer = agent.execute({"op": "check", "channel": "software"})
-            commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=remote)
-            expected = write(
-                tmp_path / "trusted",
-                "AutoSali-0.5.1",
-                {**release("0.5.1"), "SOURCE_COMMIT.txt": commit},
-            ).read_bytes()
-            action.pop("file")
-            action.update(offer=offer, digest=sha(expected))
+            action.update(offer=offer)
+            with pytest.raises(Rejected, match="摘要"):
+                agent.execute({**action, "offer": {**offer, "digest": None}})
+            with pytest.raises(Rejected, match="远程版本"):
+                agent.execute({**action, "offer": {**offer, "digest": "a" * 64}})
+        else:
+            monkeypatch.setitem(delivery.REMOTE, "software", (tmp_path / "unavailable").as_uri())
+            agent = Manager(home, root)
+            action.update(file=str(tmp_path / "trusted/AutoSali-0.5.2.zip"))
+            with pytest.raises(Rejected, match="摘要"):
+                agent.execute({**action, "file": str(candidate(tmp_path))})
         with pytest.raises(Rejected, match="确认"):
             agent.execute({**action, "confirmed": False})
         with pytest.raises(Rejected, match="摘要"):
@@ -169,9 +219,9 @@ def test_software_recovery(tmp_path, monkeypatch, via_git):
             assert not target.exists() and inventory(root) == old_hash
         agent.execute(action)
         assert target.exists() and inventory(root) == old_hash
-        assert Manager(home, root).report()["installed"] == "0.5.1"
+        assert Manager(home, root).report()["installed"] == "0.5.2"
         if via_git:
-            assert (target / "SOURCE_COMMIT.txt").read_bytes() == commit
+            assert (target / "SOURCE_COMMIT.txt").read_text().strip() == offer["commit"]
         assert len(list((home / "backups").glob("*.dump"))) == 2
         assert not list(tmp_path.glob(".AutoSali-*"))
         with pytest.raises(Rejected):
@@ -389,7 +439,7 @@ def test_failed_model_install_preserves_previous_and_can_repair(tmp_path, monkey
     assert ctx.report()["model"] == old
 
 
-def test_model_git_channel_and_offline_restart(tmp_path, monkeypatch):
+def test_model_git_channel_and_offline_restart(tmp_path, monkeypatch, github_record):
     remote = tmp_path / "model"
     remote.mkdir()
     clean = tmp_path / "home"
@@ -421,17 +471,20 @@ def test_model_git_channel_and_offline_restart(tmp_path, monkeypatch):
     git("add", ".")
     git("commit", "-m", "release")
     monkeypatch.setitem(delivery.REMOTE, "model", remote.as_uri())
-    offer = delivery.fetch("model")
+    github_record(remote)
+    _, offer = ctx.execute({"op": "check", "channel": "model"})
     assert offer["digest"] == sha(raw) and offer["bytes"] == len(raw)
     action = {
         "op": "install",
         "channel": "model",
         "confirmed": True,
-        "digest": sha(raw),
         "offer": offer,
     }
     with pytest.raises(Rejected, match="确认"):
         ctx.execute({**action, "confirmed": False})
+    with pytest.raises(Rejected, match="远程版本"):
+        ctx.execute({**action, "offer": {**offer, "digest": "5" * 64}})
+    assert "model" not in ctx.report()
     with pytest.raises(Rejected, match="版本、清单"):
         model(raw, sha(raw), offer={**offer, "manifestSha256": "5" * 64})
     ctx.execute(action)
@@ -458,6 +511,19 @@ def test_model_git_channel_and_offline_restart(tmp_path, monkeypatch):
         offline.report(sample="TEST-USDT-SWAP@2030-01-01")
     offline.revert_model()
     assert "model" not in offline.report()
+    offline_action = {
+        "file": str(remote / "releases/ProvMO-1.0.zip"),
+        "channel": "model",
+        "op": "install",
+        "confirmed": True,
+    }
+    with pytest.raises(Rejected, match="发布摘要"):
+        Manager(tmp_path, ROOT).execute(offline_action)
+    with pytest.raises(Rejected, match="一种"):
+        offline.execute({**offline_action, "offer": offer})
+    offline.execute(offline_action)
+    assert offline.report()["model"]["digest"] == sha(raw)
+    offline.revert_model()
     offline.revert_model()
     assert offline.report()["model"]["digest"] == sha(raw)
 
@@ -484,3 +550,62 @@ def test_bad_index_rejected(invalid):
     }
     with pytest.raises(Rejected):
         delivery.release_index(encoding({**fields, **invalid}))
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("author", {"id": -1}),
+        ("committer", {"id": -1}),
+        ("sha", "b" * 40),
+        ("tree", {"sha": "a" * 40}),
+        ("verification", {"verified": False, "reason": "invalid"}),
+        ("verification", {"verified": True, "reason": "unknown_key"}),
+        ("verification", {}),
+    ],
+)
+def test_verified_github_release_only(field, value, monkeypatch):
+    record = {
+        "sha": "a" * 40,
+        "author": {"id": 306046961},
+        "committer": {"id": 19864447},
+        "commit": {
+            "tree": {"sha": "b" * 40},
+            "verification": {"verified": True, "reason": "valid"},
+        },
+    }
+    (record if field in record else record["commit"])[field] = value
+    monkeypatch.setattr(delivery, "github_main", lambda _: record)
+    with pytest.raises(Rejected, match="签名"):
+        delivery.verify_main("model", "a" * 40, "b" * 40)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"sha256": "0" * 64},
+        {"bytes": 1},
+        {"version": "0.6.0"},
+        {"bytes": True},
+        {"url": "untrusted"},
+    ],
+)
+def test_software_tag_refuses_modified_update(tmp_path, monkeypatch, github_record, change):
+    remote = tmp_path / "remote"
+    remote.mkdir()
+    manager.write_files(remote, release("0.5.2"))
+    for step in (["init", "-b", "main"], ["add", "."], ["commit", "-m", "test"]):
+        subprocess.run(
+            ["git", "-c", "user.name=test", "-c", "user.email=test@example.invalid", *step],
+            cwd=remote,
+            capture_output=True,
+            check=True,
+        )
+    monkeypatch.setitem(delivery.REMOTE, "software", remote.as_uri())
+    github_record(remote)
+    publish_tag(remote, tmp_path / "published", **change)
+    agent = Manager(tmp_path, installed(tmp_path))
+    with pytest.raises(Rejected, match="发布摘要"):
+        _, offer = agent.execute({"op": "check", "channel": "software"})
+        agent.execute({"op": "install", "channel": "software", "confirmed": True, "offer": offer})
+    assert not (tmp_path / "AutoSali-0.5.2").exists() and not (tmp_path / "pg16").exists()
