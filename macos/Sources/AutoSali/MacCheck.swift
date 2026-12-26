@@ -176,8 +176,10 @@
           }
         }
       }
-      log("窗口检查 · \(theme) · \(captured)/14")
-      guard connected, captured == 14 else { throw Failure(message: "通信或窗口检查未完整通过") }
+      log("窗口检查 · \(theme) · \(captured)/18")
+      guard connected, captured == Page.allCases.count * 2 else {
+        throw Failure(message: "通信或窗口检查未完整通过")
+      }
     }
 
     private static func dimensions(_ size: NSSize) -> String {

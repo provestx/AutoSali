@@ -46,9 +46,9 @@ png = base64.b64decode(
     "AAAAASUVORK5CYII="
 )
 for size in ("920x640", "1240x800"):
-    for n in range(1, 8):
+    for n in range(1, 10):
         image = home / "views" / f"{theme}-{size}-{n}.png"
-        if size == "1240x800" and n == 7:
+        if size == "1240x800" and n == 9:
             if mode == "missing":
                 image = home / "views" / f"{theme}-other.png"
             if mode == "truncated":
@@ -129,11 +129,11 @@ echo build >> "$TOOLS/count"
         assert log.index("started light") < log.index("started dark")
         assert "0.4.0 · 本机离线验收" in files.read("result.txt").decode()
         photos = [p for p in files.namelist() if p.endswith(".png")]
-        assert len(photos) == (27 if mode == "missing" else 28)
+        assert len(photos) == (35 if mode == "missing" else 36)
         assert "views/dark-920x640-1.png" in photos
         assert "views/light-920x640-1.png" in photos
         assert not any("other" in p for p in photos)
         if mode == "exit":
             assert "程序退出码 9" in log
         if mode in ("truncated", "missing"):
-            assert f"{fault}-1240x800-7.png" in log
+            assert f"{fault}-1240x800-9.png" in log

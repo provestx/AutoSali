@@ -52,5 +52,38 @@ struct LinkCheck {
     let after = try await state()
     guard after.pending.isEmpty, after.positions.isEmpty else { throw ClientError.mismatch }
     print("已核对双向演练、持仓保护、只减仓和零仓结案")
+    guard Client.location()?.standardizedFileURL.path == directory.standardizedFileURL.path else {
+      throw ClientError.mismatch
+    }
+    let helper = UpdateClient(root: URL(fileURLWithPath: FileManager.default.currentDirectoryPath))
+    func check(_ req: UpdateRequest) async throws -> UpdateStatus {
+      let result = try await helper.run(req) { label in print(label) }
+      guard result.ok == true, let info = result.state else {
+        print(result.message ?? "维护请求错误")
+        throw ClientError.mismatch
+      }
+      return info
+    }
+    var backup = UpdateRequest(op: "backup", channel: .software)
+    backup.confirmed = true
+    let status = try await check(backup)
+    guard status.running && !status.events.isEmpty else { throw ClientError.mismatch }
+    if let zip = ProcessInfo.processInfo.environment["AUTOSALI_CHECK_PACKAGE"] {
+      var install = UpdateRequest(op: "install", channel: .model)
+      install.confirmed = true
+      install.file = zip
+      let state = try await check(install)
+      let reference = try ProvMO.reference()
+      guard state.model?.digest == reference.digest,
+        state.model?.model.weights == reference.model.weights
+      else { throw ClientError.mismatch }
+      var revert = UpdateRequest(op: "revert", channel: .model)
+      revert.confirmed = true
+      let reset = try await check(revert)
+      guard reset.model == nil && reset.previousModel?.digest == reference.digest else {
+        throw ClientError.mismatch
+      }
+      print("已核对图形客户端与本机更新进程之间的真实 ProvMO 包导入和回退")
+    }
   }
 }

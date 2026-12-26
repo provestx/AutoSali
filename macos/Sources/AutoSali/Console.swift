@@ -12,6 +12,8 @@
     case study = "组合研究"
     case versions = "版本记录"
     case logs = "运行日志"
+    case provmo = "ProvMO"
+    case updates = "更新中心"
     var id: Self { self }
     var icon: String {
       switch self {
@@ -22,6 +24,8 @@
       case .study: return "chart.xyaxis.line"
       case .versions: return "clock.arrow.circlepath"
       case .logs: return "terminal"
+      case .provmo: return "point.3.connected.trianglepath.dotted"
+      case .updates: return "arrow.down.circle"
       }
     }
   }
@@ -34,6 +38,7 @@
 
   @MainActor final class ConsoleModel: ObservableObject {
     private let client = Client()
+    let desk = ReleaseDesk()
     private let archive = try? Snapshot.archived()
     @Published var snapshot: Snapshot? = nil
     init() { snapshot = archive }
@@ -73,7 +78,7 @@
       } catch {
         if prior != generation { return }
         if notifications && connected { await notify("本机管理服务断开，请核查后台") }
-        if manual || connected { notice = "连接中断，已保留最近一次快照。所有操作已停用。" }
+        if manual || connected { notice = "连接中断，已保留最近一次快照。后台操作已停用。" }
         connected = false
         pending = nil
       }
@@ -166,7 +171,7 @@
               }
             }
             Section("工作区") {
-              ForEach([Page.study, .versions, .logs]) { item in
+              ForEach([Page.study, .provmo, .versions, .logs, .updates]) { item in
                 navigationItem(item)
               }
             }
@@ -198,7 +203,7 @@
           }
           if !model.connected {
             HStack {
-              Label("后台未连接 · 当前为历史快照", systemImage: "externaldrive")
+              Label("后台未连接 · 交易操作已锁定", systemImage: "externaldrive")
               Spacer()
               Button("连接说明") {
                 model.notice = "在版本包中运行 start.command。已有模拟专户配置时可改用 account.command。"
@@ -216,6 +221,8 @@
               case .study: ResearchView()
               case .versions: VersionsView()
               case .logs: LogsView()
+              case .provmo: ProvMOPage(desk: model.desk)
+              case .updates: UpdateCenter(desk: model.desk)
               }
             }.frame(maxWidth: 1450, alignment: .leading).padding(24)
           }
@@ -225,7 +232,7 @@
           .id(model.page)
         }
         .background(Color(nsColor: .windowBackgroundColor))
-        .navigationTitle((model.page ?? .overview).rawValue)
+        .navigationTitle("AutoSali · " + (model.page ?? .overview).rawValue)
         .toolbar {
           ToolbarItemGroup(placement: .primaryAction) {
             if [.overview, .pool, .orders, .study, .risk].contains(model.page ?? .overview) {

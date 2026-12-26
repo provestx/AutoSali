@@ -19,6 +19,10 @@ import Foundation
           #endif
       }.defaultSize(width: 1240, height: 800)
         .commands {
+          CommandGroup(after: .appInfo) {
+            Button("检查 AutoSali 更新…") { model.page = .updates }
+            Button("查看 ProvMO 模型…") { model.page = .provmo }
+          }
           CommandMenu("运行") {
             Button("刷新状态") { Task { await model.refresh() } }.keyboardShortcut("r")
           }
