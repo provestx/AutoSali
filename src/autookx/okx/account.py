@@ -51,7 +51,7 @@ class Preflight:
         }
 
 
-def verify_config(row: dict, expected: str) -> bool:
+def verify_config(row: dict, expected: str, *, read_only_key: bool = False) -> bool:
     main = row.get("mainUid")
     if not (
         UID.fullmatch(expected)
@@ -72,6 +72,8 @@ def verify_config(row: dict, expected: str) -> bool:
     permissions = set(perm.split(","))
     if permissions not in ({"read_only"}, {"read_only", "trade"}):
         raise Rejected("缺少读取权限或存在额外权限")
+    if read_only_key and "trade" in permissions:
+        raise Rejected("本机向导只接受模拟盘只读密钥，禁止交易或提现权限")
     return "trade" in permissions
 
 
@@ -92,6 +94,7 @@ def funds(row: dict, at_ms: int) -> Funds:
 
 def pending(reader: Reader) -> bool:
     positions = objects(reader.get(Endpoint.POSITIONS))
+    found = False
     for row in positions:
         if number(row.get("pos"), signed=True) != 0:
             if (row.get("instType"), row.get("mgnMode"), row.get("posSide")) != (
@@ -100,8 +103,8 @@ def pending(reader: Reader) -> bool:
                 "net",
             ):
                 raise Rejected("实际持仓模式与逐仓净持仓不符")
-            return True
-    if objects(reader.get(Endpoint.ORDERS, limit="1")):
+            found = True
+    if found or objects(reader.get(Endpoint.ORDERS, limit="1")):
         return True
     return any(objects(reader.get(Endpoint.ALGOS, ordType=kind, limit="1")) for kind in ALGO_TYPES)
 
@@ -110,7 +113,9 @@ def preflight(reader: Reader, *, banned: frozenset[str] = frozenset()) -> Prefli
     if not reader.keys:
         raise Rejected("必须显式配置模拟子账户")
     at = reader.sync()
-    can_trade = verify_config(single(reader.get(Endpoint.CONFIG)), reader.keys.uid)
+    can_trade = verify_config(
+        single(reader.get(Endpoint.CONFIG)), reader.keys.uid, read_only_key=reader.read_only_key
+    )
     public = catalog(reader.get(Endpoint.PUBLIC, instType="SWAP"), at)
     account = catalog(reader.get(Endpoint.PRODUCTS, instType="SWAP"), at)
     result = intersection(public, account, set(banned | banned_at(at) | quarantined(at)))

@@ -12,6 +12,10 @@ dependencies = [
 
 [project.optional-dependencies]
 research = ["polars>=1.33,<2", "numpy>=2.2,<3"]
+local = [
+    "keyring>=25.6,<27 ; sys_platform == 'darwin'",
+    "pgserver==0.1.4 ; python_full_version == '3.12.*'",
+]
 
 [project.scripts]
 autookx = "autookx.cli:main"

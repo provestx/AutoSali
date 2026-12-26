@@ -152,7 +152,7 @@ async def reconcile(reader: Reader, begin: int | None = None) -> dict:
         raise Rejected("未配置模拟凭证")
     anchor = await asyncio.to_thread(reader.sync)
     config = await asyncio.to_thread(reader.get, Endpoint.CONFIG)
-    verify_config(single(config), reader.keys.uid)
+    verify_config(single(config), reader.keys.uid, read_only_key=reader.read_only_key)
     stream = Events()
     async with socket("private") as ws:
         await login(ws, reader.keys, reader.server_ms())

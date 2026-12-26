@@ -133,10 +133,13 @@ def iso_utc(ms: int) -> str:
 class Reader:
     """一个同步读会话。只有校时后才能访问私有接口，私有请求从不自动重试。"""
 
-    def __init__(self, client: httpx.Client, keys: DemoKeys | None = None):
+    def __init__(
+        self, client: httpx.Client, keys: DemoKeys | None = None, *, read_only_key: bool = False
+    ):
         check_environment()
         self.client = client
         self.keys = keys
+        self.read_only_key = read_only_key
         self._offset: int | None = None
         self._synced_at = 0.0
 

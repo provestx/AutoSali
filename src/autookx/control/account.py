@@ -4,9 +4,10 @@ import asyncio
 from decimal import DecimalException
 
 import httpx
+from websockets.exceptions import WebSocketException
 
 from autookx.okx.account import ALGO_TYPES, preflight
-from autookx.okx.reconcile import all_pages, positions
+from autookx.okx.reconcile import all_pages, positions, reconcile
 from autookx.okx.wire import (
     DemoKeys,
     Endpoint,
@@ -93,6 +94,7 @@ def read_account(reader: Reader) -> dict:
 class AccountView:
     def __init__(self, keys: DemoKeys):
         self.keys = keys
+        self.note = "正在读取模拟专户并核对推送"
         self.latest = None
 
     def public_view(self):
@@ -102,14 +104,24 @@ class AccountView:
 
     def refresh(self):
         with httpx.Client(timeout=8) as http:
-            return read_account(Reader(http, self.keys))
+            reader = Reader(http, self.keys, read_only_key=True)
+            view = read_account(reader)
+            proof = asyncio.run(reconcile(reader))
+            view["reconciled"] = proof["余额匹配"] and not proof["待核实"]
+            view["pendingReview"] |= not view["reconciled"]
+            return view
 
     async def run(self):
         while True:
             try:
                 self.latest = await asyncio.to_thread(self.refresh)
+                self.note = "账户快照过期，等待新一轮核对"
+            except Rejected as exc:
+                self.latest = None
+                self.note = str(exc)
             except (
                 httpx.HTTPError,
+                WebSocketException,
                 OSError,
                 ValueError,
                 AttributeError,
@@ -118,4 +130,5 @@ class AccountView:
                 DecimalException,
             ):
                 self.latest = None
+                self.note = "专户读取失败，请核实网络、时钟和密钥权限"
             await asyncio.sleep(15)
