@@ -13,7 +13,20 @@ from .okx.account import preflight
 from .okx.reviews import lookup, quarantined
 from .okx.wire import DemoKeys, Endpoint, Reader, Rejected, objects, single, timestamp
 from .store import MarketStore, database
+from .strategy import Hourly
 from .universe import Liquidity, Pool, turnover7
+
+SCORE_HISTORY = 240
+
+
+def scoreable(symbol, history):
+    # 仅判断单币指标能否预热。相对强弱的数值在名单确定后才用币池中位数计算。
+    if len(history) != SCORE_HISTORY:
+        return False
+    engine = Hourly(symbol)
+    for candle in history:
+        score = engine.update(candle, Decimal(0))
+    return score is not None
 
 
 def notices(reader: Reader, as_of: int, pages: int = 12) -> list[dict]:
@@ -71,7 +84,7 @@ def notice_review(records: list[dict], symbols: list[str]) -> tuple[set[str], li
     return blocked, ambiguous
 
 
-def survey(dsn: str, *, keys: DemoKeys | None = None) -> dict:
+def survey(dsn: str, *, keys: DemoKeys | None = None, scoring: bool = False) -> dict:
     with database(dsn) as conn, httpx.Client(timeout=12) as http:
         store = MarketStore(conn)
         api = DownloadReader(http, Pacer())
@@ -89,7 +102,7 @@ def survey(dsn: str, *, keys: DemoKeys | None = None) -> dict:
             with httpx.Client(timeout=10) as private:
                 account = preflight(Reader(private, keys), banned=frozenset(blocked))
         end = at // HOUR * HOUR
-        start = end - 7 * DAY
+        start = end - (SCORE_HISTORY * HOUR if scoring else 7 * DAY)
         rejected = public.excluded.copy()
         eligible = {}
         for symbol, item in sorted(public.products.items()):
@@ -110,13 +123,17 @@ def survey(dsn: str, *, keys: DemoKeys | None = None) -> dict:
                     rejected[symbol] = "采集期间规格发生变化"
                     continue
             if item.listed_ms > start:
-                rejected[symbol] = "上市不足七日"
+                rejected[symbol] = "上市历史不足" if scoring else "上市不足七日"
                 continue
             result = backfill(api, store, symbol, "1H", start, end)
             if result.outcome != "完整":
                 rejected[symbol] = result.outcome
                 continue
-            eligible[symbol] = turnover7(store.read(symbol, "trade", HOUR, start, end), end)
+            history = store.read(symbol, "trade", HOUR, start, end)
+            if scoring and not scoreable(symbol, history):
+                rejected[symbol] = "成交额或波动历史不足以计算小时评分"
+                continue
+            eligible[symbol] = turnover7(history[-168:], end)
 
         def observe(symbol):
             try:

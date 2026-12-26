@@ -87,3 +87,14 @@ def test_public_data_cannot_approve_trading():
         "未接入",
     )
     assert [r["passed"] for r in flags] == [True, True, False, False, True, False, False]
+
+
+def test_illiquid_contract_cannot_block_scoring_pool():
+    from dataclasses import replace
+
+    from autookx.survey import scoreable
+
+    candles = rows(NAMES[0])
+    assert scoreable(NAMES[0], candles)
+    assert not scoreable(NAMES[0], candles[:-1])
+    assert not scoreable(NAMES[0], [replace(c, quote_volume=D(0)) for c in candles])

@@ -12,9 +12,9 @@ from .okx.wire import Rejected, check_symbol, now_ms
 from .ops import Lease
 from .store import MarketStore, database
 from .strategy import Hourly
-from .survey import survey
+from .survey import SCORE_HISTORY, survey
 
-HISTORY = 240
+HISTORY = SCORE_HISTORY
 REFRESH = 6 * HOUR
 BTC = "BTC-USDT-SWAP"
 
@@ -101,7 +101,7 @@ async def observe(dsn: str):
             lease.heartbeat()
             store.event("market", "更新名单", "公开巡检中，暂停实时评分")
             try:
-                summary = await asyncio.to_thread(survey, dsn, keys=None)
+                summary = await asyncio.to_thread(survey, dsn, keys=None, scoring=True)
                 lease.heartbeat()
                 await cycle(dsn, summary, REFRESH // 1000)
             except (
