@@ -121,6 +121,10 @@ public struct Account: Decodable, Sendable {
 
 public struct Snapshot: Decodable, Sendable {
   public let schema, at, marketAt, cooldown: Int
+  public let board: Observation?
+  public let checks: [CheckItem]?
+  public let drill: Drill?
+  public let researchAvailable: Bool?
   public let account: Account?
   public let accountRequested: Bool?
   public let mode: String
@@ -145,6 +149,7 @@ public struct Snapshot: Decodable, Sendable {
           && study.cases.allSatisfy { Parameters.groups.contains($0.id) }
       })
     else { throw ClientError.mismatch }
+    try validateObservations()
     return self
   }
 
@@ -164,7 +169,7 @@ public enum Action: String, Encodable, Sendable {
 }
 
 public enum Request: Sendable {
-  case snapshot
+  case snapshot, drill
   case save(Parameters)
   case run(Parameters, grid: Bool)
   case prepare(Action, version: Int?)
@@ -183,6 +188,7 @@ public enum Request: Sendable {
     let body: Body
     switch self {
     case .snapshot: body = Body(op: "snapshot")
+    case .drill: body = Body(op: "drill")
     case .save(let p): body = Body(op: "save", params: p)
     case .run(let p, let grid): body = Body(op: "run", params: p, grid: grid)
     case .prepare(let action, let version): body = Body(op: "prepare", action: action, ref: version)

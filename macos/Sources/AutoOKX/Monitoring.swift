@@ -91,6 +91,9 @@
     @EnvironmentObject var model: ConsoleModel
     var body: some View {
       if let s = model.snapshot, let study = model.study, let c = model.experiment {
+        if model.connected, let checks = s.checks {
+          ReadinessPanel(checks: checks, snapshot: s)
+        }
         HStack(alignment: .top) {
           Heading(
             title: "\(study.period) · 组合 \(c.id)",
@@ -130,7 +133,7 @@
             Divider()
             AccountReadout(account: a)
           }
-          if !s.marks.isEmpty {
+          if model.connected && s.marketOnline && !s.marks.isEmpty {
             Divider()
             Text("最近标记价 · \(Style.date(s.marketAt))").foregroundStyle(.secondary).font(.caption)
             LazyVGrid(
@@ -163,11 +166,19 @@
       @Published var query = ""
       @Published var side = 0
       @Published var searchOnly = false
+      @Published var live = true
     }
     @StateObject private var filters = PoolFilters()
 
+    private var live: Bool { model.connected && model.snapshot?.checks != nil && filters.live }
+    private var current: Observation? {
+      guard let snapshot = model.snapshot, let data = snapshot.board,
+        data.current(at: Int(Date().timeIntervalSince1970 * 1000), marketAt: snapshot.marketAt)
+      else { return nil }
+      return data
+    }
     private var filtered: [Ranking] {
-      let rows = model.study?.ranks ?? []
+      let rows = (live ? current?.ranks : model.study?.ranks) ?? []
       return rows.filter {
         (filters.query.isEmpty || $0.symbol.localizedCaseInsensitiveContains(filters.query))
           && (!filters.searchOnly || $0.side != 0)
@@ -180,7 +191,20 @@
     }
 
     var body: some View {
-      Heading(title: "观察币池", detail: "\(model.period)最后一小时 · 仅供复核评分，未核实模拟账户可用性")
+      HStack {
+        Heading(
+          title: "观察币池",
+          detail: live
+            ? (current.map { "公开观察 · " + Style.date($0.closeAt) + " 收盘 · 未核实专户可用性" }
+              ?? "公开观察 · 等待已收盘数据")
+            : "\(model.period)最后一小时 · 冻结研究快照")
+        if model.connected && model.snapshot?.checks != nil {
+          Picker("数据来源", selection: $filters.live) {
+            Text("本轮观察").tag(true)
+            Text("研究快照").tag(false)
+          }.pickerStyle(.segmented).labelsHidden().frame(width: 190)
+        }
+      }
       HStack {
         TextField("搜索合约", text: $filters.query).textFieldStyle(.roundedBorder).frame(maxWidth: 230)
         Toggle("只看突破", isOn: $filters.searchOnly)
@@ -192,7 +216,9 @@
         }.pickerStyle(.segmented).frame(width: 210).labelsHidden()
       }
       Panel("评分排名  ·  \(filtered.count)", "分数范围 0–100，严格突破前 24 根完整小时线且 ≥ 75 分才标记候选。") {
-        if filtered.isEmpty {
+        if live && current == nil {
+          Label("名单、行情或评分尚未就绪。请查看总览中的检查结果。", systemImage: "clock").foregroundStyle(.secondary)
+        } else if filtered.isEmpty {
           Text("没有匹配的合约").foregroundStyle(.secondary)
         } else {
           Grid(alignment: .leading, horizontalSpacing: 19, verticalSpacing: 13) {

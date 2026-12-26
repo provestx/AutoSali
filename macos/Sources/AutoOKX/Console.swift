@@ -34,7 +34,9 @@
 
   @MainActor final class ConsoleModel: ObservableObject {
     private let client = Client()
-    @Published var snapshot: Snapshot? = try? Snapshot.archived()
+    private let archive = try? Snapshot.archived()
+    @Published var snapshot: Snapshot? = nil
+    init() { snapshot = archive }
     @Published var page: Page? = .overview
     @Published var connected = false
     @Published var pending: Checkpoint?
@@ -44,7 +46,7 @@
     @Published var group = "B2"
     @Published var draft = Parameters()
     @Published var notifications = false
-    var study: Study? { snapshot?.studies.first { $0.period == period } }
+    var study: Study? { snapshot?.study(period, fallback: archive) }
     var experiment: Experiment? { study?.cases.first { $0.id == group } }
     var disabled: Bool { !connected || busy }
     private var lastAlert = 0
@@ -153,7 +155,7 @@
                   endPoint: .bottomTrailing), in: RoundedRectangle(cornerRadius: 11))
             VStack(alignment: .leading, spacing: 3) {
               Text("AutoOKX").font(.system(size: 19, weight: .bold, design: .rounded))
-              Text("全球站  /  研究环境").font(.caption).foregroundStyle(.secondary)
+              Text("全球站  /  0.3.0").font(.caption).foregroundStyle(.secondary)
             }
             Spacer()
           }.padding(18)
@@ -199,7 +201,7 @@
               Label("后台未连接 · 当前为历史快照", systemImage: "externaldrive")
               Spacer()
               Button("连接说明") {
-                model.notice = "在项目目录运行 uv run --extra research autookx manage，再点刷新。"
+                model.notice = "在版本包中运行 start.command。已有模拟专户配置时可改用 account.command。"
               }
             }.font(.callout).padding(.horizontal, 24).padding(.vertical, 10)
               .background(Color.orange.opacity(0.10))

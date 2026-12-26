@@ -19,6 +19,7 @@
             name: "待核实委托", value: model.connected ? "\(s.pending.count)" : "—", caption: "发出意图后仍需核实"
           )
         }
+        if model.connected, s.checks != nil { DispatchPanel(drill: s.drill) }
         Panel("构造案例", "可载入部分成交案例，核对两道保护，再请求紧急退出。退出意图须另行注入成交才会释放仓位。") {
           if s.positions.isEmpty {
             Text(model.connected ? "当前演练账本无仓位" : "连接本机管理服务后可演练").foregroundStyle(.secondary)
@@ -135,7 +136,14 @@
             Button("比较九组") { model.perform(.run(model.draft, grid: true)) }
             Button("回测当前组") { model.perform(.run(model.draft, grid: false)) }.buttonStyle(
               .borderedProminent)
-          }.disabled(model.disabled || model.snapshot?.jobState == "running")
+          }.disabled(
+            model.disabled || model.snapshot?.jobState == "running"
+              || model.snapshot?.researchAvailable == false)
+        }
+        if model.connected && model.snapshot?.researchAvailable == false {
+          Label("未安装历史日包。可保存草稿，运行 history.command 后可重新回测。", systemImage: "externaldrive").font(
+            .callout
+          ).foregroundStyle(.secondary)
         }
       }
       if let s = model.snapshot, let state = s.jobState {
