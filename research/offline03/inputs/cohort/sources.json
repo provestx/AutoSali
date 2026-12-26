@@ -1,0 +1,54 @@
+{
+  "catalogs": [
+    {
+      "bytes": 1782,
+      "retrieved": "2026-12-26T17:36:37.251112+00:00",
+      "sha256": "38aa382c08e94ee62d6429d7350a63852b761f62b957885e362b81323deb4ebf",
+      "url": "https://www.okx.com/api/v5/public/market-data-history?module=2&instType=SWAP&instFamilyList=ANY&dateAggrType=daily&begin=1703376000000&end=1703894400000"
+    }
+  ],
+  "files": {
+    "allswap-candlesticks-2023-12-24.zip": {
+      "bytes": 4724490,
+      "retrieved": "2026-12-26T17:36:38.968073+00:00",
+      "sha256": "092e3ea2fcae4651fafd73cefa7b3d76ddbb0375afc71f2f743a810ad78ff149",
+      "url": "https://static.okx.com/cdn/okex/traderecords/candlesticks/daily/20231224/allswap-candlesticks-2023-12-24.zip?v=1001"
+    },
+    "allswap-candlesticks-2023-12-25.zip": {
+      "bytes": 4869605,
+      "retrieved": "2026-12-26T17:36:40.558318+00:00",
+      "sha256": "212bf34ca92343c2571ba701afd8dd046b3bc2cfd4431a081e7b0b089bfb258d",
+      "url": "https://static.okx.com/cdn/okex/traderecords/candlesticks/daily/20231225/allswap-candlesticks-2023-12-25.zip?v=1001"
+    },
+    "allswap-candlesticks-2023-12-26.zip": {
+      "bytes": 4972854,
+      "retrieved": "2026-12-26T17:36:42.032034+00:00",
+      "sha256": "1edb8523ac3ce7e5b30a1f7148f80c21896510365e1b851985e0fdea2372e0ed",
+      "url": "https://static.okx.com/cdn/okex/traderecords/candlesticks/daily/20231226/allswap-candlesticks-2023-12-26.zip?v=1001"
+    },
+    "allswap-candlesticks-2023-12-27.zip": {
+      "bytes": 5096894,
+      "retrieved": "2026-12-26T17:36:43.244496+00:00",
+      "sha256": "88df3248f20066e690d50176397cc1f18c86c4a93cba06fc97e1d5ea0aa0dc42",
+      "url": "https://static.okx.com/cdn/okex/traderecords/candlesticks/daily/20231227/allswap-candlesticks-2023-12-27.zip?v=1001"
+    },
+    "allswap-candlesticks-2023-12-28.zip": {
+      "bytes": 5108643,
+      "retrieved": "2026-12-26T17:36:44.236175+00:00",
+      "sha256": "d2842d2897a279eaa29615226e672ce104385785475d828cfe96c46371913b32",
+      "url": "https://static.okx.com/cdn/okex/traderecords/candlesticks/daily/20231228/allswap-candlesticks-2023-12-28.zip?v=1001"
+    },
+    "allswap-candlesticks-2023-12-29.zip": {
+      "bytes": 4976185,
+      "retrieved": "2026-12-26T17:36:45.345331+00:00",
+      "sha256": "a953aa4bb71a9e0035bf5f3359e5f5576cf21cb56e172cb23027057d37517616",
+      "url": "https://static.okx.com/cdn/okex/traderecords/candlesticks/daily/20231229/allswap-candlesticks-2023-12-29.zip?v=1001"
+    },
+    "allswap-candlesticks-2023-12-30.zip": {
+      "bytes": 4801218,
+      "retrieved": "2026-12-26T17:36:46.889988+00:00",
+      "sha256": "a9139de00eace3474842bc861c2e7e07e5e5bac46d6d542257ab958bb2c2b089",
+      "url": "https://static.okx.com/cdn/okex/traderecords/candlesticks/daily/20231230/allswap-candlesticks-2023-12-30.zip?v=1001"
+    }
+  }
+}
