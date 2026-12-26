@@ -1,0 +1,56 @@
+import AutoOKXCore
+import Foundation
+
+// 仅由 verify_link.py 在临时目录生成的一次性服务中运行。
+@main
+struct LinkCheck {
+  static func main() async throws {
+    guard CommandLine.arguments.count == 2 else { throw ClientError.mismatch }
+    let directory = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
+    guard directory.lastPathComponent.hasPrefix("link-"),
+      FileManager.default.fileExists(atPath: directory.appendingPathComponent("test-only").path)
+    else { throw ClientError.mismatch }
+    let client = Client(directory: directory)
+    func state() async throws -> Snapshot {
+      guard let data = try await client.request(.snapshot).data,
+        !data.orderAccess, data.accountRequested == false, data.checks?.count == 7
+      else { throw ClientError.mismatch }
+      return data
+    }
+    func confirm(_ action: Action, _ version: Int? = nil) async throws {
+      guard let token = try await client.request(.prepare(action, version: version)).token
+      else { throw ClientError.mismatch }
+      _ = try await client.request(.confirm(token))
+      do {
+        _ = try await client.request(.confirm(token))
+        throw ClientError.mismatch
+      } catch ClientError.rejected {
+        return
+      }
+    }
+    let before = try await state()
+    guard before.versions.isEmpty && before.positions.isEmpty && before.drill == nil
+    else { throw ClientError.mismatch }
+    _ = try await client.request(.save(Parameters()))
+    guard let draft = try await state().versions.first, draft.kind == "draft"
+    else { throw ClientError.mismatch }
+    try await confirm(.publish, draft.id)
+    guard let published = try await state().versions.first, published.kind == "publish"
+    else { throw ClientError.mismatch }
+    try await confirm(.rollback, published.id)
+    guard try await state().versions.first?.kind == "rollback" else { throw ClientError.mismatch }
+    print("已核对草稿、发布、回滚和一次性确认")
+    _ = try await client.request(.drill)
+    guard try await state().drill?.complete == true else { throw ClientError.mismatch }
+    try await confirm(.exercise)
+    guard let holding = try await state().positions.first, holding.qty == "60", holding.protected
+    else { throw ClientError.mismatch }
+    try await confirm(.emergency)
+    guard let intent = try await state().pending.first, intent.qty == "60", intent.reduce
+    else { throw ClientError.mismatch }
+    try await confirm(.settle)
+    let after = try await state()
+    guard after.pending.isEmpty, after.positions.isEmpty else { throw ClientError.mismatch }
+    print("已核对双向演练、持仓保护、只减仓和零仓结案")
+  }
+}

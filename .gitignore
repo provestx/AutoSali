@@ -34,3 +34,9 @@ dist/
 .swiftpm/
 xcuserdata/
 DerivedData/
+.tools/
+.autookx/
+*.pending
+*.zip
+*.bundle
+SHA256SUMS

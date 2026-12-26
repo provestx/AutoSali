@@ -13,6 +13,7 @@ let package = Package(
     .executableTarget(name: "AutoOKX", dependencies: ["AutoOKXCore"]),
     .target(name: "AutoOKXContracts", dependencies: ["AutoOKXCore"]),
     .executableTarget(name: "AutoOKXCheck", dependencies: ["AutoOKXContracts"]),
+    .executableTarget(name: "AutoOKXLinkCheck", dependencies: ["AutoOKXCore"]),
     .testTarget(name: "AutoOKXCoreTests", dependencies: ["AutoOKXContracts", "AutoOKXCore"]),
   ]
 )
