@@ -29,6 +29,14 @@ DB = SCHEMA + "_local"
 OLD_DB = LEGACY_SCHEMA + "_local"
 
 
+def versions():
+    return Path.home() / "Library" / "Application Support" / "AutoSali" / "Versions"
+
+
+def managed(root):
+    return root.parent == versions() and root.name == "AutoSali-" + VERSION
+
+
 def private(path):
     path.mkdir(mode=0o700, exist_ok=True)
     info = path.lstat()
@@ -43,7 +51,7 @@ def exclusive(home, name):
         try:
             fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            raise Rejected("已有本机服务或维护任务，请回到原终端停止后再启动") from None
+            raise Rejected("已有本机服务或维护任务，请先退出原应用或停止原后台") from None
         yield
 
 
@@ -214,7 +222,7 @@ def connected(home):
 
 
 @contextmanager
-def services(home, dsn, mode, *, market=True):
+def services(home, dsn, mode, *, market=True, quiet=False):
     if mode not in ("public", "account"):
         raise Rejected("不支持此启动模式")
     env = {k: v for k, v in os.environ.items() if not k.startswith((PREFIX, LEGACY, "PG"))}
@@ -228,6 +236,8 @@ def services(home, dsn, mode, *, market=True):
                 env=env,
                 stdin=subprocess.DEVNULL,
                 start_new_session=True,
+                stdout=subprocess.DEVNULL if quiet else None,
+                stderr=subprocess.DEVNULL if quiet else None,
             )
         )
 
@@ -287,26 +297,29 @@ def run(mode):
         from . import vault
 
         raise SystemExit(vault.main())
-    if mode not in ("public", "account", "backup"):
+    if mode not in ("public", "account", "backup", "desktop"):
         raise Rejected("不支持此本机命令")
+    from . import desktop
+
+    finder = mode == "desktop"
+    if finder:
+        selected = desktop.next_release(home, Path.cwd())
+        if selected:
+            os.chdir(selected)
+            os.execv("/bin/bash", ["/bin/bash", "scripts/mac.sh", "desktop"])
     with exclusive(home, "service.lock"):
         if connected(home):
             raise Rejected("本机管理服务正在运行，请先关闭原服务")
         app = None
         if mode != "backup":
-            root = Path.cwd() / "macos"
-            print("正在构建并校验 AutoSali 原生应用…", flush=True)
-            prior = set(root.glob(".build/pack.*/AutoSali.app"))
-            subprocess.run(["/bin/bash", "Scripts/build-mac.sh"], cwd=root, check=True)
-            apps = set(root.glob(".build/pack.*/AutoSali.app")) - prior
-            if len(apps) != 1:
-                raise Rejected("无法确定本轮应用位置")
-            app = apps.pop()
+            app = desktop.native_app(Path.cwd() / "macos", cache=finder)
         with cluster(home) as dsn:
             if mode == "backup":
                 backup(home, dsn)
                 return
-            with services(home, dsn, mode) as procs:
+            with services(home, dsn, "public" if finder else mode, quiet=finder) as procs:
+                if finder:
+                    return desktop.show(home, app, procs)
                 subprocess.run(["/usr/bin/open", "-n", app], check=True)
                 print("后台运行中。行情首次补齐需要几分钟。关闭应用不会停止后台。", flush=True)
                 print("停止请在本终端按 Ctrl+C。实盘和模拟盘发单均未启用。", flush=True)

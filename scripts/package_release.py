@@ -27,6 +27,7 @@ STANDALONE = {
     "recover.command",
 }
 DATA = {
+    "macos/Scripts/DMGLauncher.m",
     "macos/Sources/AutoSaliCore/Resources/review.json",
     "macos/Scripts/Info.plist",
     "src/autosali/okx/reviewed_notices.json",

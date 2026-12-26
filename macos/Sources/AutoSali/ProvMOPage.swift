@@ -226,7 +226,6 @@
   private struct ReplayView: View {
     let card: ProvMO
     @ObservedObject var desk: ReleaseDesk
-    @State private var sample = ""
 
     var body: some View {
       let output = card.replay
@@ -239,14 +238,15 @@
           String(output.count) + " 行  ·  Brier " + decimal(output.brier)
             + "  ·  基准 " + decimal(output.referenceBrier))
         HStack {
-          TextField("合约@日期，例如 BTC-USDT-SWAP@2024-09-01", text: $sample)
+          TextField("合约@日期，例如 BTC-USDT-SWAP@2024-09-01", text: $desk.sampleID)
             .textFieldStyle(.roundedBorder)
           Button("离线计算") {
             var request = UpdateRequest(op: "predict", channel: .model)
             request.digest = card.digest
-            request.sample = sample.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+            request.sample = desk.sampleID.trimmingCharacters(in: .whitespacesAndNewlines)
+              .uppercased()
             desk.send(request)
-          }.disabled(sample.isEmpty || desk.busy)
+          }.disabled(desk.sampleID.isEmpty || desk.busy)
         }
         if let label = desk.progress {
           Text(label).foregroundStyle(.secondary)

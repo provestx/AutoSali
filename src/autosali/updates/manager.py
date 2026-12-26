@@ -24,6 +24,7 @@ from autosali.local import (
     connected,
     exclusive,
     local_name,
+    managed,
     private,
     write_marker,
 )
@@ -167,6 +168,7 @@ class Manager:
 
     def report(self, *, sample=None):
         data = {
+            "desktop": managed(self.root),
             "events": self.state.get("events", []),
             "running": connected(self.home),
             "legacy": (self.home / "legacy-storage").is_file(),
@@ -310,6 +312,8 @@ class Manager:
             except BaseException:
                 dest.rename(source)
                 raise
+        if managed(self.root):
+            return f"已安装 {release}。退出后从“应用程序”重新打开 AutoSali 即可。原版本仍保留。"
         return f"已安装 {release}。停止后台后从新目录打开 start.command。原版本仍保留。"
 
     def revert_app(self):
@@ -353,6 +357,8 @@ class Manager:
             except BaseException:
                 write_marker(self.home, marker)
                 raise
+        if managed(self.root):
+            return "已恢复兼容标记。退出后从“应用程序”重新打开 AutoSali 即可。"
         return "已核对上一版并恢复兼容标记。请从保留目录打开 start.command。"
 
     def execute(self, request):
