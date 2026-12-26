@@ -96,7 +96,8 @@ echo build >> "$TOOLS/count"
     }
     for name, body in commands.items():
         path = helpers / name
-        program = sys.executable if name in ("swift", "server") else "/bin/bash"
+        # 内核按空格分割 shebang。通过 PATH 定位当前含空格目录下的解释器。
+        program = "/usr/bin/env python3" if name in ("swift", "server") else "/bin/bash"
         path.write_text(f"#!{program}\n{body}\n")
         path.chmod(0o700)
     # 保持 Unix 套接字路径较短，即使 pytest 的用例目录名很长。
@@ -105,7 +106,7 @@ echo build >> "$TOOLS/count"
             ["bash", "Scripts/verify.sh"],
             cwd=tmp_path,
             env={
-                "PATH": f"{helpers}:{os.environ['PATH']}",
+                "PATH": f"{helpers}:{Path(sys.executable).parent}:{os.environ['PATH']}",
                 "TOOLS": str(helpers),
                 "DEVELOPER_DIR": "/Library/Developer/CommandLineTools",
                 "TMPDIR": short,
@@ -126,7 +127,7 @@ echo build >> "$TOOLS/count"
         assert files.testzip() is None
         log = files.read("window.txt").decode()
         assert log.index("started light") < log.index("started dark")
-        assert "验收 v3" in files.read("result.txt").decode()
+        assert "0.3.0 · 本机离线验收 v3" in files.read("result.txt").decode()
         photos = [p for p in files.namelist() if p.endswith(".png")]
         assert len(photos) == (27 if mode == "missing" else 28)
         assert "views/dark-920x640-1.png" in photos
