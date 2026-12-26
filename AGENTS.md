@@ -15,5 +15,5 @@
 
 - 本机套件联调用 `scripts/verify_link.py` 的临时空库。打包用 `scripts/package_release.py`，只读已提交的版本。不要提交 `~/.autosali`、任何账户回报或钥匙串内容。
 
-- 产品正式名称为 AutoSali，研究模型名为 ProvMO，交易所仍为 OKX。保留私有路径 `provestx/autookx`、历史文档与冻结实验编号。旧配置及服务位置见 `docs/更新与迁移.md`。
-- 模型遵守研究线现有纯数据包协议，不重写研究注册表，不执行包内代码。操作软件或模型前核对独立可信的摘要。不得把研究模型挂接到订单或未经批准的策略。
+- 产品正式名称为 AutoSali，研究模型名为 ProvMO，交易所仍为 OKX。保留历史血缘中的 `provestx/autookx`、历史文档与冻结实验编号。软件与模型分别从 provestx/AutoSali 和 provestx/ProvMO 的 main 更新。旧配置及服务位置见 `docs/更新与迁移.md`。
+- 模型遵守 docs/ProvMO.md 的纯数据包协议，模型研发、训练、权重和评估只在 ProvMO 仓维护，不重写研究注册表，不执行包内代码。操作软件或模型前核对独立可信的摘要。不得把研究模型挂接到订单或未经批准的策略。
