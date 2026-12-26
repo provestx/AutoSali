@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-@@PIN@@'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; connect-src 'none'">
+<title>AutoSali · R03 离线研究账本</title>
+<style>@@STYLES@@</style>
+</head>
+<body>
+<header class="masthead">
+  <div class="wrap top">
+    <div class="brand" aria-label="AutoSali 研究账本">
+      <svg viewBox="0 0 40 40" fill="none" aria-hidden="true"><rect width="40" height="40" rx="11" fill="#14344a"/><path d="M9 26 17 10h7l7 16h-6l-4.7-11L15 26Z" fill="#54d8b7"/><path d="M8 30h24" stroke="#fff" stroke-width="2.6" stroke-linecap="round"/></svg>
+      <span>AutoSali</span><span class="divider"></span><span class="brand-sub">研究账本</span>
+    </div>
+    <nav aria-label="研究视图">
+      <button data-tab="windows" aria-pressed="true">窗口分析</button>
+      <button data-tab="model">模型检验</button>
+      <button data-tab="coverage">数据覆盖</button>
+      <button data-tab="carry">跨期退出</button>
+    </nav>
+    <div class="about"><span class="pill"><i></i>离线 · R03</span><button id="info" class="plain">核验说明</button></div>
+  </div>
+</header>
+<main class="wrap">
+  <div class="intro">
+    <div><div class="eyebrow" id="kicker">规则回放</div><h1 id="title">合约窗口分析</h1><p id="brief"></p></div>
+    <div class="period"><label for="split">研究时段 · UTC</label><select id="split"></select><p id="dates"></p></div>
+  </div>
+  <noscript>请用启用 JavaScript 的浏览器打开这份本地文件。也可直接查看研究包中的 CSV 账本。</noscript>
+  <div id="view"><div class="card pad">正在读取本地快照…</div></div>
+  <p id="notice" role="status" aria-live="polite"></p>
+</main>
+<footer class="wrap">
+  <span>AutoSali · 公开 OKX 历史资料 · 仅限离线研究</span><span>时间均为 UTC，区间不含终点。模拟结果不代表实际成交或投资收益。</span>
+</footer>
+<dialog id="notes"><div class="section-title"><h2>快照与核验</h2><button id="close-info" class="plain">关闭</button></div><div id="notes-body"></div></dialog>
+<script id="snapshot" type="application/json">@@DATA@@</script>
+<script>@@SCRIPT@@</script>
+</body>
+</html>

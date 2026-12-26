@@ -1,0 +1,112 @@
+import Foundation
+
+public enum Channel: String, Codable, Sendable { case software, model }
+public struct Offer: Codable, Sendable {
+  public let version, commit: String
+  public func newer(than current: String) -> Bool {
+    func numbers(_ v: String) -> [Int] {
+      let parts = v.split(separator: ".").compactMap { Int($0) }
+      return Array((parts + [0, 0, 0]).prefix(3))
+    }
+    return numbers(current).lexicographicallyPrecedes(numbers(version))
+  }
+}
+public struct UpdateRequest: Encodable, Sendable {
+  public let op: String
+  public let channel: Channel
+  public var file, digest: String?
+  public var offer: Offer?
+  public var confirmed = false
+  public init(op: String, channel: Channel) {
+    self.op = op
+    self.channel = channel
+  }
+}
+
+public struct UpdateStatus: Decodable, Sendable {
+  public struct Entry: Decodable, Sendable {
+    public let at: Int
+    public let channel: Channel
+    public let text: String
+  }
+  public let software: String
+  public let installed, installedPath, previousSoftware, modelPath: String?
+  public let model, previousModel: ProvMO?
+  public let events: [Entry]
+  public let running, canRevertModel: Bool
+  public let damaged, legacy: Bool?
+}
+
+public struct UpdateReply: Decodable, Sendable {
+  public let ok: Bool?
+  public let step, message: String?
+  public let state: UpdateStatus?
+  public let offer: Offer?
+}
+
+/// 只调用已安装的本地 Python。命令固定，系统路径和用户数据以结构化输入传入。
+public struct UpdateClient: Sendable {
+  public let root: URL
+  public init(root: URL? = nil) {
+    var folder = Bundle.main.bundleURL
+    for _ in 0..<4 { folder.deleteLastPathComponent() }
+    self.root = root ?? folder
+  }
+  public func run(_ request: UpdateRequest, progress: @escaping @Sendable (String) async -> Void)
+    async throws -> UpdateReply
+  {
+    try await Task.detached(priority: .userInitiated) {
+      let python = root.appendingPathComponent(".venv/bin/python")
+      let fm = FileManager.default
+      guard fm.isExecutableFile(atPath: python.path),
+        fm.fileExists(atPath: root.appendingPathComponent("src/autosali/updates/__main__.py").path),
+        let home = Client.location()
+      else { throw ClientError.unavailable }
+      let process = Process()
+      let input = Pipe()
+      let output = Pipe()
+      process.currentDirectoryURL = root
+      process.executableURL = python
+      process.arguments = ["-I", "-m", "autosali.updates"]
+      var environment = ProcessInfo.processInfo.environment.filter {
+        ["USER", "LOGNAME", "HOME", "TMPDIR", "LANG", "XDG_RUNTIME_DIR"].contains($0.key)
+      }
+      environment["PATH"] = "/usr/bin:/bin:/usr/sbin:/sbin"
+      environment["AUTOSALI_ENV"] = "demo"
+      environment["AUTOSALI_HOME"] = home.path
+      process.environment = environment
+      process.standardInput = input
+      process.standardOutput = output
+      process.standardError = FileHandle.nullDevice
+      let data = try JSONEncoder().encode(request)
+      guard data.count < 16384 else { throw ClientError.oversized }
+      try process.run()
+      defer { if process.isRunning { process.terminate() } }
+      try input.fileHandleForWriting.write(contentsOf: data)
+      try input.fileHandleForWriting.close()
+      var buffer = Data()
+      var result: UpdateReply?
+      while true {
+        let chunk = output.fileHandleForReading.availableData
+        if chunk.isEmpty { break }
+        buffer.append(chunk)
+        guard buffer.count <= 8 * 1024 * 1024 else { throw ClientError.oversized }
+        while let index = buffer.firstIndex(of: 10) {
+          let line = buffer.prefix(upTo: index)
+          let decoder = JSONDecoder()
+          decoder.keyDecodingStrategy = .convertFromSnakeCase
+          let message = try decoder.decode(UpdateReply.self, from: line)
+          if let label = message.step { await progress(label) } else { result = message }
+          buffer.removeSubrange(...index)
+        }
+      }
+      process.waitUntilExit()
+      guard let reply = result, reply.ok != nil, buffer.isEmpty,
+        (process.terminationStatus == 0) == (reply.ok == true)
+      else { throw ClientError.mismatch }
+      _ = try reply.state?.model?.checked()
+      _ = try reply.state?.previousModel?.checked()
+      return reply
+    }.value
+  }
+}

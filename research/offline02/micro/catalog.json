@@ -1,0 +1,1562 @@
+{
+  "AAVE-USDT-SWAP@1776124800000": {
+    "1": {
+      "api": {
+        "bytes": 489,
+        "retrieved": "2026-12-26T17:15:09.295720+00:00",
+        "sha256": "f96f03c4074a63cdb874b16ac5fd8580708d2ba1b32790008ab2f27d3c9d5912",
+        "url": "https://www.okx.com/api/v5/public/market-data-history?module=1&instType=SWAP&instFamilyList=AAVE-USDT&dateAggrType=daily&begin=1776124800000&end=1776124800000"
+      },
+      "item": {
+        "dateTs": "1776096000000",
+        "filename": "AAVE-USDT-SWAP-trades-2026-04-14.zip",
+        "sizeMB": "2.89",
+        "url": "https://static.okx.com/cdn/okex/traderecords/trades/daily/20260414/AAVE-USDT-SWAP-trades-2026-04-14.zip?v=1001"
+      }
+    },
+    "4": {
+      "api": {
+        "bytes": 517,
+        "retrieved": "2026-12-26T17:15:09.803470+00:00",
+        "sha256": "706fd78bcfff0fe2599cc844bc04ffc74e9c0b9b5ab3dd72ae7cb5724e283ebb",
+        "url": "https://www.okx.com/api/v5/public/market-data-history?module=4&instType=SWAP&instFamilyList=AAVE-USDT&dateAggrType=daily&begin=1776124800000&end=1776124800000"
+      },
+      "item": {
+        "dateTs": "1776124800000",
+        "filename": "AAVE-USDT-SWAP-L2orderbook-400lv-2026-04-14.tar.gz",
+        "sizeMB": "71.97",
+        "url": "https://static.okx.com/cdn/okx/match/orderbook/L2/400lv/daily/20260414/AAVE-USDT-SWAP-L2orderbook-400lv-2026-04-14.tar.gz"
+      }
+    }
+  },
+  "AAVE-USDT-SWAP@1783969200000": {
+    "1": {
+      "api": {
+        "bytes": 489,
+        "retrieved": "2026-12-26T17:15:10.342638+00:00",
+        "sha256": "eb872ee4f47ca90b2889a6f9565aa6b6a53f6c674b3bf2d13002c988598bc0b3",
+        "url": "https://www.okx.com/api/v5/public/market-data-history?module=1&instType=SWAP&instFamilyList=AAVE-USDT&dateAggrType=daily&begin=1783987200000&end=1783987200000"
+      },
+      "item": {
+        "dateTs": "1783958400000",
+        "filename": "AAVE-USDT-SWAP-trades-2026-07-14.zip",
+        "sizeMB": "1.92",
+        "url": "https://static.okx.com/cdn/okex/traderecords/trades/daily/20260714/AAVE-USDT-SWAP-trades-2026-07-14.zip?v=1001"
+      }
+    },
+    "4": {
+      "api": {
+        "bytes": 521,
+        "retrieved": "2026-12-26T17:15:10.837934+00:00",
+        "sha256": "b1d9d7945d7e5774afade83380bfef6bf8fd70704ce0d8dfedfd1c106fe2992e",
+        "url": "https://www.okx.com/api/v5/public/market-data-history?module=4&instType=SWAP&instFamilyList=AAVE-USDT&dateAggrType=daily&begin=1783900800000&end=1783900800000"
+      },
+      "item": {
+        "dateTs": "1783900800000",
+        "filename": "AAVE-USDT-SWAP-L2orderbook-400lv-2026-07-13.tar.gz",
+        "sizeMB": "62.78",
+        "url": "https://static.okx.com/cdn/okx/match/orderbook/pro/L2/400lv/daily/20260713/AAVE-USDT-SWAP-L2orderbook-400lv-2026-07-13.tar.gz"
+      }
+    }
+  },
+  "ACT-USDT-SWAP@1776362400000": {
+    "1": {
+      "api": {
+        "bytes": 486,
+        "retrieved": "2026-12-26T17:15:11.429313+00:00",
+        "sha256": "76d1dc58d8e23560361c6474b85cdb99b69fdc88cded3401ae531277be44a5f7",
+        "url": "https://www.okx.com/api/v5/public/market-data-history?module=1&instType=SWAP&instFamilyList=ACT-USDT&dateAggrType=daily&begin=1776384000000&end=1776384000000"
+      },
+      "item": {
+        "dateTs": "1776355200000",
+        "filename": "ACT-USDT-SWAP-trades-2026-04-17.zip",
+        "sizeMB": "2.57",
+        "url": "https://static.okx.com/cdn/okex/traderecords/trades/daily/20260417/ACT-USDT-SWAP-trades-2026-04-17.zip?v=1001"
+      }
+    },
+    "4": {
+      "api": {
+        "bytes": 514,
+        "retrieved": "2026-12-26T17:15:11.971776+00:00",
+        "sha256": "1fb103b9f33e7639928185808d39be804b3fc9e207864f67df4a254479be8767",
+        "url": "https://www.okx.com/api/v5/public/market-data-history?module=4&instType=SWAP&instFamilyList=ACT-USDT&dateAggrType=daily&begin=1776297600000&end=1776297600000"
+      },
+      "item": {
+        "dateTs": "1776297600000",
+        "filename": "ACT-USDT-SWAP-L2orderbook-400lv-2026-04-16.tar.gz",
+        "sizeMB": "40.38",
+        "url": "https://static.okx.com/cdn/okx/match/orderbook/L2/400lv/daily/20260416/ACT-USDT-SWAP-L2orderbook-400lv-2026-04-16.tar.gz"
+      }
+    }
+  },
+  "ACT-USDT-SWAP@1782619200000": {
+    "1": {
+      "api": {
+        "bytes": 489,
+        "retrieved": "2026-12-26T17:15:12.512969+00:00",
+        "sha256": "85000876493956ccaf2f01b1e35720d21ea32a223c51ba1b992c765aff34f855",
+        "url": "https://www.okx.com/api/v5/public/market-data-history?module=1&instType=SWAP&instFamilyList=ACT-USDT&dateAggrType=daily&begin=1782604800000&end=1782604800000"
+      },
+      "item": {
+        "dateTs": "1782576000000",
+        "filename": "ACT-USDT-SWAP-trades-2026-06-28.zip",
+        "sizeMB": "30.55",
+        "url": "https://static.okx.com/cdn/okex/traderecords/trades/daily/20260628/ACT-USDT-SWAP-trades-2026-06-28.zip?v=1001"
+      }
+    },
+    "4": {
+      "api": {
+        "bytes": 517,
+        "retrieved": "2026-12-26T17:15:13.070075+00:00",
+        "sha256": "c893209d559a2c13857b75bce032cbb7f323d7a86d31b5614f9db7686e6e6ea9",
+        "url": "https://www.okx.com/api/v5/public/market-data-history?module=4&instType=SWAP&instFamilyList=ACT-USDT&dateAggrType=daily&begin=1782604800000&end=1782604800000"
+      },
+      "item": {
+        "dateTs": "1782604800000",
+        "filename": "ACT-USDT-SWAP-L2orderbook-400lv-2026-06-28.tar.gz",
+        "sizeMB": "427.71",
+        "url": "https://static.okx.com/cdn/okx/match/orderbook/L2/400lv/daily/20260628/ACT-USDT-SWAP-L2orderbook-400lv-2026-06-28.tar.gz"
+      }
+    }
+  },
+  "ADA-USDT-SWAP@1772557200000": {
+    "1": {
+      "api": {
+        "bytes": 483,
+        "retrieved": "2026-12-26T17:15:13.671479+00:00",
+        "sha256": "e55da05b07b112d2d51e537ddab2dde63aa661449d4615ac0cfdf7310c77e1e0",
+        "url": "https://www.okx.com/api/v5/public/market-data-history?module=1&instType=SWAP&instFamilyList=ADA-USDT&dateAggrType=daily&begin=1772582400000&end=1772582400000"
+      },
+      "item": {
+        "dateTs": "1772553600000",
+        "filename": "ADA-USDT-SWAP-trades-2026-03-04.zip",
+        "sizeMB": "3.3",
+        "url": "https://static.okx.com/cdn/okex/traderecords/trades/daily/20260304/ADA-USDT-SWAP-trades-2026-03-04.zip?v=1001"
+      }
+    },
+    "4": {
+      "api": {
+        "bytes": 514,
+        "retrieved": "2026-12-26T17:15:14.219484+00:00",
+        "sha256": "0344c9d70e08ca6a3809692c7243b7975db1db72b7498c346226a5b3912cd980",
+        "url": "https://www.okx.com/api/v5/public/market-data-history?module=4&instType=SWAP&instFamilyList=ADA-USDT&dateAggrType=daily&begin=1772496000000&end=1772496000000"
+      },
+      "item": {
+        "dateTs": "1772496000000",
+        "filename": "ADA-USDT-SWAP-L2orderbook-400lv-2026-03-03.tar.gz",
+        "sizeMB": "77.18",
+        "url": "https://static.okx.com/cdn/okx/match/orderbook/L2/400lv/daily/20260303/ADA-USDT-SWAP-L2orderbook-400lv-2026-03-03.tar.gz"
+      }
+    }
+  },
+  "ADA-USDT-SWAP@1783357200000": {
+    "1": {
+      "api": {
+        "bytes": 486,
+        "retrieved": "2026-12-26T17:15:14.720928+00:00",
+        "sha256": "5cc500248858151961eca959e80bfa1b166b5a4b93613f6fadd3c3de797f7988",
+        "url": "https://www.okx.com/api/v5/public/market-data-history?module=1&instType=SWAP&instFamilyList=ADA-USDT&dateAggrType=daily&begin=1783382400000&end=1783382400000"
+      },
+      "item": {
+        "dateTs": "1783353600000",
+        "filename": "ADA-USDT-SWAP-trades-2026-07-07.zip",
+        "sizeMB": "0.89",
+        "url": "https://static.okx.com/cdn/okex/traderecords/trades/daily/20260707/ADA-USDT-SWAP-trades-2026-07-07.zip?v=1001"
+      }
+    },
+    "4": {
+      "api": {
+        "bytes": 518,
+        "retrieved": "2026-12-26T17:15:15.268126+00:00",
+        "sha256": "b0c728a404959d0cceb92e6f45471bf574face4b3d2e16c46911ca185143020c",
+        "url": "https://www.okx.com/api/v5/public/market-data-history?module=4&instType=SWAP&instFamilyList=ADA-USDT&dateAggrType=daily&begin=1783296000000&end=1783296000000"
+      },
+      "item": {
+        "dateTs": "1783296000000",
+        "filename": "ADA-USDT-SWAP-L2orderbook-400lv-2026-07-06.tar.gz",
+        "sizeMB": "53.74",
+        "url": "https://static.okx.com/cdn/okx/match/orderbook/pro/L2/400lv/daily/20260706/ADA-USDT-SWAP-L2orderbook-400lv-2026-07-06.tar.gz"
+      }
+    }
+  },
+  "AGLD-USDT-SWAP@1771873200000": {
+    "1": {
+      "api": {
+        "bytes": 486,
+        "retrieved": "2026-12-26T17:15:15.849638+00:00",
+        "sha256": "2706d132515b7af60d8de103cba466d9c3fc5cf5adae0d8ffb02e7c090a07304",
+        "url": "https://www.okx.com/api/v5/public/market-data-history?module=1&instType=SWAP&instFamilyList=AGLD-USDT&dateAggrType=daily&begin=1771891200000&end=1771891200000"
+      },
+      "item": {
+        "dateTs": "1771862400000",
+        "filename": "AGLD-USDT-SWAP-trades-2026-02-24.zip",
+        "sizeMB": "4.4",
+        "url": "https://static.okx.com/cdn/okex/traderecords/trades/daily/20260224/AGLD-USDT-SWAP-trades-2026-02-24.zip?v=1001"
+      }
+    },
+    "4": {
+      "api": {
+        "bytes": 520,
+        "retrieved": "2026-12-26T17:15:16.390701+00:00",
+        "sha256": "38f88cd846eddfa8a8bd6bc2e72324da94f659f56c580b667c068f32ee0a4f6f",
+        "url": "https://www.okx.com/api/v5/public/market-data-history?module=4&instType=SWAP&instFamilyList=AGLD-USDT&dateAggrType=daily&begin=1771804800000&end=1771804800000"
+      },
+      "item": {
+        "dateTs": "1771804800000",
+        "filename": "AGLD-USDT-SWAP-L2orderbook-400lv-2026-02-23.tar.gz",
+        "sizeMB": "109.96",
+        "url": "https://static.okx.com/cdn/okx/match/orderbook/L2/400lv/daily/20260223/AGLD-USDT-SWAP-L2orderbook-400lv-2026-02-23.tar.gz"
+      }
+    }
+  },
+  "AGLD-USDT-SWAP@1782489600000": {
+    "1": {
+      "api": {
+        "bytes": 489,
+        "retrieved": "2026-12-26T17:15:16.961292+00:00",
+        "sha256": "c9c03969b9158b8f40a80990e9eaa960394a93e675754d5549c4998ea78b4031",
+        "url": "https://www.okx.com/api/v5/public/market-data-history?module=1&instType=SWAP&instFamilyList=AGLD-USDT&dateAggrType=daily&begin=1782518400000&end=1782518400000"
+      },
+      "item": {
+        "dateTs": "1782489600000",
+        "filename": "AGLD-USDT-SWAP-trades-2026-06-27.zip",
+        "sizeMB": "13.2",
+        "url": "https://static.okx.com/cdn/okex/traderecords/trades/daily/20260627/AGLD-USDT-SWAP-trades-2026-06-27.zip?v=1001"
+      }
+    },
+    "4": {
+      "api": {
+        "bytes": 520,
+        "retrieved": "2026-12-26T17:15:17.519950+00:00",
+        "sha256": "5422c3248fb8a4e8fa4a1ce1a12e36cff4bbf9d19e3bf0ffda1df4c0d3efcd41",
+        "url": "https://www.okx.com/api/v5/public/market-data-history?module=4&instType=SWAP&instFamilyList=AGLD-USDT&dateAggrType=daily&begin=1782432000000&end=1782432000000"
+      },
+      "item": {
+        "dateTs": "1782432000000",
+        "filename": "AGLD-USDT-SWAP-L2orderbook-400lv-2026-06-26.tar.gz",
+        "sizeMB": "100.63",
+        "url": "https://static.okx.com/cdn/okx/match/orderbook/L2/400lv/daily/20260626/AGLD-USDT-SWAP-L2orderbook-400lv-2026-06-26.tar.gz"
+      }
+    }
+  },
+  "AVAX-USDT-SWAP@1766768400000": {
+    "1": {
+      "api": {
+        "bytes": 489,
+        "retrieved": "2026-12-26T17:15:17.987346+00:00",
+        "sha256": "1bb8ac457bf01f78bfcce30418cb2ce888b10ee43baee04588fd2d46f558ac52",
+        "url": "https://www.okx.com/api/v5/public/market-data-history?module=1&instType=SWAP&instFamilyList=AVAX-USDT&dateAggrType=daily&begin=1766793600000&end=1766793600000"
+      },
+      "item": {
+        "dateTs": "1766764800000",
+        "filename": "AVAX-USDT-SWAP-trades-2025-12-27.zip",
+        "sizeMB": "1.06",
+        "url": "https://static.okx.com/cdn/okex/traderecords/trades/daily/20251227/AVAX-USDT-SWAP-trades-2025-12-27.zip?v=1001"
+      }
+    },
+    "4": {
+      "api": {
+        "bytes": 517,
+        "retrieved": "2026-12-26T17:15:18.578513+00:00",
+        "sha256": "fe56da66efae86f5c8fcd63bc26f623b0dca539dda6c7a00efe0f5ff7eafee07",
+        "url": "https://www.okx.com/api/v5/public/market-data-history?module=4&instType=SWAP&instFamilyList=AVAX-USDT&dateAggrType=daily&begin=1766707200000&end=1766707200000"
+      },
+      "item": {
+        "dateTs": "1766707200000",
+        "filename": "AVAX-USDT-SWAP-L2orderbook-400lv-2025-12-26.tar.gz",
+        "sizeMB": "70.01",
+        "url": "https://static.okx.com/cdn/okx/match/orderbook/L2/400lv/daily/20251226/AVAX-USDT-SWAP-L2orderbook-400lv-2025-12-26.tar.gz"
+      }
+    }
+  },
+  "AVAX-USDT-SWAP@1781946000000": {
+    "1": {
+      "api": {
+        "bytes": 489,
+        "retrieved": "2026-12-26T17:15:19.125521+00:00",
+        "sha256": "a660470dda2b2b6edde0cbf71a9d943eab1c71d9878eb24a27ab4efd95571d73",
+        "url": "https://www.okx.com/api/v5/public/market-data-history?module=1&instType=SWAP&instFamilyList=AVAX-USDT&dateAggrType=daily&begin=1781913600000&end=1781913600000"
+      },
+      "item": {
+        "dateTs": "1781884800000",
+        "filename": "AVAX-USDT-SWAP-trades-2026-06-20.zip",
+        "sizeMB": "2.49",
+        "url": "https://static.okx.com/cdn/okex/traderecords/trades/daily/20260620/AVAX-USDT-SWAP-trades-2026-06-20.zip?v=1001"
+      }
+    },
+    "4": {
+      "api": {
+        "bytes": 517,
+        "retrieved": "2026-12-26T17:15:19.709439+00:00",
+        "sha256": "5fd6a516f9258e2092c744cd07a00161ad8a723e49b45085221179fa6973eae6",
+        "url": "https://www.okx.com/api/v5/public/market-data-history?module=4&instType=SWAP&instFamilyList=AVAX-USDT&dateAggrType=daily&begin=1781913600000&end=1781913600000"
+      },
+      "item": {
+        "dateTs": "1781913600000",
+        "filename": "AVAX-USDT-SWAP-L2orderbook-400lv-2026-06-20.tar.gz",
+        "sizeMB": "49.48",
+        "url": "https://static.okx.com/cdn/okx/match/orderbook/L2/400lv/daily/20260620/AVAX-USDT-SWAP-L2orderbook-400lv-2026-06-20.tar.gz"
+      }
+    }
+  },
+  "BNB-USDT-SWAP@1767780000000": {
+    "1": {
+      "api": {
+        "bytes": 486,
+        "retrieved": "2026-12-26T17:15:20.285283+00:00",
+        "sha256": "223c2f8cd9273ac737b5e4c111ef6fa6285189b3b477e1bf03bc98619fead998",
+        "url": "https://www.okx.com/api/v5/public/market-data-history?module=1&instType=SWAP&instFamilyList=BNB-USDT&dateAggrType=daily&begin=1767744000000&end=1767744000000"
+      },
+      "item": {
+        "dateTs": "1767715200000",
+        "filename": "BNB-USDT-SWAP-trades-2026-01-07.zip",
+        "sizeMB": "1.46",
+        "url": "https://static.okx.com/cdn/okex/traderecords/trades/daily/20260107/BNB-USDT-SWAP-trades-2026-01-07.zip?v=1001"
+      }
+    },
+    "4": {
+      "api": {
+        "bytes": 514,
+        "retrieved": "2026-12-26T17:15:20.817090+00:00",
+        "sha256": "bbdc201e7d4aa7d9f23d6e5029a02862182e07ab90cfdf9d95c279a504cb6eb8",
+        "url": "https://www.okx.com/api/v5/public/market-data-history?module=4&instType=SWAP&instFamilyList=BNB-USDT&dateAggrType=daily&begin=1767744000000&end=1767744000000"
+      },
+      "item": {
+        "dateTs": "1767744000000",
+        "filename": "BNB-USDT-SWAP-L2orderbook-400lv-2026-01-07.tar.gz",
+        "sizeMB": "39.09",
+        "url": "https://static.okx.com/cdn/okx/match/orderbook/L2/400lv/daily/20260107/BNB-USDT-SWAP-L2orderbook-400lv-2026-01-07.tar.gz"
+      }
+    }
+  },
+  "BNB-USDT-SWAP@1780970400000": {
+    "1": {
+      "api": {
+        "bytes": 486,
+        "retrieved": "2026-12-26T17:15:21.400848+00:00",
+        "sha256": "9679e4bb483c393599c0ddafecb589218a3b463d0b8dfed97eced4b215ad226d",
+        "url": "https://www.okx.com/api/v5/public/market-data-history?module=1&instType=SWAP&instFamilyList=BNB-USDT&dateAggrType=daily&begin=1780963200000&end=1780963200000"
+      },
+      "item": {
+        "dateTs": "1780934400000",
+        "filename": "BNB-USDT-SWAP-trades-2026-06-09.zip",
+        "sizeMB": "0.94",
+        "url": "https://static.okx.com/cdn/okex/traderecords/trades/daily/20260609/BNB-USDT-SWAP-trades-2026-06-09.zip?v=1001"
+      }
+    },
+    "4": {
+      "api": {
+        "bytes": 514,
+        "retrieved": "2026-12-26T17:15:21.882840+00:00",
+        "sha256": "40b2d987d8f403d01f6049d6c47b1c26c60de561ab22a5462fe4b749d37b6c5e",
+        "url": "https://www.okx.com/api/v5/public/market-data-history?module=4&instType=SWAP&instFamilyList=BNB-USDT&dateAggrType=daily&begin=1780963200000&end=1780963200000"
+      },
+      "item": {
+        "dateTs": "1780963200000",
+        "filename": "BNB-USDT-SWAP-L2orderbook-400lv-2026-06-09.tar.gz",
+        "sizeMB": "42.59",
+        "url": "https://static.okx.com/cdn/okx/match/orderbook/L2/400lv/daily/20260609/BNB-USDT-SWAP-L2orderbook-400lv-2026-06-09.tar.gz"
+      }
+    }
+  },
+  "CRV-USDT-SWAP@1770487200000": {
+    "1": {
+      "api": {
+        "bytes": 486,
+        "retrieved": "2026-12-26T17:15:22.482639+00:00",
+        "sha256": "83f721f1e4ceac24f0baddd1ae8041442d03cf605f9eedba457baf484b64119e",
+        "url": "https://www.okx.com/api/v5/public/market-data-history?module=1&instType=SWAP&instFamilyList=CRV-USDT&dateAggrType=daily&begin=1770508800000&end=1770508800000"
+      },
+      "item": {
+        "dateTs": "1770480000000",
+        "filename": "CRV-USDT-SWAP-trades-2026-02-08.zip",
+        "sizeMB": "2.44",
+        "url": "https://static.okx.com/cdn/okex/traderecords/trades/daily/20260208/CRV-USDT-SWAP-trades-2026-02-08.zip?v=1001"
+      }
+    },
+    "4": {
+      "api": {
+        "bytes": 514,
+        "retrieved": "2026-12-26T17:15:23.056699+00:00",
+        "sha256": "7de1040020193f0c7e9338aac159a5efa1fd6320f20aab9ca74d470a49e5828b",
+        "url": "https://www.okx.com/api/v5/public/market-data-history?module=4&instType=SWAP&instFamilyList=CRV-USDT&dateAggrType=daily&begin=1770422400000&end=1770422400000"
+      },
+      "item": {
+        "dateTs": "1770422400000",
+        "filename": "CRV-USDT-SWAP-L2orderbook-400lv-2026-02-07.tar.gz",
+        "sizeMB": "44.17",
+        "url": "https://static.okx.com/cdn/okx/match/orderbook/L2/400lv/daily/20260207/CRV-USDT-SWAP-L2orderbook-400lv-2026-02-07.tar.gz"
+      }
+    }
+  },
+  "CRV-USDT-SWAP@1787382000000": {
+    "1": {
+      "api": {
+        "bytes": 486,
+        "retrieved": "2026-12-26T17:15:23.530981+00:00",
+        "sha256": "a03f06025074070943a5961fe8aa3d4bbe45eaf9aeb8334e0cf03f955fe24d2d",
+        "url": "https://www.okx.com/api/v5/public/market-data-history?module=1&instType=SWAP&instFamilyList=CRV-USDT&dateAggrType=daily&begin=1787356800000&end=1787356800000"
+      },
+      "item": {
+        "dateTs": "1787328000000",
+        "filename": "CRV-USDT-SWAP-trades-2026-08-22.zip",
+        "sizeMB": "2.61",
+        "url": "https://static.okx.com/cdn/okex/traderecords/trades/daily/20260822/CRV-USDT-SWAP-trades-2026-08-22.zip?v=1001"
+      }
+    },
+    "4": {
+      "api": {
+        "bytes": 518,
+        "retrieved": "2026-12-26T17:15:24.020844+00:00",
+        "sha256": "1c8c4121a48c8a6a1d4a3301b28d552a5f67289107381def6d0f7d12f0114a4d",
+        "url": "https://www.okx.com/api/v5/public/market-data-history?module=4&instType=SWAP&instFamilyList=CRV-USDT&dateAggrType=daily&begin=1787356800000&end=1787356800000"
+      },
+      "item": {
+        "dateTs": "1787356800000",
+        "filename": "CRV-USDT-SWAP-L2orderbook-400lv-2026-08-22.tar.gz",
+        "sizeMB": "58.14",
+        "url": "https://static.okx.com/cdn/okx/match/orderbook/pro/L2/400lv/daily/20260822/CRV-USDT-SWAP-L2orderbook-400lv-2026-08-22.tar.gz"
+      }
+    }
+  },
+  "DOGE-USDT-SWAP@1776175200000": {
+    "1": {
+      "api": {
+        "bytes": 489,
+        "retrieved": "2026-12-26T17:15:24.654087+00:00",
+        "sha256": "9f55ec3547f58563cc6258cd627955c42efb55117c8e53c38abc79e7e1fb8988",
+        "url": "https://www.okx.com/api/v5/public/market-data-history?module=1&instType=SWAP&instFamilyList=DOGE-USDT&dateAggrType=daily&begin=1776124800000&end=1776124800000"
+      },
+      "item": {
+        "dateTs": "1776096000000",
+        "filename": "DOGE-USDT-SWAP-trades-2026-04-14.zip",
+        "sizeMB": "7.97",
+        "url": "https://static.okx.com/cdn/okex/traderecords/trades/daily/20260414/DOGE-USDT-SWAP-trades-2026-04-14.zip?v=1001"
+      }
+    },
+    "4": {
+      "api": {
+        "bytes": 520,
+        "retrieved": "2026-12-26T17:15:25.245362+00:00",
+        "sha256": "84bc7b7ca1ddeef2c03af58ee00551407f8084615ffe890df2d2b1394d004180",
+        "url": "https://www.okx.com/api/v5/public/market-data-history?module=4&instType=SWAP&instFamilyList=DOGE-USDT&dateAggrType=daily&begin=1776124800000&end=1776124800000"
+      },
+      "item": {
+        "dateTs": "1776124800000",
+        "filename": "DOGE-USDT-SWAP-L2orderbook-400lv-2026-04-14.tar.gz",
+        "sizeMB": "153.35",
+        "url": "https://static.okx.com/cdn/okx/match/orderbook/L2/400lv/daily/20260414/DOGE-USDT-SWAP-L2orderbook-400lv-2026-04-14.tar.gz"
+      }
+    }
+  },
+  "DOGE-USDT-SWAP@1784491200000": {
+    "1": {
+      "api": {
+        "bytes": 489,
+        "retrieved": "2026-12-26T17:15:25.843888+00:00",
+        "sha256": "e4a78ddafce59a9e0aa8899557f9d0cdec117206bde8bb6813ada87d70d1063a",
+        "url": "https://www.okx.com/api/v5/public/market-data-history?module=1&instType=SWAP&instFamilyList=DOGE-USDT&dateAggrType=daily&begin=1784505600000&end=1784505600000"
+      },
+      "item": {
+        "dateTs": "1784476800000",
+        "filename": "DOGE-USDT-SWAP-trades-2026-07-20.zip",
+        "sizeMB": "2.25",
+        "url": "https://static.okx.com/cdn/okex/traderecords/trades/daily/20260720/DOGE-USDT-SWAP-trades-2026-07-20.zip?v=1001"
+      }
+    },
+    "4": {
+      "api": {
+        "bytes": 521,
+        "retrieved": "2026-12-26T17:15:26.264558+00:00",
+        "sha256": "0b85870d3459cc1b6ed9d9b0bf915d50ded51ddeaeebb1807e0dda547be31e75",
+        "url": "https://www.okx.com/api/v5/public/market-data-history?module=4&instType=SWAP&instFamilyList=DOGE-USDT&dateAggrType=daily&begin=1784419200000&end=1784419200000"
+      },
+      "item": {
+        "dateTs": "1784419200000",
+        "filename": "DOGE-USDT-SWAP-L2orderbook-400lv-2026-07-19.tar.gz",
+        "sizeMB": "71.55",
+        "url": "https://static.okx.com/cdn/okx/match/orderbook/pro/L2/400lv/daily/20260719/DOGE-USDT-SWAP-L2orderbook-400lv-2026-07-19.tar.gz"
+      }
+    }
+  },
+  "ETH-USDT-SWAP@1768446000000": {
+    "1": {
+      "api": {
+        "bytes": 489,
+        "retrieved": "2026-12-26T17:15:26.872865+00:00",
+        "sha256": "baba3e9882ecbc868edf53133f5edb31099e1aa4cdb0d7e2bb3710d356a5c913",
+        "url": "https://www.okx.com/api/v5/public/market-data-history?module=1&instType=SWAP&instFamilyList=ETH-USDT&dateAggrType=daily&begin=1768435200000&end=1768435200000"
+      },
+      "item": {
+        "dateTs": "1768406400000",
+        "filename": "ETH-USDT-SWAP-trades-2026-01-15.zip",
+        "sizeMB": "32.07",
+        "url": "https://static.okx.com/cdn/okex/traderecords/trades/daily/20260115/ETH-USDT-SWAP-trades-2026-01-15.zip?v=1001"
+      }
+    },
+    "4": {
+      "api": {
+        "bytes": 517,
+        "retrieved": "2026-12-26T17:15:27.424021+00:00",
+        "sha256": "10f91cc5c074669217502718f1b3c0b570c5512de625c4cd8848d14dfd3d1c78",
+        "url": "https://www.okx.com/api/v5/public/market-data-history?module=4&instType=SWAP&instFamilyList=ETH-USDT&dateAggrType=daily&begin=1768435200000&end=1768435200000"
+      },
+      "item": {
+        "dateTs": "1768435200000",
+        "filename": "ETH-USDT-SWAP-L2orderbook-400lv-2026-01-15.tar.gz",
+        "sizeMB": "454.12",
+        "url": "https://static.okx.com/cdn/okx/match/orderbook/L2/400lv/daily/20260115/ETH-USDT-SWAP-L2orderbook-400lv-2026-01-15.tar.gz"
+      }
+    }
+  },
+  "ETH-USDT-SWAP@1781852400000": {
+    "1": {
+      "api": {
+        "bytes": 489,
+        "retrieved": "2026-12-26T17:15:27.935428+00:00",
+        "sha256": "2022a471bcd27de277d51aace9123c7e478db5af2565400c58a0055a4636db4d",
+        "url": "https://www.okx.com/api/v5/public/market-data-history?module=1&instType=SWAP&instFamilyList=ETH-USDT&dateAggrType=daily&begin=1781827200000&end=1781827200000"
+      },
+      "item": {
+        "dateTs": "1781798400000",
+        "filename": "ETH-USDT-SWAP-trades-2026-06-19.zip",
+        "sizeMB": "18.93",
+        "url": "https://static.okx.com/cdn/okex/traderecords/trades/daily/20260619/ETH-USDT-SWAP-trades-2026-06-19.zip?v=1001"
+      }
+    },
+    "4": {
+      "api": {
+        "bytes": 517,
+        "retrieved": "2026-12-26T17:15:28.441945+00:00",
+        "sha256": "8a4c296c8a5ac4be7d6154ef8fac70ad14bbe766c8a9debf5f935707315e7492",
+        "url": "https://www.okx.com/api/v5/public/market-data-history?module=4&instType=SWAP&instFamilyList=ETH-USDT&dateAggrType=daily&begin=1781827200000&end=1781827200000"
+      },
+      "item": {
+        "dateTs": "1781827200000",
+        "filename": "ETH-USDT-SWAP-L2orderbook-400lv-2026-06-19.tar.gz",
+        "sizeMB": "352.78",
+        "url": "https://static.okx.com/cdn/okx/match/orderbook/L2/400lv/daily/20260619/ETH-USDT-SWAP-L2orderbook-400lv-2026-06-19.tar.gz"
+      }
+    }
+  },
+  "FARTCOIN-USDT-SWAP@1775700000000": {
+    "1": {
+      "api": {
+        "bytes": 501,
+        "retrieved": "2026-12-26T17:15:29.085857+00:00",
+        "sha256": "7752ba46481c276ab9a4de7a647b0e26c497f19521c4ff2e1fcb1ca77430c060",
+        "url": "https://www.okx.com/api/v5/public/market-data-history?module=1&instType=SWAP&instFamilyList=FARTCOIN-USDT&dateAggrType=daily&begin=1775692800000&end=1775692800000"
+      },
+      "item": {
+        "dateTs": "1775664000000",
+        "filename": "FARTCOIN-USDT-SWAP-trades-2026-04-09.zip",
+        "sizeMB": "5.38",
+        "url": "https://static.okx.com/cdn/okex/traderecords/trades/daily/20260409/FARTCOIN-USDT-SWAP-trades-2026-04-09.zip?v=1001"
+      }
+    },
+    "4": {
+      "api": {
+        "bytes": 529,
+        "retrieved": "2026-12-26T17:15:29.581196+00:00",
+        "sha256": "ea5064dbe0102e642d8393298643e6d9ba52da11a9f83ea72659b997fead7832",
+        "url": "https://www.okx.com/api/v5/public/market-data-history?module=4&instType=SWAP&instFamilyList=FARTCOIN-USDT&dateAggrType=daily&begin=1775692800000&end=1775692800000"
+      },
+      "item": {
+        "dateTs": "1775692800000",
+        "filename": "FARTCOIN-USDT-SWAP-L2orderbook-400lv-2026-04-09.tar.gz",
+        "sizeMB": "63.63",
+        "url": "https://static.okx.com/cdn/okx/match/orderbook/L2/400lv/daily/20260409/FARTCOIN-USDT-SWAP-L2orderbook-400lv-2026-04-09.tar.gz"
+      }
+    }
+  },
+  "FARTCOIN-USDT-SWAP@1787428800000": {
+    "1": {
+      "api": {
+        "bytes": 501,
+        "retrieved": "2026-12-26T17:15:30.096422+00:00",
+        "sha256": "2c2460577e86f479c3450534e851fd5a63ef6d95b03834c6c3c7934f88762f23",
+        "url": "https://www.okx.com/api/v5/public/market-data-history?module=1&instType=SWAP&instFamilyList=FARTCOIN-USDT&dateAggrType=daily&begin=1787443200000&end=1787443200000"
+      },
+      "item": {
+        "dateTs": "1787414400000",
+        "filename": "FARTCOIN-USDT-SWAP-trades-2026-08-23.zip",
+        "sizeMB": "1.89",
+        "url": "https://static.okx.com/cdn/okex/traderecords/trades/daily/20260823/FARTCOIN-USDT-SWAP-trades-2026-08-23.zip?v=1001"
+      }
+    },
+    "4": {
+      "api": {
+        "bytes": 533,
+        "retrieved": "2026-12-26T17:15:30.738866+00:00",
+        "sha256": "f73eee33edc7e6184137a765dbe80749cbc0ba5f9fe9dff7741bce1e5f05497a",
+        "url": "https://www.okx.com/api/v5/public/market-data-history?module=4&instType=SWAP&instFamilyList=FARTCOIN-USDT&dateAggrType=daily&begin=1787356800000&end=1787356800000"
+      },
+      "item": {
+        "dateTs": "1787356800000",
+        "filename": "FARTCOIN-USDT-SWAP-L2orderbook-400lv-2026-08-22.tar.gz",
+        "sizeMB": "49.53",
+        "url": "https://static.okx.com/cdn/okx/match/orderbook/pro/L2/400lv/daily/20260822/FARTCOIN-USDT-SWAP-L2orderbook-400lv-2026-08-22.tar.gz"
+      }
+    }
+  },
+  "GMT-USDT-SWAP@1768226400000": {
+    "1": {
+      "api": {
+        "bytes": 486,
+        "retrieved": "2026-12-26T17:15:31.284799+00:00",
+        "sha256": "ba0aeb7c0435aaca0d122e61a1983358b5c330dc0b6987aa1840a4483739210d",
+        "url": "https://www.okx.com/api/v5/public/market-data-history?module=1&instType=SWAP&instFamilyList=GMT-USDT&dateAggrType=daily&begin=1768176000000&end=1768176000000"
+      },
+      "item": {
+        "dateTs": "1768147200000",
+        "filename": "GMT-USDT-SWAP-trades-2026-01-12.zip",
+        "sizeMB": "2.36",
+        "url": "https://static.okx.com/cdn/okex/traderecords/trades/daily/20260112/GMT-USDT-SWAP-trades-2026-01-12.zip?v=1001"
+      }
+    },
+    "4": {
+      "api": {
+        "bytes": 511,
+        "retrieved": "2026-12-26T17:15:31.806947+00:00",
+        "sha256": "95769889c2d9f028e808505a2b9788a4b076b6c6816cc0fe4640037bb7227136",
+        "url": "https://www.okx.com/api/v5/public/market-data-history?module=4&instType=SWAP&instFamilyList=GMT-USDT&dateAggrType=daily&begin=1768176000000&end=1768176000000"
+      },
+      "item": {
+        "dateTs": "1768176000000",
+        "filename": "GMT-USDT-SWAP-L2orderbook-400lv-2026-01-12.tar.gz",
+        "sizeMB": "29.6",
+        "url": "https://static.okx.com/cdn/okx/match/orderbook/L2/400lv/daily/20260112/GMT-USDT-SWAP-L2orderbook-400lv-2026-01-12.tar.gz"
+      }
+    }
+  },
+  "GMT-USDT-SWAP@1779523200000": {
+    "1": {
+      "api": {
+        "bytes": 489,
+        "retrieved": "2026-12-26T17:15:32.358554+00:00",
+        "sha256": "98361a7f25c0e9749bc201610f229b782b881cdbc484fbb7c4ecb7c8718af495",
+        "url": "https://www.okx.com/api/v5/public/market-data-history?module=1&instType=SWAP&instFamilyList=GMT-USDT&dateAggrType=daily&begin=1779494400000&end=1779494400000"
+      },
+      "item": {
+        "dateTs": "1779465600000",
+        "filename": "GMT-USDT-SWAP-trades-2026-05-23.zip",
+        "sizeMB": "13.76",
+        "url": "https://static.okx.com/cdn/okex/traderecords/trades/daily/20260523/GMT-USDT-SWAP-trades-2026-05-23.zip?v=1001"
+      }
+    },
+    "4": {
+      "api": {
+        "bytes": 517,
+        "retrieved": "2026-12-26T17:15:33.011509+00:00",
+        "sha256": "d5018673938e8d1792a6e7a1419068924371a700948f7fcbaf006a1fa5573ca2",
+        "url": "https://www.okx.com/api/v5/public/market-data-history?module=4&instType=SWAP&instFamilyList=GMT-USDT&dateAggrType=daily&begin=1779494400000&end=1779494400000"
+      },
+      "item": {
+        "dateTs": "1779494400000",
+        "filename": "GMT-USDT-SWAP-L2orderbook-400lv-2026-05-23.tar.gz",
+        "sizeMB": "313.08",
+        "url": "https://static.okx.com/cdn/okx/match/orderbook/L2/400lv/daily/20260523/GMT-USDT-SWAP-L2orderbook-400lv-2026-05-23.tar.gz"
+      }
+    }
+  },
+  "HBAR-USDT-SWAP@1774270800000": {
+    "1": {
+      "api": {
+        "bytes": 486,
+        "retrieved": "2026-12-26T17:15:33.412687+00:00",
+        "sha256": "60b348fc76b8e7e55eeb285e75deea1bfa7445e0cbc738810c16d6cf2733765f",
+        "url": "https://www.okx.com/api/v5/public/market-data-history?module=1&instType=SWAP&instFamilyList=HBAR-USDT&dateAggrType=daily&begin=1774224000000&end=1774224000000"
+      },
+      "item": {
+        "dateTs": "1774195200000",
+        "filename": "HBAR-USDT-SWAP-trades-2026-03-23.zip",
+        "sizeMB": "1.1",
+        "url": "https://static.okx.com/cdn/okex/traderecords/trades/daily/20260323/HBAR-USDT-SWAP-trades-2026-03-23.zip?v=1001"
+      }
+    },
+    "4": {
+      "api": {
+        "bytes": 517,
+        "retrieved": "2026-12-26T17:15:34.016048+00:00",
+        "sha256": "543162fe41e45ca544d8faceeaf6eb0397f27997e364c193fab5fc0a52c29a2a",
+        "url": "https://www.okx.com/api/v5/public/market-data-history?module=4&instType=SWAP&instFamilyList=HBAR-USDT&dateAggrType=daily&begin=1774224000000&end=1774224000000"
+      },
+      "item": {
+        "dateTs": "1774224000000",
+        "filename": "HBAR-USDT-SWAP-L2orderbook-400lv-2026-03-23.tar.gz",
+        "sizeMB": "40.46",
+        "url": "https://static.okx.com/cdn/okx/match/orderbook/L2/400lv/daily/20260323/HBAR-USDT-SWAP-L2orderbook-400lv-2026-03-23.tar.gz"
+      }
+    }
+  },
+  "HBAR-USDT-SWAP@1787382000000": {
+    "1": {
+      "api": {
+        "bytes": 489,
+        "retrieved": "2026-12-26T17:15:34.518207+00:00",
+        "sha256": "e7ee0e450628741d9c2d18c32b4e463e8dba3514391fde32973f082c1db0c43c",
+        "url": "https://www.okx.com/api/v5/public/market-data-history?module=1&instType=SWAP&instFamilyList=HBAR-USDT&dateAggrType=daily&begin=1787356800000&end=1787356800000"
+      },
+      "item": {
+        "dateTs": "1787328000000",
+        "filename": "HBAR-USDT-SWAP-trades-2026-08-22.zip",
+        "sizeMB": "1.99",
+        "url": "https://static.okx.com/cdn/okex/traderecords/trades/daily/20260822/HBAR-USDT-SWAP-trades-2026-08-22.zip?v=1001"
+      }
+    },
+    "4": {
+      "api": {
+        "bytes": 521,
+        "retrieved": "2026-12-26T17:15:35.059431+00:00",
+        "sha256": "7650ebeee2247690e129631680dceab5e7f59efbff0a49a79c262d9949b563e6",
+        "url": "https://www.okx.com/api/v5/public/market-data-history?module=4&instType=SWAP&instFamilyList=HBAR-USDT&dateAggrType=daily&begin=1787356800000&end=1787356800000"
+      },
+      "item": {
+        "dateTs": "1787356800000",
+        "filename": "HBAR-USDT-SWAP-L2orderbook-400lv-2026-08-22.tar.gz",
+        "sizeMB": "56.55",
+        "url": "https://static.okx.com/cdn/okx/match/orderbook/pro/L2/400lv/daily/20260822/HBAR-USDT-SWAP-L2orderbook-400lv-2026-08-22.tar.gz"
+      }
+    }
+  },
+  "LINK-USDT-SWAP@1774875600000": {
+    "1": {
+      "api": {
+        "bytes": 489,
+        "retrieved": "2026-12-26T17:15:35.631654+00:00",
+        "sha256": "3fbbe65ae9620b329fa9cebed4c6787ef956274efb35166e21140ad5d3864b1c",
+        "url": "https://www.okx.com/api/v5/public/market-data-history?module=1&instType=SWAP&instFamilyList=LINK-USDT&dateAggrType=daily&begin=1774828800000&end=1774828800000"
+      },
+      "item": {
+        "dateTs": "1774800000000",
+        "filename": "LINK-USDT-SWAP-trades-2026-03-30.zip",
+        "sizeMB": "2.41",
+        "url": "https://static.okx.com/cdn/okex/traderecords/trades/daily/20260330/LINK-USDT-SWAP-trades-2026-03-30.zip?v=1001"
+      }
+    },
+    "4": {
+      "api": {
+        "bytes": 517,
+        "retrieved": "2026-12-26T17:15:36.223734+00:00",
+        "sha256": "5d26be278af95d31c54122773b2902615bf65f8a8a49eca0049324805e337388",
+        "url": "https://www.okx.com/api/v5/public/market-data-history?module=4&instType=SWAP&instFamilyList=LINK-USDT&dateAggrType=daily&begin=1774828800000&end=1774828800000"
+      },
+      "item": {
+        "dateTs": "1774828800000",
+        "filename": "LINK-USDT-SWAP-L2orderbook-400lv-2026-03-30.tar.gz",
+        "sizeMB": "64.12",
+        "url": "https://static.okx.com/cdn/okx/match/orderbook/L2/400lv/daily/20260330/LINK-USDT-SWAP-L2orderbook-400lv-2026-03-30.tar.gz"
+      }
+    }
+  },
+  "LINK-USDT-SWAP@1780992000000": {
+    "1": {
+      "api": {
+        "bytes": 489,
+        "retrieved": "2026-12-26T17:15:36.732120+00:00",
+        "sha256": "b52ce98affabe4c968fcf034c2e10c54744a1ff3dc5cf3fb124fd4a8b0ebfd85",
+        "url": "https://www.okx.com/api/v5/public/market-data-history?module=1&instType=SWAP&instFamilyList=LINK-USDT&dateAggrType=daily&begin=1780963200000&end=1780963200000"
+      },
+      "item": {
+        "dateTs": "1780934400000",
+        "filename": "LINK-USDT-SWAP-trades-2026-06-09.zip",
+        "sizeMB": "1.33",
+        "url": "https://static.okx.com/cdn/okex/traderecords/trades/daily/20260609/LINK-USDT-SWAP-trades-2026-06-09.zip?v=1001"
+      }
+    },
+    "4": {
+      "api": {
+        "bytes": 517,
+        "retrieved": "2026-12-26T17:15:37.248601+00:00",
+        "sha256": "ff7aaf6bf0ee222329703753b4f6ccdd28f0a2e57756546b12cf33fc5c2b2c08",
+        "url": "https://www.okx.com/api/v5/public/market-data-history?module=4&instType=SWAP&instFamilyList=LINK-USDT&dateAggrType=daily&begin=1780963200000&end=1780963200000"
+      },
+      "item": {
+        "dateTs": "1780963200000",
+        "filename": "LINK-USDT-SWAP-L2orderbook-400lv-2026-06-09.tar.gz",
+        "sizeMB": "66.38",
+        "url": "https://static.okx.com/cdn/okx/match/orderbook/L2/400lv/daily/20260609/LINK-USDT-SWAP-L2orderbook-400lv-2026-06-09.tar.gz"
+      }
+    }
+  },
+  "LTC-USDT-SWAP@1772715600000": {
+    "1": {
+      "api": {
+        "bytes": 486,
+        "retrieved": "2026-12-26T17:15:37.815624+00:00",
+        "sha256": "d9cc8e32f3c0dc5085b0fbeade600969759af9a4a6c356ada5a2bedd2752aacf",
+        "url": "https://www.okx.com/api/v5/public/market-data-history?module=1&instType=SWAP&instFamilyList=LTC-USDT&dateAggrType=daily&begin=1772668800000&end=1772668800000"
+      },
+      "item": {
+        "dateTs": "1772640000000",
+        "filename": "LTC-USDT-SWAP-trades-2026-03-05.zip",
+        "sizeMB": "1.61",
+        "url": "https://static.okx.com/cdn/okex/traderecords/trades/daily/20260305/LTC-USDT-SWAP-trades-2026-03-05.zip?v=1001"
+      }
+    },
+    "4": {
+      "api": {
+        "bytes": 514,
+        "retrieved": "2026-12-26T17:15:38.452798+00:00",
+        "sha256": "1ba1d53daf40e243e1b1905f6c83ba9211eec6c4b2578b1202c33357460e5ee7",
+        "url": "https://www.okx.com/api/v5/public/market-data-history?module=4&instType=SWAP&instFamilyList=LTC-USDT&dateAggrType=daily&begin=1772668800000&end=1772668800000"
+      },
+      "item": {
+        "dateTs": "1772668800000",
+        "filename": "LTC-USDT-SWAP-L2orderbook-400lv-2026-03-05.tar.gz",
+        "sizeMB": "46.35",
+        "url": "https://static.okx.com/cdn/okx/match/orderbook/L2/400lv/daily/20260305/LTC-USDT-SWAP-L2orderbook-400lv-2026-03-05.tar.gz"
+      }
+    }
+  },
+  "LTC-USDT-SWAP@1779483600000": {
+    "1": {
+      "api": {
+        "bytes": 486,
+        "retrieved": "2026-12-26T17:15:38.988329+00:00",
+        "sha256": "bded1a6e347272a3b79977c30bc2a7596ced7a38de6ce42a1b6588b54617794e",
+        "url": "https://www.okx.com/api/v5/public/market-data-history?module=1&instType=SWAP&instFamilyList=LTC-USDT&dateAggrType=daily&begin=1779494400000&end=1779494400000"
+      },
+      "item": {
+        "dateTs": "1779465600000",
+        "filename": "LTC-USDT-SWAP-trades-2026-05-23.zip",
+        "sizeMB": "0.71",
+        "url": "https://static.okx.com/cdn/okex/traderecords/trades/daily/20260523/LTC-USDT-SWAP-trades-2026-05-23.zip?v=1001"
+      }
+    },
+    "4": {
+      "api": {
+        "bytes": 514,
+        "retrieved": "2026-12-26T17:15:39.490648+00:00",
+        "sha256": "8f8f384c3dec3ed47a01d842439be5b9db4a50f0de615872bcaf7c153cdcf891",
+        "url": "https://www.okx.com/api/v5/public/market-data-history?module=4&instType=SWAP&instFamilyList=LTC-USDT&dateAggrType=daily&begin=1779408000000&end=1779408000000"
+      },
+      "item": {
+        "dateTs": "1779408000000",
+        "filename": "LTC-USDT-SWAP-L2orderbook-400lv-2026-05-22.tar.gz",
+        "sizeMB": "32.36",
+        "url": "https://static.okx.com/cdn/okx/match/orderbook/L2/400lv/daily/20260522/LTC-USDT-SWAP-L2orderbook-400lv-2026-05-22.tar.gz"
+      }
+    }
+  },
+  "LTC-USDT-SWAP@1784199600000": {
+    "1": {
+      "api": {
+        "bytes": 486,
+        "retrieved": "2026-12-26T17:12:50.932903+00:00",
+        "sha256": "cf43300a839b8010753e1e97dd26048d28dfbf211a53f7d1efb46039307280b4",
+        "url": "https://www.okx.com/api/v5/public/market-data-history?module=1&instType=SWAP&instFamilyList=LTC-USDT&dateAggrType=daily&begin=1784160000000&end=1784160000000"
+      },
+      "item": {
+        "dateTs": "1784131200000",
+        "filename": "LTC-USDT-SWAP-trades-2026-07-16.zip",
+        "sizeMB": "0.42",
+        "url": "https://static.okx.com/cdn/okex/traderecords/trades/daily/20260716/LTC-USDT-SWAP-trades-2026-07-16.zip?v=1001"
+      }
+    },
+    "4": {
+      "api": {
+        "bytes": 518,
+        "retrieved": "2026-12-26T17:13:03.533373+00:00",
+        "sha256": "89f972f7e32ac978cbcdf31cd048908c83578a979ac63dc13a86e8271ad1f62a",
+        "url": "https://www.okx.com/api/v5/public/market-data-history?module=4&instType=SWAP&instFamilyList=LTC-USDT&dateAggrType=daily&begin=1784160000000&end=1784160000000"
+      },
+      "item": {
+        "dateTs": "1784160000000",
+        "filename": "LTC-USDT-SWAP-L2orderbook-400lv-2026-07-16.tar.gz",
+        "sizeMB": "22.83",
+        "url": "https://static.okx.com/cdn/okx/match/orderbook/pro/L2/400lv/daily/20260716/LTC-USDT-SWAP-L2orderbook-400lv-2026-07-16.tar.gz"
+      }
+    }
+  },
+  "ME-USDT-SWAP@1770948000000": {
+    "1": {
+      "api": {
+        "bytes": 483,
+        "retrieved": "2026-12-26T17:15:40.064253+00:00",
+        "sha256": "8711f51ea4e9767c713543fea39bbe90dd464ec0d466759f849456f2ee1f3d72",
+        "url": "https://www.okx.com/api/v5/public/market-data-history?module=1&instType=SWAP&instFamilyList=ME-USDT&dateAggrType=daily&begin=1770940800000&end=1770940800000"
+      },
+      "item": {
+        "dateTs": "1770912000000",
+        "filename": "ME-USDT-SWAP-trades-2026-02-13.zip",
+        "sizeMB": "3.75",
+        "url": "https://static.okx.com/cdn/okex/traderecords/trades/daily/20260213/ME-USDT-SWAP-trades-2026-02-13.zip?v=1001"
+      }
+    },
+    "4": {
+      "api": {
+        "bytes": 511,
+        "retrieved": "2026-12-26T17:15:40.617913+00:00",
+        "sha256": "7e49b83fad2946ae011b11556bab39db08b0e3b21fe638834a6b9d7bd6d23540",
+        "url": "https://www.okx.com/api/v5/public/market-data-history?module=4&instType=SWAP&instFamilyList=ME-USDT&dateAggrType=daily&begin=1770940800000&end=1770940800000"
+      },
+      "item": {
+        "dateTs": "1770940800000",
+        "filename": "ME-USDT-SWAP-L2orderbook-400lv-2026-02-13.tar.gz",
+        "sizeMB": "51.38",
+        "url": "https://static.okx.com/cdn/okx/match/orderbook/L2/400lv/daily/20260213/ME-USDT-SWAP-L2orderbook-400lv-2026-02-13.tar.gz"
+      }
+    }
+  },
+  "ME-USDT-SWAP@1782975600000": {
+    "1": {
+      "api": {
+        "bytes": 483,
+        "retrieved": "2026-12-26T17:15:41.195273+00:00",
+        "sha256": "6a91776fa53bf062118a5a617c260c228ee84a6d0d6055a366ea648d2738c53b",
+        "url": "https://www.okx.com/api/v5/public/market-data-history?module=1&instType=SWAP&instFamilyList=ME-USDT&dateAggrType=daily&begin=1782950400000&end=1782950400000"
+      },
+      "item": {
+        "dateTs": "1782921600000",
+        "filename": "ME-USDT-SWAP-trades-2026-07-02.zip",
+        "sizeMB": "2.45",
+        "url": "https://static.okx.com/cdn/okex/traderecords/trades/daily/20260702/ME-USDT-SWAP-trades-2026-07-02.zip?v=1001"
+      }
+    },
+    "4": {
+      "api": {
+        "bytes": 515,
+        "retrieved": "2026-12-26T17:15:41.639469+00:00",
+        "sha256": "509fbd1b26f81a15fed64b9b9b37a8974b569cd12a7a18ba77de5ff213074dda",
+        "url": "https://www.okx.com/api/v5/public/market-data-history?module=4&instType=SWAP&instFamilyList=ME-USDT&dateAggrType=daily&begin=1782950400000&end=1782950400000"
+      },
+      "item": {
+        "dateTs": "1782950400000",
+        "filename": "ME-USDT-SWAP-L2orderbook-400lv-2026-07-02.tar.gz",
+        "sizeMB": "78.16",
+        "url": "https://static.okx.com/cdn/okx/match/orderbook/pro/L2/400lv/daily/20260702/ME-USDT-SWAP-L2orderbook-400lv-2026-07-02.tar.gz"
+      }
+    }
+  },
+  "MOVE-USDT-SWAP@1776585600000": {
+    "1": {
+      "api": {
+        "bytes": 489,
+        "retrieved": "2026-12-26T17:15:42.257039+00:00",
+        "sha256": "6acd53587a1bbcff7d4f95a36b7009360fd0067a231c48ee2a37af6b6701c3f4",
+        "url": "https://www.okx.com/api/v5/public/market-data-history?module=1&instType=SWAP&instFamilyList=MOVE-USDT&dateAggrType=daily&begin=1776556800000&end=1776556800000"
+      },
+      "item": {
+        "dateTs": "1776528000000",
+        "filename": "MOVE-USDT-SWAP-trades-2026-04-19.zip",
+        "sizeMB": "3.08",
+        "url": "https://static.okx.com/cdn/okex/traderecords/trades/daily/20260419/MOVE-USDT-SWAP-trades-2026-04-19.zip?v=1001"
+      }
+    },
+    "4": {
+      "api": {
+        "bytes": 517,
+        "retrieved": "2026-12-26T17:15:42.774118+00:00",
+        "sha256": "f1b2760de72c0dc0315c874d951d307c9bf886a75fe11504cea09adadf3e2c54",
+        "url": "https://www.okx.com/api/v5/public/market-data-history?module=4&instType=SWAP&instFamilyList=MOVE-USDT&dateAggrType=daily&begin=1776556800000&end=1776556800000"
+      },
+      "item": {
+        "dateTs": "1776556800000",
+        "filename": "MOVE-USDT-SWAP-L2orderbook-400lv-2026-04-19.tar.gz",
+        "sizeMB": "72.49",
+        "url": "https://static.okx.com/cdn/okx/match/orderbook/L2/400lv/daily/20260419/MOVE-USDT-SWAP-L2orderbook-400lv-2026-04-19.tar.gz"
+      }
+    }
+  },
+  "MOVE-USDT-SWAP@1778490000000": {
+    "1": {
+      "api": {
+        "bytes": 489,
+        "retrieved": "2026-12-26T17:15:43.366142+00:00",
+        "sha256": "668bddc0ef3c3dd173d7e46ab6d3b88cd412cd9ab395244f8b663658240c46f0",
+        "url": "https://www.okx.com/api/v5/public/market-data-history?module=1&instType=SWAP&instFamilyList=MOVE-USDT&dateAggrType=daily&begin=1778457600000&end=1778457600000"
+      },
+      "item": {
+        "dateTs": "1778428800000",
+        "filename": "MOVE-USDT-SWAP-trades-2026-05-11.zip",
+        "sizeMB": "1.95",
+        "url": "https://static.okx.com/cdn/okex/traderecords/trades/daily/20260511/MOVE-USDT-SWAP-trades-2026-05-11.zip?v=1001"
+      }
+    },
+    "4": {
+      "api": {
+        "bytes": 517,
+        "retrieved": "2026-12-26T17:15:43.916714+00:00",
+        "sha256": "afb03227a48f7ab90a49fe7d68ccafc09e5bcd3c202eec72bf772b78143715a3",
+        "url": "https://www.okx.com/api/v5/public/market-data-history?module=4&instType=SWAP&instFamilyList=MOVE-USDT&dateAggrType=daily&begin=1778457600000&end=1778457600000"
+      },
+      "item": {
+        "dateTs": "1778457600000",
+        "filename": "MOVE-USDT-SWAP-L2orderbook-400lv-2026-05-11.tar.gz",
+        "sizeMB": "55.38",
+        "url": "https://static.okx.com/cdn/okx/match/orderbook/L2/400lv/daily/20260511/MOVE-USDT-SWAP-L2orderbook-400lv-2026-05-11.tar.gz"
+      }
+    }
+  },
+  "ORDI-USDT-SWAP@1776672000000": {
+    "1": {
+      "api": {
+        "bytes": 492,
+        "retrieved": "2026-12-26T17:15:44.493513+00:00",
+        "sha256": "6e38c13d6e520320c74dbcb50ff13518b615af2c5fec4e915aaea19848e6ad92",
+        "url": "https://www.okx.com/api/v5/public/market-data-history?module=1&instType=SWAP&instFamilyList=ORDI-USDT&dateAggrType=daily&begin=1776643200000&end=1776643200000"
+      },
+      "item": {
+        "dateTs": "1776614400000",
+        "filename": "ORDI-USDT-SWAP-trades-2026-04-20.zip",
+        "sizeMB": "13.71",
+        "url": "https://static.okx.com/cdn/okex/traderecords/trades/daily/20260420/ORDI-USDT-SWAP-trades-2026-04-20.zip?v=1001"
+      }
+    },
+    "4": {
+      "api": {
+        "bytes": 520,
+        "retrieved": "2026-12-26T17:15:45.002822+00:00",
+        "sha256": "cc9fbea681bb6a47b5c2c84a66cd939355157d1e3c5cf805ac987a03eef56420",
+        "url": "https://www.okx.com/api/v5/public/market-data-history?module=4&instType=SWAP&instFamilyList=ORDI-USDT&dateAggrType=daily&begin=1776643200000&end=1776643200000"
+      },
+      "item": {
+        "dateTs": "1776643200000",
+        "filename": "ORDI-USDT-SWAP-L2orderbook-400lv-2026-04-20.tar.gz",
+        "sizeMB": "235.42",
+        "url": "https://static.okx.com/cdn/okx/match/orderbook/L2/400lv/daily/20260420/ORDI-USDT-SWAP-L2orderbook-400lv-2026-04-20.tar.gz"
+      }
+    }
+  },
+  "ORDI-USDT-SWAP@1782874800000": {
+    "1": {
+      "api": {
+        "bytes": 489,
+        "retrieved": "2026-12-26T17:15:45.547640+00:00",
+        "sha256": "a7b16ba363a234235f4ab18750e14c3178dd7749cd17181897c9c93ab8fb25c1",
+        "url": "https://www.okx.com/api/v5/public/market-data-history?module=1&instType=SWAP&instFamilyList=ORDI-USDT&dateAggrType=daily&begin=1782864000000&end=1782864000000"
+      },
+      "item": {
+        "dateTs": "1782835200000",
+        "filename": "ORDI-USDT-SWAP-trades-2026-07-01.zip",
+        "sizeMB": "1.79",
+        "url": "https://static.okx.com/cdn/okex/traderecords/trades/daily/20260701/ORDI-USDT-SWAP-trades-2026-07-01.zip?v=1001"
+      }
+    },
+    "4": {
+      "api": {
+        "bytes": 521,
+        "retrieved": "2026-12-26T17:15:46.080573+00:00",
+        "sha256": "e79d37670713b294d17242c7752486062130bec44cabbe1379596f7d99229c90",
+        "url": "https://www.okx.com/api/v5/public/market-data-history?module=4&instType=SWAP&instFamilyList=ORDI-USDT&dateAggrType=daily&begin=1782864000000&end=1782864000000"
+      },
+      "item": {
+        "dateTs": "1782864000000",
+        "filename": "ORDI-USDT-SWAP-L2orderbook-400lv-2026-07-01.tar.gz",
+        "sizeMB": "31.81",
+        "url": "https://static.okx.com/cdn/okx/match/orderbook/pro/L2/400lv/daily/20260701/ORDI-USDT-SWAP-L2orderbook-400lv-2026-07-01.tar.gz"
+      }
+    }
+  },
+  "PENGU-USDT-SWAP@1768784400000": {
+    "1": {
+      "api": {
+        "bytes": 492,
+        "retrieved": "2026-12-26T17:15:46.706177+00:00",
+        "sha256": "75956c431370823a967ae19aae8f761634ea74d5b42cbbb55fa7a90c526d1bda",
+        "url": "https://www.okx.com/api/v5/public/market-data-history?module=1&instType=SWAP&instFamilyList=PENGU-USDT&dateAggrType=daily&begin=1768780800000&end=1768780800000"
+      },
+      "item": {
+        "dateTs": "1768752000000",
+        "filename": "PENGU-USDT-SWAP-trades-2026-01-19.zip",
+        "sizeMB": "3.16",
+        "url": "https://static.okx.com/cdn/okex/traderecords/trades/daily/20260119/PENGU-USDT-SWAP-trades-2026-01-19.zip?v=1001"
+      }
+    },
+    "4": {
+      "api": {
+        "bytes": 520,
+        "retrieved": "2026-12-26T17:15:47.198388+00:00",
+        "sha256": "bc8fcacee9cccf210c41cc3b4e80d09780b38caae9a141f8bb1c1c9bb6b51c31",
+        "url": "https://www.okx.com/api/v5/public/market-data-history?module=4&instType=SWAP&instFamilyList=PENGU-USDT&dateAggrType=daily&begin=1768780800000&end=1768780800000"
+      },
+      "item": {
+        "dateTs": "1768780800000",
+        "filename": "PENGU-USDT-SWAP-L2orderbook-400lv-2026-01-19.tar.gz",
+        "sizeMB": "73.14",
+        "url": "https://static.okx.com/cdn/okx/match/orderbook/L2/400lv/daily/20260119/PENGU-USDT-SWAP-L2orderbook-400lv-2026-01-19.tar.gz"
+      }
+    }
+  },
+  "PENGU-USDT-SWAP@1777446000000": {
+    "1": {
+      "api": {
+        "bytes": 492,
+        "retrieved": "2026-12-26T17:15:47.757777+00:00",
+        "sha256": "85a4befd2b83b3cec709ae7420fea92c0681c733a3281f4cbbcb625387a5cfd7",
+        "url": "https://www.okx.com/api/v5/public/market-data-history?module=1&instType=SWAP&instFamilyList=PENGU-USDT&dateAggrType=daily&begin=1777420800000&end=1777420800000"
+      },
+      "item": {
+        "dateTs": "1777392000000",
+        "filename": "PENGU-USDT-SWAP-trades-2026-04-29.zip",
+        "sizeMB": "5.48",
+        "url": "https://static.okx.com/cdn/okex/traderecords/trades/daily/20260429/PENGU-USDT-SWAP-trades-2026-04-29.zip?v=1001"
+      }
+    },
+    "4": {
+      "api": {
+        "bytes": 523,
+        "retrieved": "2026-12-26T17:15:48.284131+00:00",
+        "sha256": "00ef675326886e21d72ace2310ac71cfa422f7960fedc0aa1dc1af051208154f",
+        "url": "https://www.okx.com/api/v5/public/market-data-history?module=4&instType=SWAP&instFamilyList=PENGU-USDT&dateAggrType=daily&begin=1777420800000&end=1777420800000"
+      },
+      "item": {
+        "dateTs": "1777420800000",
+        "filename": "PENGU-USDT-SWAP-L2orderbook-400lv-2026-04-29.tar.gz",
+        "sizeMB": "133.52",
+        "url": "https://static.okx.com/cdn/okx/match/orderbook/L2/400lv/daily/20260429/PENGU-USDT-SWAP-L2orderbook-400lv-2026-04-29.tar.gz"
+      }
+    }
+  },
+  "PEPE-USDT-SWAP@1770238800000": {
+    "1": {
+      "api": {
+        "bytes": 489,
+        "retrieved": "2026-12-26T17:15:48.841605+00:00",
+        "sha256": "9e26e63e333494256f53697cd2f1553d4db391b21a7de9e522e8dd576fe32169",
+        "url": "https://www.okx.com/api/v5/public/market-data-history?module=1&instType=SWAP&instFamilyList=PEPE-USDT&dateAggrType=daily&begin=1770249600000&end=1770249600000"
+      },
+      "item": {
+        "dateTs": "1770220800000",
+        "filename": "PEPE-USDT-SWAP-trades-2026-02-05.zip",
+        "sizeMB": "5.81",
+        "url": "https://static.okx.com/cdn/okex/traderecords/trades/daily/20260205/PEPE-USDT-SWAP-trades-2026-02-05.zip?v=1001"
+      }
+    },
+    "4": {
+      "api": {
+        "bytes": 520,
+        "retrieved": "2026-12-26T17:15:49.377881+00:00",
+        "sha256": "9827ebaacb17ad6dccab374a4eae051c1ee0bad013ee4d9cffd8e896371207c3",
+        "url": "https://www.okx.com/api/v5/public/market-data-history?module=4&instType=SWAP&instFamilyList=PEPE-USDT&dateAggrType=daily&begin=1770163200000&end=1770163200000"
+      },
+      "item": {
+        "dateTs": "1770163200000",
+        "filename": "PEPE-USDT-SWAP-L2orderbook-400lv-2026-02-04.tar.gz",
+        "sizeMB": "142.97",
+        "url": "https://static.okx.com/cdn/okx/match/orderbook/L2/400lv/daily/20260204/PEPE-USDT-SWAP-L2orderbook-400lv-2026-02-04.tar.gz"
+      }
+    }
+  },
+  "PEPE-USDT-SWAP@1780124400000": {
+    "1": {
+      "api": {
+        "bytes": 489,
+        "retrieved": "2026-12-26T17:12:51.856038+00:00",
+        "sha256": "e15e535796ef676598f182df6491ad76c896ee92ddcdbb563d24b5aedb4eea20",
+        "url": "https://www.okx.com/api/v5/public/market-data-history?module=1&instType=SWAP&instFamilyList=PEPE-USDT&dateAggrType=daily&begin=1780099200000&end=1780099200000"
+      },
+      "item": {
+        "dateTs": "1780070400000",
+        "filename": "PEPE-USDT-SWAP-trades-2026-05-30.zip",
+        "sizeMB": "0.71",
+        "url": "https://static.okx.com/cdn/okex/traderecords/trades/daily/20260530/PEPE-USDT-SWAP-trades-2026-05-30.zip?v=1001"
+      }
+    },
+    "4": {
+      "api": {
+        "bytes": 517,
+        "retrieved": "2026-12-26T17:13:04.663450+00:00",
+        "sha256": "d42082614c468706759fc1d2168d1132596d9fd09b558a9a25137a7311baf0b5",
+        "url": "https://www.okx.com/api/v5/public/market-data-history?module=4&instType=SWAP&instFamilyList=PEPE-USDT&dateAggrType=daily&begin=1780099200000&end=1780099200000"
+      },
+      "item": {
+        "dateTs": "1780099200000",
+        "filename": "PEPE-USDT-SWAP-L2orderbook-400lv-2026-05-30.tar.gz",
+        "sizeMB": "22.17",
+        "url": "https://static.okx.com/cdn/okx/match/orderbook/L2/400lv/daily/20260530/PEPE-USDT-SWAP-L2orderbook-400lv-2026-05-30.tar.gz"
+      }
+    }
+  },
+  "PEPE-USDT-SWAP@1780243200000": {
+    "1": {
+      "api": {
+        "bytes": 489,
+        "retrieved": "2026-12-26T17:15:50.041327+00:00",
+        "sha256": "2cd0a2f32a9cab9b822175c0c840c48ed821b4cc297f6fcd0625118dd01d5eae",
+        "url": "https://www.okx.com/api/v5/public/market-data-history?module=1&instType=SWAP&instFamilyList=PEPE-USDT&dateAggrType=daily&begin=1780272000000&end=1780272000000"
+      },
+      "item": {
+        "dateTs": "1780243200000",
+        "filename": "PEPE-USDT-SWAP-trades-2026-06-01.zip",
+        "sizeMB": "1.03",
+        "url": "https://static.okx.com/cdn/okex/traderecords/trades/daily/20260601/PEPE-USDT-SWAP-trades-2026-06-01.zip?v=1001"
+      }
+    },
+    "4": {
+      "api": {
+        "bytes": 517,
+        "retrieved": "2026-12-26T17:15:50.569087+00:00",
+        "sha256": "fd884513e7f48ccee9fad5562d0a4f2e42edc6beef5b5e0ce5dfab92afd02dc7",
+        "url": "https://www.okx.com/api/v5/public/market-data-history?module=4&instType=SWAP&instFamilyList=PEPE-USDT&dateAggrType=daily&begin=1780185600000&end=1780185600000"
+      },
+      "item": {
+        "dateTs": "1780185600000",
+        "filename": "PEPE-USDT-SWAP-L2orderbook-400lv-2026-05-31.tar.gz",
+        "sizeMB": "24.62",
+        "url": "https://static.okx.com/cdn/okx/match/orderbook/L2/400lv/daily/20260531/PEPE-USDT-SWAP-L2orderbook-400lv-2026-05-31.tar.gz"
+      }
+    }
+  },
+  "SHIB-USDT-SWAP@1776362400000": {
+    "1": {
+      "api": {
+        "bytes": 489,
+        "retrieved": "2026-12-26T17:15:51.155888+00:00",
+        "sha256": "7e3baca6b93c2ec11a99c96604bab20d21704fad500b6e663923bef6fa51aa6c",
+        "url": "https://www.okx.com/api/v5/public/market-data-history?module=1&instType=SWAP&instFamilyList=SHIB-USDT&dateAggrType=daily&begin=1776384000000&end=1776384000000"
+      },
+      "item": {
+        "dateTs": "1776355200000",
+        "filename": "SHIB-USDT-SWAP-trades-2026-04-17.zip",
+        "sizeMB": "2.42",
+        "url": "https://static.okx.com/cdn/okex/traderecords/trades/daily/20260417/SHIB-USDT-SWAP-trades-2026-04-17.zip?v=1001"
+      }
+    },
+    "4": {
+      "api": {
+        "bytes": 517,
+        "retrieved": "2026-12-26T17:15:51.637517+00:00",
+        "sha256": "5a87fd53eb7b0a6edee2b24efb774471b143d57861dd72b01e9ef45d168769b8",
+        "url": "https://www.okx.com/api/v5/public/market-data-history?module=4&instType=SWAP&instFamilyList=SHIB-USDT&dateAggrType=daily&begin=1776297600000&end=1776297600000"
+      },
+      "item": {
+        "dateTs": "1776297600000",
+        "filename": "SHIB-USDT-SWAP-L2orderbook-400lv-2026-04-16.tar.gz",
+        "sizeMB": "73.17",
+        "url": "https://static.okx.com/cdn/okx/match/orderbook/L2/400lv/daily/20260416/SHIB-USDT-SWAP-L2orderbook-400lv-2026-04-16.tar.gz"
+      }
+    }
+  },
+  "SHIB-USDT-SWAP@1785121200000": {
+    "1": {
+      "api": {
+        "bytes": 489,
+        "retrieved": "2026-12-26T17:15:52.179114+00:00",
+        "sha256": "faeb6eceecbd996faa7e65a4160ba441c8f4739e743a339ae70fe3fca5e56932",
+        "url": "https://www.okx.com/api/v5/public/market-data-history?module=1&instType=SWAP&instFamilyList=SHIB-USDT&dateAggrType=daily&begin=1785110400000&end=1785110400000"
+      },
+      "item": {
+        "dateTs": "1785081600000",
+        "filename": "SHIB-USDT-SWAP-trades-2026-07-27.zip",
+        "sizeMB": "4.35",
+        "url": "https://static.okx.com/cdn/okex/traderecords/trades/daily/20260727/SHIB-USDT-SWAP-trades-2026-07-27.zip?v=1001"
+      }
+    },
+    "4": {
+      "api": {
+        "bytes": 521,
+        "retrieved": "2026-12-26T17:15:52.675151+00:00",
+        "sha256": "97306b9080e7a24f61900b6197e8318ba1c04fab0393a934cc3b2d9d7f1202b6",
+        "url": "https://www.okx.com/api/v5/public/market-data-history?module=4&instType=SWAP&instFamilyList=SHIB-USDT&dateAggrType=daily&begin=1785110400000&end=1785110400000"
+      },
+      "item": {
+        "dateTs": "1785110400000",
+        "filename": "SHIB-USDT-SWAP-L2orderbook-400lv-2026-07-27.tar.gz",
+        "sizeMB": "90.39",
+        "url": "https://static.okx.com/cdn/okx/match/orderbook/pro/L2/400lv/daily/20260727/SHIB-USDT-SWAP-L2orderbook-400lv-2026-07-27.tar.gz"
+      }
+    }
+  },
+  "SOL-USDT-SWAP@1767016800000": {
+    "1": {
+      "api": {
+        "bytes": 486,
+        "retrieved": "2026-12-26T17:15:53.303605+00:00",
+        "sha256": "69af7c152ef5acfbe95e5da915ebbc0a35172dc3e12640261c50388508c0e5e4",
+        "url": "https://www.okx.com/api/v5/public/market-data-history?module=1&instType=SWAP&instFamilyList=SOL-USDT&dateAggrType=daily&begin=1766966400000&end=1766966400000"
+      },
+      "item": {
+        "dateTs": "1766937600000",
+        "filename": "SOL-USDT-SWAP-trades-2025-12-29.zip",
+        "sizeMB": "9.82",
+        "url": "https://static.okx.com/cdn/okex/traderecords/trades/daily/20251229/SOL-USDT-SWAP-trades-2025-12-29.zip?v=1001"
+      }
+    },
+    "4": {
+      "api": {
+        "bytes": 517,
+        "retrieved": "2026-12-26T17:15:53.851335+00:00",
+        "sha256": "d6006ea06f91665b2dfa79bb7eee051bea70cdc7a671837cb6fab7550f311669",
+        "url": "https://www.okx.com/api/v5/public/market-data-history?module=4&instType=SWAP&instFamilyList=SOL-USDT&dateAggrType=daily&begin=1766966400000&end=1766966400000"
+      },
+      "item": {
+        "dateTs": "1766966400000",
+        "filename": "SOL-USDT-SWAP-L2orderbook-400lv-2025-12-29.tar.gz",
+        "sizeMB": "169.83",
+        "url": "https://static.okx.com/cdn/okx/match/orderbook/L2/400lv/daily/20251229/SOL-USDT-SWAP-L2orderbook-400lv-2025-12-29.tar.gz"
+      }
+    }
+  },
+  "SOL-USDT-SWAP@1781708400000": {
+    "1": {
+      "api": {
+        "bytes": 483,
+        "retrieved": "2026-12-26T17:15:54.324714+00:00",
+        "sha256": "321d6f22a3e9f291a8d511a78fddd51325a5beef49f02a2b289c2c9f9b674c96",
+        "url": "https://www.okx.com/api/v5/public/market-data-history?module=1&instType=SWAP&instFamilyList=SOL-USDT&dateAggrType=daily&begin=1781654400000&end=1781654400000"
+      },
+      "item": {
+        "dateTs": "1781625600000",
+        "filename": "SOL-USDT-SWAP-trades-2026-06-17.zip",
+        "sizeMB": "4.4",
+        "url": "https://static.okx.com/cdn/okex/traderecords/trades/daily/20260617/SOL-USDT-SWAP-trades-2026-06-17.zip?v=1001"
+      }
+    },
+    "4": {
+      "api": {
+        "bytes": 517,
+        "retrieved": "2026-12-26T17:15:54.933765+00:00",
+        "sha256": "195bb90b924742c3994e22fe4e46ebdc1849531bf577198e57525ab688a37b2a",
+        "url": "https://www.okx.com/api/v5/public/market-data-history?module=4&instType=SWAP&instFamilyList=SOL-USDT&dateAggrType=daily&begin=1781654400000&end=1781654400000"
+      },
+      "item": {
+        "dateTs": "1781654400000",
+        "filename": "SOL-USDT-SWAP-L2orderbook-400lv-2026-06-17.tar.gz",
+        "sizeMB": "138.71",
+        "url": "https://static.okx.com/cdn/okx/match/orderbook/L2/400lv/daily/20260617/SOL-USDT-SWAP-L2orderbook-400lv-2026-06-17.tar.gz"
+      }
+    }
+  },
+  "SUI-USDT-SWAP@1768662000000": {
+    "1": {
+      "api": {
+        "bytes": 486,
+        "retrieved": "2026-12-26T17:15:55.443007+00:00",
+        "sha256": "700f756cc763deeabff2e52ff4f128f71e368e47b3c10ba00e931c2cf056ab50",
+        "url": "https://www.okx.com/api/v5/public/market-data-history?module=1&instType=SWAP&instFamilyList=SUI-USDT&dateAggrType=daily&begin=1768608000000&end=1768608000000"
+      },
+      "item": {
+        "dateTs": "1768579200000",
+        "filename": "SUI-USDT-SWAP-trades-2026-01-17.zip",
+        "sizeMB": "3.43",
+        "url": "https://static.okx.com/cdn/okex/traderecords/trades/daily/20260117/SUI-USDT-SWAP-trades-2026-01-17.zip?v=1001"
+      }
+    },
+    "4": {
+      "api": {
+        "bytes": 514,
+        "retrieved": "2026-12-26T17:15:56.024970+00:00",
+        "sha256": "0473b01e227ad0c447259b3002bddb95f54427d0b8a5372e19c0d072aef727d5",
+        "url": "https://www.okx.com/api/v5/public/market-data-history?module=4&instType=SWAP&instFamilyList=SUI-USDT&dateAggrType=daily&begin=1768608000000&end=1768608000000"
+      },
+      "item": {
+        "dateTs": "1768608000000",
+        "filename": "SUI-USDT-SWAP-L2orderbook-400lv-2026-01-17.tar.gz",
+        "sizeMB": "56.93",
+        "url": "https://static.okx.com/cdn/okx/match/orderbook/L2/400lv/daily/20260117/SUI-USDT-SWAP-L2orderbook-400lv-2026-01-17.tar.gz"
+      }
+    }
+  },
+  "SUI-USDT-SWAP@1783684800000": {
+    "1": {
+      "api": {
+        "bytes": 486,
+        "retrieved": "2026-12-26T17:15:56.575959+00:00",
+        "sha256": "fc0431ff82530c33e6a62b9b17882b45cf5ce24633003932708866ac31754f67",
+        "url": "https://www.okx.com/api/v5/public/market-data-history?module=1&instType=SWAP&instFamilyList=SUI-USDT&dateAggrType=daily&begin=1783641600000&end=1783641600000"
+      },
+      "item": {
+        "dateTs": "1783612800000",
+        "filename": "SUI-USDT-SWAP-trades-2026-07-10.zip",
+        "sizeMB": "1.32",
+        "url": "https://static.okx.com/cdn/okex/traderecords/trades/daily/20260710/SUI-USDT-SWAP-trades-2026-07-10.zip?v=1001"
+      }
+    },
+    "4": {
+      "api": {
+        "bytes": 518,
+        "retrieved": "2026-12-26T17:15:57.139694+00:00",
+        "sha256": "a5c2707845e067311ffc210fd8b7b2e21d843b38ba70213428e0e9ab28155cd4",
+        "url": "https://www.okx.com/api/v5/public/market-data-history?module=4&instType=SWAP&instFamilyList=SUI-USDT&dateAggrType=daily&begin=1783641600000&end=1783641600000"
+      },
+      "item": {
+        "dateTs": "1783641600000",
+        "filename": "SUI-USDT-SWAP-L2orderbook-400lv-2026-07-10.tar.gz",
+        "sizeMB": "42.97",
+        "url": "https://static.okx.com/cdn/okx/match/orderbook/pro/L2/400lv/daily/20260710/SUI-USDT-SWAP-L2orderbook-400lv-2026-07-10.tar.gz"
+      }
+    }
+  },
+  "VIRTUAL-USDT-SWAP@1767582000000": {
+    "1": {
+      "api": {
+        "bytes": 498,
+        "retrieved": "2026-12-26T17:15:57.643426+00:00",
+        "sha256": "0743f843a3ad834fb9b16ceaceddcced2381d55daac26cc3102f54456d46d99f",
+        "url": "https://www.okx.com/api/v5/public/market-data-history?module=1&instType=SWAP&instFamilyList=VIRTUAL-USDT&dateAggrType=daily&begin=1767571200000&end=1767571200000"
+      },
+      "item": {
+        "dateTs": "1767542400000",
+        "filename": "VIRTUAL-USDT-SWAP-trades-2026-01-05.zip",
+        "sizeMB": "7.55",
+        "url": "https://static.okx.com/cdn/okex/traderecords/trades/daily/20260105/VIRTUAL-USDT-SWAP-trades-2026-01-05.zip?v=1001"
+      }
+    },
+    "4": {
+      "api": {
+        "bytes": 529,
+        "retrieved": "2026-12-26T17:15:58.227019+00:00",
+        "sha256": "9b67892bf8ca2373959374509e27cf50a695d17bfb4ee437d005eb99fb41a5b4",
+        "url": "https://www.okx.com/api/v5/public/market-data-history?module=4&instType=SWAP&instFamilyList=VIRTUAL-USDT&dateAggrType=daily&begin=1767571200000&end=1767571200000"
+      },
+      "item": {
+        "dateTs": "1767571200000",
+        "filename": "VIRTUAL-USDT-SWAP-L2orderbook-400lv-2026-01-05.tar.gz",
+        "sizeMB": "195.25",
+        "url": "https://static.okx.com/cdn/okx/match/orderbook/L2/400lv/daily/20260105/VIRTUAL-USDT-SWAP-L2orderbook-400lv-2026-01-05.tar.gz"
+      }
+    }
+  },
+  "VIRTUAL-USDT-SWAP@1783742400000": {
+    "1": {
+      "api": {
+        "bytes": 498,
+        "retrieved": "2026-12-26T17:15:58.928169+00:00",
+        "sha256": "39ce8c5ef2b0eb26e44d8a289e9aeeb29b06e04138405d6c65b437ed18e86e35",
+        "url": "https://www.okx.com/api/v5/public/market-data-history?module=1&instType=SWAP&instFamilyList=VIRTUAL-USDT&dateAggrType=daily&begin=1783728000000&end=1783728000000"
+      },
+      "item": {
+        "dateTs": "1783699200000",
+        "filename": "VIRTUAL-USDT-SWAP-trades-2026-07-11.zip",
+        "sizeMB": "2.96",
+        "url": "https://static.okx.com/cdn/okex/traderecords/trades/daily/20260711/VIRTUAL-USDT-SWAP-trades-2026-07-11.zip?v=1001"
+      }
+    },
+    "4": {
+      "api": {
+        "bytes": 530,
+        "retrieved": "2026-12-26T17:15:59.262660+00:00",
+        "sha256": "c6a848bf8a3d7d45f9abea666b2cc57385b5c36f9807bec23f344ffc21e93218",
+        "url": "https://www.okx.com/api/v5/public/market-data-history?module=4&instType=SWAP&instFamilyList=VIRTUAL-USDT&dateAggrType=daily&begin=1783728000000&end=1783728000000"
+      },
+      "item": {
+        "dateTs": "1783728000000",
+        "filename": "VIRTUAL-USDT-SWAP-L2orderbook-400lv-2026-07-11.tar.gz",
+        "sizeMB": "57.06",
+        "url": "https://static.okx.com/cdn/okx/match/orderbook/pro/L2/400lv/daily/20260711/VIRTUAL-USDT-SWAP-L2orderbook-400lv-2026-07-11.tar.gz"
+      }
+    }
+  },
+  "WLD-USDT-SWAP@1769644800000": {
+    "1": {
+      "api": {
+        "bytes": 489,
+        "retrieved": "2026-12-26T17:15:59.902739+00:00",
+        "sha256": "09065494efb2371feb367f1c31b215d9dbf4e87b0bcf09461a364e71ef2e9ed4",
+        "url": "https://www.okx.com/api/v5/public/market-data-history?module=1&instType=SWAP&instFamilyList=WLD-USDT&dateAggrType=daily&begin=1769644800000&end=1769644800000"
+      },
+      "item": {
+        "dateTs": "1769616000000",
+        "filename": "WLD-USDT-SWAP-trades-2026-01-29.zip",
+        "sizeMB": "14.18",
+        "url": "https://static.okx.com/cdn/okex/traderecords/trades/daily/20260129/WLD-USDT-SWAP-trades-2026-01-29.zip?v=1001"
+      }
+    },
+    "4": {
+      "api": {
+        "bytes": 517,
+        "retrieved": "2026-12-26T17:16:00.456635+00:00",
+        "sha256": "c959f7480f3ddf01482ae775e813d9e5046dcbac871cccbbe3ff70bfe59a57d0",
+        "url": "https://www.okx.com/api/v5/public/market-data-history?module=4&instType=SWAP&instFamilyList=WLD-USDT&dateAggrType=daily&begin=1769644800000&end=1769644800000"
+      },
+      "item": {
+        "dateTs": "1769644800000",
+        "filename": "WLD-USDT-SWAP-L2orderbook-400lv-2026-01-29.tar.gz",
+        "sizeMB": "128.77",
+        "url": "https://static.okx.com/cdn/okx/match/orderbook/L2/400lv/daily/20260129/WLD-USDT-SWAP-L2orderbook-400lv-2026-01-29.tar.gz"
+      }
+    }
+  },
+  "WLD-USDT-SWAP@1782496800000": {
+    "1": {
+      "api": {
+        "bytes": 486,
+        "retrieved": "2026-12-26T17:16:00.973383+00:00",
+        "sha256": "77fbeeb0255e9441e857706468b2c9b30f7f4b09ad9df2710534239dfc606726",
+        "url": "https://www.okx.com/api/v5/public/market-data-history?module=1&instType=SWAP&instFamilyList=WLD-USDT&dateAggrType=daily&begin=1782518400000&end=1782518400000"
+      },
+      "item": {
+        "dateTs": "1782489600000",
+        "filename": "WLD-USDT-SWAP-trades-2026-06-27.zip",
+        "sizeMB": "2.59",
+        "url": "https://static.okx.com/cdn/okex/traderecords/trades/daily/20260627/WLD-USDT-SWAP-trades-2026-06-27.zip?v=1001"
+      }
+    },
+    "4": {
+      "api": {
+        "bytes": 517,
+        "retrieved": "2026-12-26T17:16:01.527206+00:00",
+        "sha256": "9e58bd01fc30e533454aa95642bf2aac5a54640b1b66d0db6e77b1ebb942bcb0",
+        "url": "https://www.okx.com/api/v5/public/market-data-history?module=4&instType=SWAP&instFamilyList=WLD-USDT&dateAggrType=daily&begin=1782432000000&end=1782432000000"
+      },
+      "item": {
+        "dateTs": "1782432000000",
+        "filename": "WLD-USDT-SWAP-L2orderbook-400lv-2026-06-26.tar.gz",
+        "sizeMB": "133.58",
+        "url": "https://static.okx.com/cdn/okx/match/orderbook/L2/400lv/daily/20260626/WLD-USDT-SWAP-L2orderbook-400lv-2026-06-26.tar.gz"
+      }
+    }
+  },
+  "XRP-USDT-SWAP@1768489200000": {
+    "1": {
+      "api": {
+        "bytes": 486,
+        "retrieved": "2026-12-26T17:16:01.992525+00:00",
+        "sha256": "bfa04fbbcac7c38da5bce2ec94150a34204cef8ca88ff1fbbc7ba49b51fe54bc",
+        "url": "https://www.okx.com/api/v5/public/market-data-history?module=1&instType=SWAP&instFamilyList=XRP-USDT&dateAggrType=daily&begin=1768435200000&end=1768435200000"
+      },
+      "item": {
+        "dateTs": "1768406400000",
+        "filename": "XRP-USDT-SWAP-trades-2026-01-15.zip",
+        "sizeMB": "6.16",
+        "url": "https://static.okx.com/cdn/okex/traderecords/trades/daily/20260115/XRP-USDT-SWAP-trades-2026-01-15.zip?v=1001"
+      }
+    },
+    "4": {
+      "api": {
+        "bytes": 517,
+        "retrieved": "2026-12-26T17:16:02.582316+00:00",
+        "sha256": "5e0167ddd3cfa7bef22e8de136a9eeb792e3924a4fb4b0c4e238c07c0c443f31",
+        "url": "https://www.okx.com/api/v5/public/market-data-history?module=4&instType=SWAP&instFamilyList=XRP-USDT&dateAggrType=daily&begin=1768435200000&end=1768435200000"
+      },
+      "item": {
+        "dateTs": "1768435200000",
+        "filename": "XRP-USDT-SWAP-L2orderbook-400lv-2026-01-15.tar.gz",
+        "sizeMB": "171.97",
+        "url": "https://static.okx.com/cdn/okx/match/orderbook/L2/400lv/daily/20260115/XRP-USDT-SWAP-L2orderbook-400lv-2026-01-15.tar.gz"
+      }
+    }
+  },
+  "XRP-USDT-SWAP@1785340800000": {
+    "1": {
+      "api": {
+        "bytes": 486,
+        "retrieved": "2026-12-26T17:16:03.162972+00:00",
+        "sha256": "9d5b86373162336b55487a2b19e8c834a0f6aac4140ffb8ecb92c0cff8bf21a2",
+        "url": "https://www.okx.com/api/v5/public/market-data-history?module=1&instType=SWAP&instFamilyList=XRP-USDT&dateAggrType=daily&begin=1785369600000&end=1785369600000"
+      },
+      "item": {
+        "dateTs": "1785340800000",
+        "filename": "XRP-USDT-SWAP-trades-2026-07-30.zip",
+        "sizeMB": "2.04",
+        "url": "https://static.okx.com/cdn/okex/traderecords/trades/daily/20260730/XRP-USDT-SWAP-trades-2026-07-30.zip?v=1001"
+      }
+    },
+    "4": {
+      "api": {
+        "bytes": 518,
+        "retrieved": "2026-12-26T17:16:03.690580+00:00",
+        "sha256": "7247be2124e535a9ebefcbea0d71bca3ea70552f9576375fef6068f8d653a101",
+        "url": "https://www.okx.com/api/v5/public/market-data-history?module=4&instType=SWAP&instFamilyList=XRP-USDT&dateAggrType=daily&begin=1785283200000&end=1785283200000"
+      },
+      "item": {
+        "dateTs": "1785283200000",
+        "filename": "XRP-USDT-SWAP-L2orderbook-400lv-2026-07-29.tar.gz",
+        "sizeMB": "91.84",
+        "url": "https://static.okx.com/cdn/okx/match/orderbook/pro/L2/400lv/daily/20260729/XRP-USDT-SWAP-L2orderbook-400lv-2026-07-29.tar.gz"
+      }
+    }
+  }
+}

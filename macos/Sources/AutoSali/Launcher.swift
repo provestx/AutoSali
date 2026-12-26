@@ -1,0 +1,48 @@
+import AutoSaliCore
+import Foundation
+
+#if os(macOS)
+  import SwiftUI
+
+  @main
+  struct AutoSaliApp: App {
+    @StateObject private var model = ConsoleModel()
+    var body: some Scene {
+      Window("AutoSali", id: "management") {
+        ConsoleView()
+          .environmentObject(model)
+          // 顶部工具栏另占空间，允许整个内容视图缩到 920 × 640。
+          .frame(minWidth: 920, minHeight: 560)
+          .environment(\.locale, Locale(identifier: "zh_CN"))
+          #if AUTOSALI_MAC_CHECK
+            .preferredColorScheme(MacCheck.requestedScheme)
+          #endif
+      }.defaultSize(width: 1240, height: 800)
+        .commands {
+          CommandGroup(after: .appInfo) {
+            Button("检查 AutoSali 更新…") { model.page = .updates }
+            Button("查看 ProvMO 模型…") { model.page = .provmo }
+          }
+          CommandMenu("运行") {
+            Button("刷新状态") { Task { await model.refresh() } }.keyboardShortcut("r")
+          }
+        }
+    }
+  }
+#else
+  @main
+  struct CheckClient {
+    static func main() async throws {
+      let s: Snapshot
+      if CommandLine.arguments.contains("--socket") {
+        guard let live = try await Client().request(.snapshot).data else {
+          throw ClientError.unavailable
+        }
+        s = live
+      } else {
+        s = try Snapshot.archived()
+      }
+      print("管理协议 \(s.schema) · 研究区间 \(s.studies.count) · 交易所下单已禁用")
+    }
+  }
+#endif

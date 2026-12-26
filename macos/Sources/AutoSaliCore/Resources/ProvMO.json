@@ -1,0 +1,357 @@
+{
+  "manifest": {
+    "algorithm": "pooled_binary_logistic_l2",
+    "compatible": {
+      "adapter": "research-only",
+      "before_reader": "2.0.0",
+      "format": "json",
+      "min_python": "3.10",
+      "min_reader": "1.0.0"
+    },
+    "dependencies": [
+      "Python standard library"
+    ],
+    "evaluation": {
+      "fit24": {
+        "auc": 0.556521546723,
+        "brier": 0.24562457706,
+        "error_rate": 0.449638844302,
+        "from_utc": "2024-01-01T00:00:00Z",
+        "planned": 5400,
+        "reference_brier": 0.249255402199,
+        "until_utc": "2024-06-29T00:00:00Z",
+        "usable": 4984
+      },
+      "forward26": {
+        "auc": 0.490065853213,
+        "brier": 0.258900158416,
+        "error_rate": 0.537037037037,
+        "from_utc": "2026-09-02T00:00:00Z",
+        "planned": 600,
+        "reference_brier": 0.254888227788,
+        "until_utc": "2026-09-22T00:00:00Z",
+        "usable": 540
+      },
+      "holdout24": {
+        "auc": 0.482834963169,
+        "brier": 0.258810405625,
+        "error_rate": 0.536785714286,
+        "from_utc": "2024-09-01T00:00:00Z",
+        "planned": 3000,
+        "reference_brier": 0.253025038067,
+        "until_utc": "2024-12-10T00:00:00Z",
+        "usable": 2800
+      },
+      "validation24": {
+        "auc": 0.486735360974,
+        "brier": 0.25177520865,
+        "error_rate": 0.494642857143,
+        "from_utc": "2024-07-01T00:00:00Z",
+        "planned": 1800,
+        "reference_brier": 0.248113320571,
+        "until_utc": "2024-08-30T00:00:00Z",
+        "usable": 1680
+      }
+    },
+    "features": [
+      "log_1h",
+      "log_6h",
+      "log_24h",
+      "rms_24h",
+      "up_fraction_24h",
+      "range_position_24h"
+    ],
+    "files": {
+      "evaluation.json": {
+        "bytes": 1901,
+        "sha256": "46d9f03e14b192305e30446fb4529f6f3eafb1c004c5a13eed4a47fe8f536781"
+      },
+      "inputs.json": {
+        "bytes": 589397,
+        "sha256": "402d219d42e7fa406329ba971a3a119f0a0c5a9abeefe733c5ad9135daf1e0f3"
+      },
+      "model.json": {
+        "bytes": 1089,
+        "sha256": "2205ac66739b58f21deadb44be8f6fc4ee16c6ab7dced2653ffaaaae0fcfa923"
+      },
+      "targets.json": {
+        "bytes": 151656,
+        "sha256": "6b5831262865531a58c6f9c9d2caa28d04a8ca4621740fe2d24e8342c72dced7"
+      }
+    },
+    "frozen_at_utc": "2026-12-26T17:56:16Z",
+    "lineage": {
+      "api": "https://www.okx.com/api/v5/market/history-candles",
+      "branch": "research/offline-okx-03",
+      "evaluation_commit": "00d7cf35cfbeb9f0637df3bebfe1ef501324b4cf",
+      "raw_index_path": "research/offline03/INPUTS.json",
+      "repository": "provestx/autookx",
+      "snapshot_sha256": "475e8efd14e1cc40de2d388dccf46e09db1e6cc5cc65e7af84af3f6b9f69fa34",
+      "source": "OKX public 1H history-candles",
+      "source_commit": "9630bb8248835c957c21b317d173408fcd8f0ba6",
+      "sources_path": "research/offline03/mac_lab/registry/ProvMO-0.1/sources.json",
+      "sources_sha256": "9da37509b0a20b9751a9828aaebe809ba6bf86990b4def4f377e40c0e79acaed",
+      "training_commit": "a593a61dc4c5301582125025d3086c716405f32a",
+      "training_inputs_sha256": "3c923ccc0d5ddeb4846f57d888dfb725e92d5187c52ca79922b0163717e6ed2b",
+      "training_targets_sha256": "9fe10853fbf3236c35dfedb48363dcd12d5a1d89e673ba085d7914926ce23d02"
+    },
+    "name": "ProvMO",
+    "part": "holdout24",
+    "product": "AutoSali",
+    "schema": "autosali.offline.probability.v1",
+    "scope": "offline_history_only",
+    "signature": {
+      "input": [
+        "symbol",
+        "t_utc_ms",
+        "status",
+        "25 positive hourly close prices from t-26h to t-2h"
+      ],
+      "label": "price at t+24h strictly above opening at t",
+      "labels": [
+        "symbol",
+        "t_utc_ms",
+        "status",
+        "open at t",
+        "close at t+23h"
+      ],
+      "missing": "ineligible input and target rows contain only the first three fields",
+      "output": {
+        "probability_up_24h": "float in [0,1] or null",
+        "sample_id": "SYMBOL@YYYY-MM-DD",
+        "status": "coverage code"
+      }
+    },
+    "version": "0.1"
+  },
+  "model": {
+    "center": [
+      0.000362359397,
+      0.001123394727,
+      -0.00152348124,
+      0.009980202112,
+      0.4933202916,
+      -0.010084171213
+    ],
+    "clip": 6.0,
+    "features": [
+      "log_1h",
+      "log_6h",
+      "log_24h",
+      "rms_24h",
+      "up_fraction_24h",
+      "range_position_24h"
+    ],
+    "fit": {
+      "base_rate": 0.472712680578,
+      "final_log_loss": 0.684200091667,
+      "first": 1704067200000,
+      "initial": "zero",
+      "initial_log_loss": 0.69314718056,
+      "l2": 0.01,
+      "penalize_intercept": false,
+      "positives": 2356,
+      "rows": 4984,
+      "split": "fit24",
+      "step_size": 0.25,
+      "steps": 256,
+      "stop": 1719619200000,
+      "x_sha256": "3c923ccc0d5ddeb4846f57d888dfb725e92d5187c52ca79922b0163717e6ed2b",
+      "y_sha256": "9fe10853fbf3236c35dfedb48363dcd12d5a1d89e673ba085d7914926ce23d02"
+    },
+    "input": "25 positive consecutive hourly closes t-26h to t-2h",
+    "intercept": -0.112391330044,
+    "kind": "pooled_binary_logistic_l2",
+    "name": "ProvMO",
+    "output": "probability_up_24h",
+    "purpose": "offline_history_only",
+    "scale": [
+      0.010905225435,
+      0.028535368597,
+      0.053215137916,
+      0.006102741771,
+      0.090099722977,
+      0.343328542174
+    ],
+    "target": "close[t+23h] > open[t]",
+    "version": "0.1",
+    "weights": [
+      -0.167075325097,
+      0.03289086638,
+      -0.157221197888,
+      0.006304655458,
+      -0.012448407803,
+      -0.019450617861
+    ]
+  },
+  "evaluation": {
+    "blocks": [
+      {
+        "brier_diff": -0.045043577008,
+        "index": 0,
+        "n": 140
+      },
+      {
+        "brier_diff": 0.009484171812,
+        "index": 1,
+        "n": 140
+      },
+      {
+        "brier_diff": 0.001427114822,
+        "index": 2,
+        "n": 140
+      },
+      {
+        "brier_diff": 0.021493042967,
+        "index": 3,
+        "n": 140
+      },
+      {
+        "brier_diff": 0.000828950794,
+        "index": 4,
+        "n": 140
+      },
+      {
+        "brier_diff": 0.001259578586,
+        "index": 5,
+        "n": 140
+      },
+      {
+        "brier_diff": 0.035463401381,
+        "index": 6,
+        "n": 140
+      },
+      {
+        "brier_diff": 0.019497579818,
+        "index": 7,
+        "n": 140
+      },
+      {
+        "brier_diff": -0.003659789772,
+        "index": 8,
+        "n": 140
+      },
+      {
+        "brier_diff": 0.004129223665,
+        "index": 9,
+        "n": 140
+      },
+      {
+        "brier_diff": -0.011113558151,
+        "index": 10,
+        "n": 140
+      },
+      {
+        "brier_diff": -0.001635425499,
+        "index": 11,
+        "n": 140
+      },
+      {
+        "brier_diff": 0.016686209614,
+        "index": 12,
+        "n": 140
+      },
+      {
+        "brier_diff": 0.050708553047,
+        "index": 13,
+        "n": 140
+      },
+      {
+        "brier_diff": 0.025438792873,
+        "index": 14,
+        "n": 140
+      },
+      {
+        "brier_diff": -0.01682635124,
+        "index": 15,
+        "n": 140
+      },
+      {
+        "brier_diff": 0.032186269349,
+        "index": 16,
+        "n": 140
+      },
+      {
+        "brier_diff": -0.007850660522,
+        "index": 17,
+        "n": 140
+      },
+      {
+        "brier_diff": 0.00178668921,
+        "index": 18,
+        "n": 140
+      },
+      {
+        "brier_diff": -0.0185528646,
+        "index": 19,
+        "n": 140
+      }
+    ],
+    "brier_diff": 0.005785367558,
+    "calibration": [
+      {
+        "bin": 0,
+        "frequency": 1.0,
+        "mean": 0.178395492963,
+        "n": 3
+      },
+      {
+        "bin": 1,
+        "frequency": 0.534328358209,
+        "mean": 0.358782089383,
+        "n": 335
+      },
+      {
+        "bin": 2,
+        "frequency": 0.540305911534,
+        "mean": 0.472429366466,
+        "n": 2419
+      },
+      {
+        "bin": 3,
+        "frequency": 0.651162790698,
+        "mean": 0.636664946875,
+        "n": 43
+      },
+      {
+        "bin": 4,
+        "frequency": null,
+        "mean": null,
+        "n": 0
+      }
+    ],
+    "candidate": {
+      "auc": 0.482834963169,
+      "brier": 0.258810405625,
+      "error_count": 1503,
+      "error_rate": 0.536785714286,
+      "log_loss": 0.711239270135,
+      "mean_probability": 0.461039434507,
+      "n": 2800,
+      "predicted_up": 648
+    },
+    "eligible": 2800,
+    "excluded": {
+      "insufficient_train": 200
+    },
+    "forecasts": 2800,
+    "omit_block_max": 0.008460575166,
+    "omit_block_min": 0.003420989374,
+    "part": "holdout24",
+    "planned": 3000,
+    "positive": 1517,
+    "ties": 4,
+    "training_rate": {
+      "auc": 0.5,
+      "brier": 0.253025038067,
+      "error_count": 1517,
+      "error_rate": 0.541785714286,
+      "log_loss": 0.699204014949,
+      "mean_probability": 0.472712680578,
+      "n": 2800,
+      "predicted_up": 0
+    }
+  },
+  "digest": "c0ea6557c02bf0d3df59c063fa5b51e6088e4b23ef7f6cd6923c452339fbd8c6",
+  "size": 747630
+}

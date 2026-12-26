@@ -1,0 +1,16 @@
+{
+  "metrics_reproduced": true,
+  "model_sha256": "2205ac66739b58f21deadb44be8f6fc4ee16c6ab7dced2653ffaaaae0fcfa923",
+  "name": "ProvMO",
+  "refit_byte_identical": true,
+  "refit_checked": true,
+  "scope": "offline_history_only",
+  "scored_rows": {
+    "fit24": 4984,
+    "forward26": 540,
+    "holdout24": 2800,
+    "validation24": 1680
+  },
+  "verified_files": 21,
+  "version": "0.1"
+}
