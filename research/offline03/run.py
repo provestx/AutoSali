@@ -11,6 +11,7 @@ import time
 import zlib
 from pathlib import Path
 
+from audit_model import audit
 from core import (
     EVAL,
     INPUTS,
@@ -21,6 +22,7 @@ from core import (
     TRAIN,
     filehash,
     json_file,
+    read_json,
     require,
     sha,
 )
@@ -121,6 +123,19 @@ def rebuild(folder):
         snapshot(ROOT / "results", decoded=True),
         "results",
     )
+    print(
+        "Recomputing features and scores from archived text prices at 36 digits...",
+        flush=True,
+    )
+    decimal_audit = audit()
+    expected = read_json(ROOT / "evidence/independent.json")
+    for part, sample in decimal_audit["parts"].items():
+        require(
+            float(sample.pop("max_probability_difference")) < 1e-11,
+            ("decimal check", part),
+        )
+        expected["parts"][part].pop("max_probability_difference")
+    require(decimal_audit == expected, "independent scores changed")
     print("Reconstructing self-contained ledger...", flush=True)
     render(digest_text(build_summary(prepared, results, reg)), folder / "ledger.html")
     html = check_html(folder / "ledger.html", ROOT / "ledger.html")
@@ -131,6 +146,8 @@ def rebuild(folder):
         "model_sha256": model_hash,
         "zip_sha256": package,
         "ledger": html,
+        "independently_checked_positions": decimal_audit["positions"],
+        "independently_scored": decimal_audit["usable"],
     }
 
 

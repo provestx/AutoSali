@@ -1,0 +1,25 @@
+Pre-packaging snapshot verified 422 R03 entries and 479 source/reference entries (overlap allowed).
+----------------------------------------------------------------------
+Ran 64 tests in 9.821s
+
+OK
+Reconstructing historical cohort, funding, coverage and gap evidence...
+All decoded coverage and cohort files matched.
+Isolated fit24 passed
+Isolated fit02 passed
+Isolated ProvMO fit24 passed
+Refitted ProvMO SHA-256 2205ac66739b58f21deadb44be8f6fc4ee16c6ab7dced2653ffaaaae0fcfa923
+Isolated validation24 passed
+Isolated ProvMO validation24 passed
+Isolated holdout24 passed
+Isolated ProvMO holdout24 passed
+Isolated validation02 passed
+R02 validation02 matched {'frozen_windows': 1440, 'frozen_hours': 155520}
+Isolated holdout02 passed
+R02 holdout02 matched {'frozen_windows': 1440, 'frozen_hours': 155520}
+Isolated forward26 passed
+Isolated ProvMO forward26 passed
+Recomputing features and scores from archived text prices at 36 digits...
+Reconstructing self-contained ledger...
+{"independently_checked_positions": 10800, "independently_scored": 10004, "ledger": "byte-identical", "ledger_rows": 792960, "model_sha256": "2205ac66739b58f21deadb44be8f6fc4ee16c6ab7dced2653ffaaaae0fcfa923", "planned_windows": 2520, "registry_sha256": "c084c933e9babfd6ef75e5f5efe58882fcf7a957cd1cc5177d71e7e53c342743", "zip_sha256": "c0ea6557c02bf0d3df59c063fa5b51e6088e4b23ef7f6cd6923c452339fbd8c6"}
+AutoSali R03 offline audit PASSED in 126.50s
