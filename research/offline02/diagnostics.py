@@ -166,11 +166,34 @@ def volume_checks(dest):
     )
 
 
+def coverage_sensitivity(part, data):
+    """Descriptive missing-outcome tipping point, not an estimated or imputed return."""
+    a, b = [data["base", m] for m in METHODS]
+    matched_keys = paired(a, b)
+    unresolved = sum("unclosed" in (a[k]["status"], b[k]["status"]) for k in a)
+    diff = sum(b[k]["net_pct"] - a[k]["net_pct"] for k in matched_keys)
+    counts = Counter(k[0] for k in matched_keys if a[k]["fills"] or b[k]["fills"])
+    most = sorted(counts, key=lambda s: (-counts[s], s))[:3]
+    return clean(
+        [
+            part,
+            len(matched_keys),
+            unresolved,
+            len(counts),
+            sum(counts.values()),
+            ",".join(most),
+            sum(counts[s] for s in most),
+            -diff * 100 / unresolved if unresolved else "",
+        ]
+    )
+
+
 def build(dest):
     volume_checks(dest)
     exits = []
     liquid = []
     open_rows = []
+    coverage = []
     timing = []
     pairs = []
     reasons = []
@@ -180,6 +203,7 @@ def build(dest):
         folder = ROOT / "results" / part
         data = load(folder / "windows.csv")
         timing.append(common_latency(part, data))
+        coverage.append(coverage_sensitivity(part, data))
         pairs.extend(matched(part, data))
         reason_counts = Counter()
         for key, sign in data["base", "sign"].items():
@@ -210,6 +234,11 @@ def build(dest):
                 )
         for (m, lag), c in sorted(counts.items()):
             liquid.append((part, m, lag, *[c[k] for k in liquid_cols.split()]))
+    table(
+        dest / "censoring.csv",
+        "part comparable unresolved active_instruments active_windows top_three top_three_windows hypothetical_offset_bp",
+        coverage,
+    )
     table(dest / "comparison_set.csv", "part status windows", reasons)
     table(
         dest / "timing.csv",
