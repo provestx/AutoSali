@@ -13,7 +13,6 @@
   }
 
   @MainActor final class ReleaseDesk: ObservableObject {
-    let reference = try? ProvMO.reference()
     @Published var info: UpdateStatus?
     @Published var offers: [Channel: Offer] = [:]
     @Published var hashes: [Channel: String] = [:]
@@ -25,16 +24,17 @@
     @Published var offset = 0
     @Published var split = "holdout24"
     var busy: Bool { progress != nil }
-    var current: ProvMO? { info?.model ?? reference }
-    var previous: ProvMO? {
-      if let previous = info?.previousModel { return previous }
-      if let reference, let current, reference.digest != current.digest { return reference }
-      return nil
+    var current: ProvMO? { info?.model }
+    var previous: ProvMO? { info?.previousModel }
+    var revertLabel: String {
+      if current == nil, let previous { return "恢复 ProvMO " + previous.manifest.version }
+      if let previous { return "回退到 ProvMO " + previous.manifest.version }
+      return "撤销首次导入"
     }
     func currentVersion(_ channel: Channel) -> String {
       channel == .software
         ? (info?.software ?? Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString")
-          as? String ?? "0.4.0") : (current?.manifest.version ?? "—")
+          as? String ?? "0.5.0") : (current?.manifest.version ?? "未安装")
     }
     func refresh() {
       #if !AUTOSALI_MAC_CHECK
@@ -74,7 +74,7 @@
           .lowercased()
         let candidate = file?.lastPathComponent ?? (name + " " + (offers[channel]?.version ?? ""))
         guard
-          (digest.isEmpty && !isApp)
+          (digest.isEmpty && !isApp && (file != nil || offers[channel]?.version == "0.1"))
             || digest.range(of: "^[a-f0-9]{64}$", options: .regularExpression) != nil
         else {
           failed = true
@@ -86,14 +86,15 @@
         request.offer = file == nil ? offers[channel] : nil
         title = isApp ? "核对并安装 AutoSali" : "核对并导入 ProvMO"
         let policy = isApp ? "核对摘要和兼容性后先备份数据库，再安装到新目录。不会自动运行。" : "仅导入离线数据。不会启用策略或改动软件。"
-        detail = candidate + "\n" + (digest.isEmpty ? "只接受内置摘要匹配的 0.1 包。" : digest) + "\n" + policy
+        detail =
+          candidate + "\n" + (digest.isEmpty ? "只接受与固定 SHA-256 匹配的 0.1 包。" : digest) + "\n" + policy
       case "locate":
         request.file = file?.path
         title = "核对 0.3.0 目录"
         detail = "只读取原始版本的清单及文件。核对通过后才会登记回退位置。"
       case "revert":
-        title = "回退 " + name
-        detail = isApp ? "将核对上一版本以及数据库结构，备份后恢复兼容标记。不会覆盖现有数据。" : "将切回上一次浏览的模型。首次导入后会恢复内置摘要。"
+        title = isApp ? "回退 " + name : revertLabel
+        detail = isApp ? "将核对上一版本以及数据库结构，备份后恢复兼容标记。不会覆盖现有数据。" : "仅切换本机研究副本。撤销首次导入后，仍可从这里离线恢复。"
       case "stop":
         title = "停止本机后台"
         detail = "关闭本机管理、公开行情、守护和数据库服务。应用仍保留，更新中心可以继续使用。"
@@ -125,9 +126,12 @@
             hashes[action.channel] = nil
             offers[action.channel] = nil
           }
-          if info?.damaged == true {
+          if action.op == "install" && reply.ok != true && action.file == nil {
+            offers[action.channel] = nil
+          }
+          if info?.damaged == true && reply.ok == true {
             failed = true
-            outcome = "已隔离校验异常的模型副本。可回退至完整版本，当前仅展示已核实数据。"
+            outcome = "模型副本校验异常，已停止显示异常数据。请重新下载完整包或恢复可用副本。"
           }
         } catch {
           failed = true
@@ -160,7 +164,7 @@
               .font(.title).foregroundStyle(software ? Style.teal : Style.violet)
             VStack(alignment: .leading, spacing: 4) {
               Text(title + "  " + desk.currentVersion(channel)).font(.title3.weight(.semibold))
-              Text(software ? "当前运行版本" : (desk.info?.model != nil ? "已导入的研究副本" : "随附的冻结摘要")).font(
+              Text(software ? "provestx/AutoSali · main" : "provestx/ProvMO · main").font(
                 .caption
               ).foregroundStyle(.secondary)
             }
@@ -169,10 +173,16 @@
             Button(software ? "选择软件包…" : "导入模型包…") { desk.selectFile(channel) }
           }
           if let offer {
-            let newer = offer.newer(than: desk.currentVersion(channel))
+            let installed = software ? desk.info?.installed : nil
+            let newer =
+              (software || desk.current != nil)
+              && offer.newer(than: desk.currentVersion(channel)) && installed != offer.version
             HStack {
               VStack(alignment: .leading, spacing: 5) {
                 Text((newer ? "发现新版  " : "仓库版本  ") + offer.version).fontWeight(.medium)
+                if let bytes = offer.bytes {
+                  Text("模型包 " + String(bytes) + " 字节").font(.caption)
+                }
                 Text(offer.commit).font(.caption.monospaced()).textSelection(.enabled)
                   .foregroundStyle(.secondary)
               }
@@ -182,7 +192,9 @@
                   desk.prepare(channel, "install")
                 }.buttonStyle(.borderedProminent)
               } else {
-                Tag(name: "无需更新")
+                Tag(
+                  name: installed == offer.version && offer.version != desk.currentVersion(channel)
+                    ? "已安装，待启动" : "无需更新")
               }
             }
           }
@@ -197,11 +209,13 @@
             softwareActions
           } else {
             HStack {
-              Text(desk.previous.map { "上一份  ProvMO " + $0.manifest.version } ?? "可撤销首次导入，恢复冻结摘要")
-                .foregroundStyle(.secondary)
-              Spacer()
-              Button("回退模型…") { desk.prepare(.model, "revert") }.disabled(
-                desk.info?.canRevertModel != true)
+              if desk.info?.canRevertModel == true {
+                Text("仅切换离线副本，保留已下载文件。").foregroundStyle(.secondary)
+                Spacer()
+                Button(desk.revertLabel + "…") { desk.prepare(.model, "revert") }
+              } else {
+                Text("没有可恢复的上一份模型。").foregroundStyle(.secondary)
+              }
             }
           }
         }.disabled(desk.busy)
@@ -288,6 +302,8 @@
       Heading(title: "更新中心", detail: "软件与模型分别管理。所有下载和切换都需要你确认。")
       UpdateControls(desk: desk, channel: .software).onAppear { desk.refresh() }
       Panel("ProvMO · 离线研究", "模型可单独升级，无需重装 AutoSali。") {
+        Text(desk.current.map { "本机版本  " + $0.manifest.version } ?? "未安装已校验的模型")
+          .foregroundStyle(.secondary)
         Button("管理模型版本") {
           desk.selected = 3
           console.page = .provmo

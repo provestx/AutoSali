@@ -1,4 +1,4 @@
-"""用一次性 PostgreSQL 后台验收真实 Swift 客户端，完全不使用账户、历史库或网络。"""
+"""用一次性 PostgreSQL 后台验收真实 Swift 客户端，不使用账户和历史库，联网核对须显式指定。"""
 
 import argparse
 import os
@@ -14,7 +14,9 @@ MAC = ROOT / "macos"
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--model", type=Path)
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument("--model", type=Path, help="离线校验指定的 ProvMO 0.1 包")
+    source.add_argument("--github", action="store_true", help="只读核对两个 GitHub 仓库并下载 0.1")
     args = parser.parse_args()
     subprocess.run(
         ["swift", "build", "--product", "AutoSaliLinkCheck", "-j", "3"], cwd=MAC, check=True
@@ -33,9 +35,13 @@ def main():
                 if not k.startswith(("AUTOOKX_", "AUTOSALI_", "PG"))
             }
             env["AUTOSALI_HOME"] = str(home)
+            if args.github:
+                env["AUTOSALI_CHECK_GITHUB"] = "1"
             if args.model:
                 env["AUTOSALI_CHECK_PACKAGE"] = str(args.model.resolve())
-            subprocess.run([binary, home], env=env, cwd=ROOT, check=True, timeout=60)
+            subprocess.run(
+                [binary, home], env=env, cwd=ROOT, check=True, timeout=360 if args.github else 60
+            )
         if connected(home) or (home / "pg16/postmaster.pid").exists():
             raise RuntimeError("测试后台未完全停止")
         print("已核对断开连接和临时服务退出")

@@ -15,6 +15,7 @@ from autosali import local
 from autosali.settings import Rejected
 from autosali.updates import delivery, manager
 from autosali.updates.archive import write
+from autosali.updates.inference import FEATURES
 from autosali.updates.manager import Manager, inventory
 from autosali.updates.payload import PIN, model, sha, software, version
 
@@ -46,7 +47,7 @@ def release(tag):
     return files
 
 
-def candidate(tmp_path, tag="0.4.1", change=None):
+def candidate(tmp_path, tag="0.5.1", change=None):
     files = {**release(tag), "SOURCE_COMMIT.txt": b"1" * 40 + b"\n"}
     if change:
         change(files)
@@ -70,7 +71,7 @@ def test_repository_versions_agree():
 def test_no_checkout_git_update_and_offline(tmp_path, monkeypatch):
     remote = tmp_path / "模拟 远端"
     remote.mkdir()
-    manager.write_files(remote, release("0.4.1"))
+    manager.write_files(remote, release("0.5.1"))
 
     def git(*args):
         return subprocess.run(["git", *args], cwd=remote, capture_output=True, check=True)
@@ -78,14 +79,14 @@ def test_no_checkout_git_update_and_offline(tmp_path, monkeypatch):
     git("init", "-b", delivery.BRANCH["software"])
     git("add", ".")
     git("-c", "user.name=fixture", "-c", "user.email=test@example.invalid", "commit", "-m", "test")
-    monkeypatch.setattr(delivery, "REMOTE", remote.as_uri())
+    monkeypatch.setitem(delivery.REMOTE, "software", remote.as_uri())
     offer = delivery.fetch("software")
-    assert offer["version"] == "0.4.1"
+    assert offer["version"] == "0.5.1"
     data = delivery.fetch("software", offer)
-    assert software(data, sha(data), local.VERSION)[0] == "0.4.1"
+    assert software(data, sha(data), local.VERSION)[0] == "0.5.1"
     with pytest.raises(Rejected, match="远程版本"):
         delivery.fetch("software", {**offer, "commit": "0" * 40})
-    monkeypatch.setattr(delivery, "REMOTE", (tmp_path / "no-repo").as_uri())
+    monkeypatch.setitem(delivery.REMOTE, "software", (tmp_path / "no-repo").as_uri())
     with pytest.raises(Rejected, match="网络"):
         delivery.fetch("software")
 
@@ -95,7 +96,7 @@ def test_conflicting_archive_and_integrity(tmp_path):
     with pytest.raises(Rejected, match="不一致"):
         software(data + b"broken", sha(data), local.VERSION)
     with pytest.raises(Rejected, match="相同"):
-        software(data, sha(data), "0.5.1")
+        software(data, sha(data), "0.6.0")
     raw = io.BytesIO()
     with ZipFile(raw, "w") as z:
         z.writestr("../start.command", b"bad")
@@ -110,7 +111,8 @@ def test_conflicting_archive_and_integrity(tmp_path):
         software(broken, sha(broken), local.VERSION)
 
 
-def test_software_recovery(tmp_path, monkeypatch):
+@pytest.mark.parametrize("via_git", [False, True])
+def test_software_recovery(tmp_path, monkeypatch, via_git):
     if not shutil.which("python"):
         pytest.skip("未安装 Python")
     pytest.importorskip("pgserver")
@@ -122,7 +124,7 @@ def test_software_recovery(tmp_path, monkeypatch):
         old_hash = inventory(root)
         agent = Manager(home, root)
         archive = candidate(tmp_path)
-        target = tmp_path / "AutoSali-0.4.1"
+        target = tmp_path / "AutoSali-0.5.1"
         action = {
             "op": "install",
             "channel": "software",
@@ -130,6 +132,32 @@ def test_software_recovery(tmp_path, monkeypatch):
             "digest": sha(archive.read_bytes()),
             "confirmed": True,
         }
+        if via_git:
+            remote = tmp_path / "AutoSali"
+            remote.mkdir()
+            manager.write_files(remote, release("0.5.1"))
+            for args in (["init", "-b", "main"], ["add", "."], ["commit", "-m", "candidate"]):
+                subprocess.run(
+                    ["git", "-c", "user.name=test", "-c", "user.email=test@example.invalid", *args],
+                    cwd=remote,
+                    check=True,
+                    capture_output=True,
+                )
+            monkeypatch.setitem(delivery.REMOTE, "software", remote.as_uri())
+            _, offer = agent.execute({"op": "check", "channel": "software"})
+            commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=remote)
+            expected = write(
+                tmp_path / "trusted",
+                "AutoSali-0.5.1",
+                {**release("0.5.1"), "SOURCE_COMMIT.txt": commit},
+            ).read_bytes()
+            action.pop("file")
+            action.update(offer=offer, digest=sha(expected))
+        with pytest.raises(Rejected, match="确认"):
+            agent.execute({**action, "confirmed": False})
+        with pytest.raises(Rejected, match="摘要"):
+            agent.execute({**action, "digest": "a" * 64})
+        assert not target.exists() and inventory(root) == old_hash
         with monkeypatch.context() as context:
 
             def failure(*args, **kwargs):
@@ -141,6 +169,9 @@ def test_software_recovery(tmp_path, monkeypatch):
             assert not target.exists() and inventory(root) == old_hash
         agent.execute(action)
         assert target.exists() and inventory(root) == old_hash
+        assert Manager(home, root).report()["installed"] == "0.5.1"
+        if via_git:
+            assert (target / "SOURCE_COMMIT.txt").read_bytes() == commit
         assert len(list((home / "backups").glob("*.dump"))) == 2
         assert not list(tmp_path.glob(".AutoSali-*"))
         with pytest.raises(Rejected):
@@ -158,18 +189,128 @@ def encoding(data):
     return json.dumps(data, allow_nan=False).encode()
 
 
-def fixture(tag="1.0", patch=None):
-    # 仅测试读取器。其余数值来自已交付的真实摘要，不作为新模型发布。
-    base = json.loads((RES / "ProvMO.json").read_bytes())
-    meta, weights, report = (base[k] for k in ("manifest", "model", "evaluation"))
-    weights["version"] = meta["version"] = tag
-    files = {"model.json": encoding(weights), "evaluation.json": encoding(report)}
-    for name, count in [("inputs", 25), ("targets", 2)]:
-        rows = [
-            ["TEST", n, "ok", *([1] * count)] if n < 2800 else ["TEST", n, "missing"]
-            for n in range(3000)
-        ]
-        files[name + ".json"] = encoding({"part": meta["part"], "rows": rows})
+def fixture(tag="1.0", patch=None, *, intercept=0):
+    # 仅用于格式和负路径测试。两天等价输入的常数预测，无真实训练数据或发布权重。
+    meta = {
+        "name": "ProvMO",
+        "product": "AutoSali",
+        "version": tag,
+        "algorithm": "pooled_binary_logistic_l2",
+        "part": "holdout24",
+        "schema": "autosali.offline.probability.v1",
+        "scope": "offline_history_only",
+        "features": FEATURES,
+        "signature": {
+            "input": [
+                "symbol",
+                "t_utc_ms",
+                "status",
+                "25 positive hourly close prices from t-26h to t-2h",
+            ],
+            "labels": ["symbol", "t_utc_ms", "status", "open at t", "close at t+23h"],
+            "label": "price at t+24h strictly above opening at t",
+            "output": {"probability_up_24h": "float in [0,1] or null"},
+        },
+        "frozen_at_utc": "2024-09-03T00:00:00Z",
+        "dependencies": ["Python standard library"],
+        "compatible": {
+            "format": "json",
+            "adapter": "research-only",
+            "min_reader": "1.0.0",
+            "before_reader": "2.0.0",
+            "min_python": "3.10",
+        },
+        "lineage": {
+            "repository": "provestx/ProvMO",
+            "source": "OKX public 1H history-candles",
+            "source_commit": "5" * 40,
+            "sources_sha256": "6" * 64,
+            "training_commit": "0" * 40,
+            "evaluation_commit": "1" * 40,
+            "snapshot_sha256": "2" * 64,
+            "training_inputs_sha256": "3" * 64,
+            "training_targets_sha256": "4" * 64,
+        },
+        "evaluation": {
+            part: {
+                "usable": 2,
+                "planned": 2,
+                "from_utc": "2024-09-01T00:00:00Z",
+                "until_utc": "2024-09-03T00:00:00Z",
+                "auc": 0.5,
+                "error_rate": 0.5,
+                "brier": 0.25,
+                "reference_brier": 0.25,
+            }
+            for part in ["fit24", "validation24", "holdout24", "forward26"]
+        },
+    }
+    weights = {
+        "name": meta["name"],
+        "version": tag,
+        "kind": meta["algorithm"],
+        "purpose": meta["scope"],
+        "features": FEATURES,
+        "center": [0] * 6,
+        "weights": [0] * 6,
+        "scale": [1] * 6,
+        "intercept": intercept,
+        "clip": 6,
+        "input": "25 positive consecutive hourly closes t-26h to t-2h",
+        "output": "probability_up_24h",
+        "target": "close[t+23h] > open[t]",
+        "fit": {
+            "rows": 2,
+            "positives": 1,
+            "first": 0,
+            "stop": 1,
+            "x_sha256": "3" * 64,
+            "y_sha256": "4" * 64,
+            "steps": 1,
+            "penalize_intercept": False,
+            "initial": "zero",
+            "step_size": 1,
+            "l2": 0,
+            "base_rate": 0.5,
+            "initial_log_loss": 0.693147,
+            "final_log_loss": 0.693147,
+        },
+    }
+    score = {
+        "n": 2,
+        "brier": 0.25,
+        "auc": 0.5,
+        "error_count": 1,
+        "error_rate": 0.5,
+        "log_loss": 0.693147,
+    }
+    report = {
+        "part": meta["part"],
+        "planned": 2,
+        "eligible": 2,
+        "positive": 1,
+        "ties": 0,
+        "candidate": score,
+        "training_rate": score,
+        "omit_block_min": 0,
+        "omit_block_max": 0,
+        "blocks": [{"index": 0, "n": 2, "brier_diff": 0}],
+        "calibration": [{"bin": 0, "n": 2, "mean": 0.5, "frequency": 0.5}],
+    }
+    first, day = 1725148800000, 86400000
+    panel = {
+        "part": meta["part"],
+        "first": first,
+        "start": first - 2 * day,
+        "stop": first + 2 * day,
+    }
+    rows = [["TEST-USDT-SWAP", first + i * day, "ok"] for i in range(2)]
+    files = {
+        "model.json": encoding(weights),
+        "evaluation.json": encoding(report),
+        "inputs.json": encoding({**panel, "rows": [row + [1] * 25 for row in rows]}),
+        "targets.json": encoding({**panel, "rows": [rows[0] + [1, 2], rows[1] + [2, 1]]}),
+    }
     meta["files"] = {name: {"sha256": sha(raw), "bytes": len(raw)} for name, raw in files.items()}
     if patch:
         patch(meta)
@@ -210,10 +351,136 @@ def test_model_trust_compatibility_and_independent_revert(tmp_path):
     assert not (tmp_path / "pg16").exists()
 
 
-def test_preview_is_real():
-    preview = json.loads((RES / "ProvMO.json").read_bytes())
-    raw = (RES / "ProvMO-0.1.model.json").read_bytes()
-    assert preview["digest"] == PIN and json.loads(raw) == preview["model"]
-    assert sha(raw) == preview["manifest"]["files"]["model.json"]["sha256"]
-    assert len(preview["model"]["weights"]) == 6
-    assert preview["evaluation"]["candidate"]["brier"] == 0.258810405625
+def test_release_has_no_embedded_model():
+    assert sorted(p.name for p in RES.iterdir() if p.is_file()) == ["review.json"]
+    assert not (ROOT / "research").exists()
+    assert delivery.REMOTE == {
+        "software": "https://github.com/provestx/AutoSali.git",
+        "model": "https://github.com/provestx/ProvMO.git",
+    }
+    assert set(delivery.BRANCH.values()) == {"main"}
+
+
+def test_failed_model_install_preserves_previous_and_can_repair(tmp_path, monkeypatch):
+    ctx = Manager(tmp_path, ROOT)
+    initial, upgrade = fixture(), fixture("1.1")
+    ctx.import_model(initial, sha(initial))
+    old = ctx.report()["model"]
+    wrong_scores = fixture("1.1", intercept=1)
+    with pytest.raises(Rejected, match="复算"):
+        ctx.import_model(wrong_scores, sha(wrong_scores))
+    with pytest.raises(Rejected, match="相同"):
+        ctx.import_model(initial, sha(initial))
+    with monkeypatch.context() as patch:
+
+        def fail(*args, **kw):
+            raise OSError("state write failed")
+
+        patch.setattr(ctx, "commit", fail)
+        with pytest.raises(OSError):
+            ctx.import_model(upgrade, sha(upgrade))
+        assert not (ctx.space / "models" / sha(upgrade)).exists()
+    assert Manager(tmp_path, ROOT).report()["model"] == old
+    ctx.import_model(upgrade, sha(upgrade))
+    Path(ctx.report()["modelPath"]).write_bytes(b"damaged")
+    ctx.import_model(upgrade, sha(upgrade))
+    assert "damaged" not in ctx.report()
+    ctx.revert_model()
+    assert ctx.report()["model"] == old
+
+
+def test_model_git_channel_and_offline_restart(tmp_path, monkeypatch):
+    remote = tmp_path / "model"
+    remote.mkdir()
+    clean = tmp_path / "home"
+    clean.mkdir()
+    ctx = Manager(clean, ROOT)
+    raw = fixture()
+    with ZipFile(io.BytesIO(raw)) as z:
+        stamp = {
+            "schema": "provmo.release.v1",
+            "bytes": len(raw),
+            "version": "1.0",
+            "sha256": sha(raw),
+            "model_sha256": sha(z.read("model.json")),
+            "manifest_sha256": sha(z.read("manifest.json")),
+        }
+    manager.write_files(
+        remote, {"releases/ProvMO-1.0.zip": raw, "releases/current.json": encoding(stamp)}
+    )
+
+    def git(*args):
+        subprocess.run(
+            ["git", "-c", "user.name=test", "-c", "user.email=test@example.invalid", *args],
+            cwd=remote,
+            capture_output=True,
+            check=True,
+        )
+
+    git("init", "-b", "main")
+    git("add", ".")
+    git("commit", "-m", "release")
+    monkeypatch.setitem(delivery.REMOTE, "model", remote.as_uri())
+    offer = delivery.fetch("model")
+    assert offer["digest"] == sha(raw) and offer["bytes"] == len(raw)
+    action = {
+        "op": "install",
+        "channel": "model",
+        "confirmed": True,
+        "digest": sha(raw),
+        "offer": offer,
+    }
+    with pytest.raises(Rejected, match="确认"):
+        ctx.execute({**action, "confirmed": False})
+    with pytest.raises(Rejected, match="版本、清单"):
+        model(raw, sha(raw), offer={**offer, "manifestSha256": "5" * 64})
+    ctx.execute(action)
+    (remote / "releases/current.json").write_bytes(encoding({**stamp, "sha256": "f" * 64}))
+    git("commit", "-am", "moved")
+    with pytest.raises(Rejected, match="远程版本"):
+        ctx.execute(action)
+    changed = delivery.fetch("model")
+    with pytest.raises(Rejected, match="索引"):
+        delivery.fetch("model", changed)
+    monkeypatch.setitem(delivery.REMOTE, "model", (remote / "unavailable").as_uri())
+    with pytest.raises(Rejected, match="网络"):
+        ctx.execute({"channel": "model", "op": "check"})
+    offline = Manager(clean, ROOT)
+    assert offline.report(sample="TEST-USDT-SWAP@2024-09-02")["model"]["replay"] == {
+        "count": 2,
+        "sampleId": "TEST-USDT-SWAP@2024-09-02",
+        "probability": 0.5,
+        "brier": 0.25,
+        "referenceBrier": 0.25,
+        "up": False,
+    }
+    with pytest.raises(Rejected, match="样本"):
+        offline.report(sample="TEST-USDT-SWAP@2030-01-01")
+    offline.revert_model()
+    assert "model" not in offline.report()
+    offline.revert_model()
+    assert offline.report()["model"]["digest"] == sha(raw)
+
+
+@pytest.mark.parametrize(
+    "invalid",
+    [
+        {"schema": "provmo.release.v2"},
+        {"version": "../bad"},
+        {"sha256": "abc"},
+        {"bytes": True},
+        {"bytes": 2**30},
+        {"url": "https://example.invalid"},
+    ],
+)
+def test_bad_index_rejected(invalid):
+    fields = {
+        "schema": "provmo.release.v1",
+        "version": "1.0",
+        "bytes": 1,
+        "sha256": "1" * 64,
+        "model_sha256": "2" * 64,
+        "manifest_sha256": "3" * 64,
+    }
+    with pytest.raises(Rejected):
+        delivery.release_index(encoding({**fields, **invalid}))

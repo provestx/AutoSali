@@ -68,22 +68,57 @@ struct LinkCheck {
     backup.confirmed = true
     let status = try await check(backup)
     guard status.running && !status.events.isEmpty else { throw ClientError.mismatch }
-    if let zip = ProcessInfo.processInfo.environment["AUTOSALI_CHECK_PACKAGE"] {
+    let zip = ProcessInfo.processInfo.environment["AUTOSALI_CHECK_PACKAGE"]
+    let github = ProcessInfo.processInfo.environment["AUTOSALI_CHECK_GITHUB"] == "1"
+    if zip != nil || github {
+      guard status.model == nil else { throw ClientError.mismatch }
       var install = UpdateRequest(op: "install", channel: .model)
+      if github {
+        for channel in [Channel.software, .model] {
+          let result = try await helper.run(UpdateRequest(op: "check", channel: channel)) {
+            print($0)
+          }
+          guard result.ok == true, let offer = result.offer else {
+            print(result.message ?? "版本检查失败")
+            throw ClientError.mismatch
+          }
+          print(channel.rawValue, offer.version, offer.commit)
+          if channel == .model { install.offer = offer }
+        }
+      } else {
+        install.file = zip
+      }
       install.confirmed = true
-      install.file = zip
       let state = try await check(install)
-      let reference = try ProvMO.reference()
-      guard state.model?.digest == reference.digest,
-        state.model?.model.weights == reference.model.weights
+      guard let card = state.model, card.manifest.version == "0.1",
+        card.weights.count == 6, card.evaluation.blocks.count == 20,
+        card.evaluation.calibration.compactMap(\.mean).count == 4,
+        card.evaluation.candidate.errorCount == 1503,
+        card.replay.count == 2800, card.replay.brier == 0.258810405625,
+        card.replay.sampleId == "BTC-USDT-SWAP@2024-09-01",
+        card.replay.probability == 0.479415122105,
+        card.manifest.files["model.json"]?.sha256
+          == "2205ac66739b58f21deadb44be8f6fc4ee16c6ab7dced2653ffaaaae0fcfa923"
+      else { throw ClientError.mismatch }
+      var predict = UpdateRequest(op: "predict", channel: .model)
+      predict.digest = card.digest
+      predict.sample = "ETH-USDT-SWAP@2024-09-01"
+      let replay = try await check(predict)
+      guard replay.model?.replay.sampleId == predict.sample else { throw ClientError.mismatch }
+      var invalid = install
+      invalid.digest = String(repeating: "0", count: 64)
+      let rejected = try await helper.run(invalid) { _ in }
+      guard rejected.ok == false, rejected.state?.model?.digest == card.digest
       else { throw ClientError.mismatch }
       var revert = UpdateRequest(op: "revert", channel: .model)
       revert.confirmed = true
       let reset = try await check(revert)
-      guard reset.model == nil && reset.previousModel?.digest == reference.digest else {
+      guard reset.model == nil && reset.previousModel?.digest == card.digest else {
         throw ClientError.mismatch
       }
-      print("已核对图形客户端与本机更新进程之间的真实 ProvMO 包导入和回退")
+      let restored = try await check(revert)
+      guard restored.model?.digest == card.digest else { throw ClientError.mismatch }
+      print("已核对更新进程、真实模型导入、历史推理、坏摘要拒绝、撤销及离线恢复")
     }
   }
 }

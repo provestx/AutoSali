@@ -1,4 +1,4 @@
-"""本机双通道更新。软件并排安装，模型只切换离线浏览副本，两者均不启动下载的代码。"""
+"""本机双通道更新。软件并排安装，模型只切换本机离线副本，两者均不启动下载的代码。"""
 
 import json
 import os
@@ -50,11 +50,14 @@ from .payload import (
 
 def atomic(path, data):
     tmp = path.parent / (uuid4().hex + ".pending")
-    with tmp.open("xb") as stream:
-        stream.write(data)
-        stream.flush()
-        os.fsync(stream.fileno())
-    tmp.replace(path)
+    try:
+        with tmp.open("xb") as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        tmp.replace(path)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def write_files(folder, files):
@@ -162,7 +165,7 @@ class Manager:
         atomic(self.index, json.dumps(state, ensure_ascii=False).encode())
         self.state = state
 
-    def report(self):
+    def report(self, *, sample=None):
         data = {
             "events": self.state.get("events", []),
             "running": connected(self.home),
@@ -177,43 +180,87 @@ class Manager:
         for field in ("model", "previousModel"):
             if token := self.state.get(field):
                 try:
-                    card, folder = self.load_model(token)
+                    card, folder = self.load_model(
+                        token, sample=sample if field == "model" else None
+                    )
                     data[field] = card
                     if field == "model":
                         data["modelPath"] = str(folder / "model.json")
-                except Exception:  # noqa: BLE001  展示损坏状态，仍允许回退
+                except Exception:
+                    if field == "model" and sample is not None:
+                        raise
                     data["damaged"] = True
-        data["canRevertModel"] = bool(self.state.get("model") or self.state.get("previousModel"))
+        data["canRevertModel"] = bool(
+            data.get("previousModel")
+            or (self.state.get("model") and not self.state.get("previousModel"))
+        )
         return data
 
-    def load_model(self, token):
+    def load_model(self, token, *, sample=None):
         require(re.fullmatch("[0-9a-f]{64}", token))
         folder = private(self.space / "models") / token
+        return self.verify_copy(folder, token, sample=sample), folder
+
+    @staticmethod
+    def verify_copy(folder, token, *, sample=None):
         require(folder.is_dir() and not folder.is_symlink())
-        card, files = model(read(folder / "package.zip"), token)
+        card, files = model(read(folder / "package.zip"), token, sample=sample)
         for name, buf in files.items():
             require(read(folder / name) == buf, "模型副本发生变化，请重新核对")
-        return card, folder
+        return card
 
-    def import_model(self, raw, pin):
-        card, files = model(raw, pin)
-        require(pin != self.state.get("model"), "当前已是这份模型")
+    def import_model(self, raw, pin, *, offer=None):
+        card, files = model(raw, pin, offer=offer)
+        name = card["manifest"]["version"]
+        status = self.report()
+        previous = status.get("model")
+        if previous:
+            require(
+                version(name) > version(previous["manifest"]["version"]),
+                "当前已安装相同或更新的模型，请使用回退功能切换旧版本",
+            )
+        elif self.state.get("model"):
+            previous = status.get("previousModel")
         root = private(self.space / "models")
         target = root / pin
+        reusable = False
         if os.path.lexists(target):
-            self.load_model(pin)
-        else:
-            with tempfile.TemporaryDirectory(dir=root) as stage:
-                fresh = private(Path(stage) / "model")
+            require(target.is_dir() and not target.is_symlink(), "本机模型目录异常")
+            try:
+                self.load_model(pin)
+                reusable = True
+            except (OSError, ValueError):
+                # 同摘要历史副本损坏，先完整复验新副本再隔离旧目录。
+                pass
+        with tempfile.TemporaryDirectory(dir=root) as stage:
+            fresh = private(Path(stage) / "model")
+            moved = None
+            activated = False
+            if not reusable:
+                self.progress("正在写入并复算保留期历史样本")
                 write_files(fresh, {**files, "package.zip": raw})
-                fresh.rename(target)
-        name = card["manifest"]["version"]
-        self.commit(
-            "model",
-            f"已校验并导入 ProvMO {name}，仅供离线查看",
-            model=pin,
-            previousModel=self.state.get("model"),
-        )
+                self.verify_copy(fresh, pin)
+            try:
+                if not reusable:
+                    if os.path.lexists(target):
+                        moved = root / ("damaged-" + uuid4().hex)
+                        target.rename(moved)
+                    fresh.rename(target)
+                    activated = True
+                self.commit(
+                    "model",
+                    f"已校验并导入 ProvMO {name}，仅供离线研究",
+                    model=pin,
+                    previousModel=previous["digest"]
+                    if previous and previous["digest"] != pin
+                    else None,
+                )
+            except BaseException:
+                if activated:
+                    target.rename(fresh)
+                if moved:
+                    moved.rename(target)
+                raise
         return f"ProvMO {name} 已导入。未启用交易或策略。"
 
     def revert_model(self):
@@ -222,8 +269,10 @@ class Manager:
         require(previous or current, "没有可回退的模型")
         if previous:
             self.load_model(previous)
-        self.commit("model", "已回退离线浏览版本", model=previous, previousModel=current)
-        return "已回退至上一模型" if previous else "已撤销导入，恢复内置研究摘要"
+        if current and not self.report().get("model"):
+            current = None
+        self.commit("model", "已切换离线研究副本", model=previous, previousModel=current)
+        return "已恢复上一模型" if previous else "已撤销导入，保留本机副本供恢复"
 
     def install(self, raw, pin):
         release, files = software(raw, pin, VERSION)
@@ -306,8 +355,18 @@ class Manager:
         require(channel in ("model", "software"))
         if op == "status":
             return "已核对本机版本", None
+        if op == "predict" and channel == "model":
+            require(
+                self.state.get("model") and self.state["model"] == request.get("digest"),
+                "模型已变化，请刷新后重试",
+            )
+            require(
+                isinstance(request.get("sample"), str) and 0 < len(request["sample"]) <= 64,
+                "请输入保留期样本标识",
+            )
+            return "已用本机权重完成离线复算", None
         if op == "check":
-            self.progress("正在核对私有仓库版本")
+            self.progress("正在核对 GitHub 仓库版本")
             info = fetch(channel)
             message = "已读取 GitHub 版本 " + info["version"]
             self.commit(channel, message)
@@ -350,13 +409,20 @@ class Manager:
         require(op == "install")
         pin = request.get("digest") or (PIN if channel == "model" else "")
         require(re.fullmatch("[0-9a-f]{64}", pin), "请从独立可信发布说明取得 SHA-256")
+        offer = None
         if request.get("file"):
             self.progress("正在读取本机 ZIP")
             raw = read(Path(request["file"]))
         else:
             offer = request.get("offer")
             require(isinstance(offer, dict), "请先检查可用版本")
+            if channel == "model":
+                require(offer.get("digest") == pin, "请核对独立可信的模型包 SHA-256")
+            else:
+                require(version(offer["version"]) > version(VERSION), "已有相同或更高的软件版本")
             self.progress("正在按选定版本下载")
             raw = fetch(channel, offer)
         self.progress("正在核对 SHA-256、格式、用途和版本兼容性")
-        return (self.import_model(raw, pin) if channel == "model" else self.install(raw, pin)), None
+        if channel == "model":
+            return self.import_model(raw, pin, offer=offer), None
+        return self.install(raw, pin), None

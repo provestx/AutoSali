@@ -12,9 +12,12 @@ import sys
 import tomllib
 import unicodedata
 import zipfile
+from datetime import datetime
 from pathlib import Path, PurePosixPath
 
 from autosali.settings import Rejected
+
+from .inference import FEATURES, replay
 
 PIN = "c0ea6557c02bf0d3df59c063fa5b51e6088e4b23ef7f6cd6923c452339fbd8c6"
 LEGACY_PIN = "701c77623c565fb77934f8226ed9ad71998d8190311e0faa68e8bb103d580379"
@@ -115,7 +118,7 @@ def numeric(value):
     return type(value) in (int, float) and math.isfinite(value) and abs(value) < 1e30
 
 
-def model(raw, pin):
+def model(raw, pin, *, offer=None, sample=None):
     trusted(raw, pin)
     files = unpack(raw)
     require(set(files) == MODEL_FILES | {"manifest.json"}, "ProvMO 只允许五个约定的 JSON 文件")
@@ -132,6 +135,15 @@ def model(raw, pin):
         "仅兼容 AutoSali 离线概率模型 v1",
     )
     require(version(meta["version"]) >= version("0.1"))
+    if offer is not None:
+        require(
+            offer["version"] == meta["version"]
+            and offer["digest"] == pin
+            and offer["bytes"] == len(raw)
+            and offer["manifestSha256"] == sha(files["manifest.json"])
+            and offer["modelSha256"] == sha(files["model.json"]),
+            "ProvMO 版本、清单或权重与发布索引不一致",
+        )
     if version(meta["version"]) == version("0.1"):
         require(pin == PIN, "冻结的 ProvMO 0.1 不接受同名替换")
     c = meta["compatible"]
@@ -158,12 +170,7 @@ def model(raw, pin):
         and m["kind"] == meta["algorithm"]
     )
     features = meta["features"]
-    require(
-        features == m["features"]
-        and 0 < len(features) <= 4096
-        and len(set(features)) == len(features)
-        and all(re.fullmatch("[a-zA-Z0-9_]{1,64}", name) for name in features)
-    )
+    require(features == m["features"] == FEATURES, "特征顺序或算法不兼容")
     for key in ("weights", "center", "scale"):
         require(len(m[key]) == len(features) and all(numeric(x) for x in m[key]))
     require(
@@ -184,32 +191,53 @@ def model(raw, pin):
     require(fit["initial"] == "zero" and 0 <= fit["base_rate"] <= 1)
     for when in [
         meta["frozen_at_utc"],
-        *([fit["trained_at_utc"]] if fit.get("trained_at_utc") else []),
+        *([fit["trained_at_utc"]] if fit.get("trained_at_utc") is not None else []),
     ]:
-        require(re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z", when))
+        require(
+            isinstance(when, str) and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z", when)
+        )
     lineage = meta["lineage"]
-    for field in ("training_commit", "evaluation_commit"):
+    for field in ("source_commit", "training_commit", "evaluation_commit"):
         require(re.fullmatch("[0-9a-f]{40}", lineage[field]))
-    require(re.fullmatch("[0-9a-f]{64}", lineage["snapshot_sha256"]))
+    for field in (
+        "snapshot_sha256",
+        "training_inputs_sha256",
+        "training_targets_sha256",
+        "sources_sha256",
+    ):
+        require(re.fullmatch("[0-9a-f]{64}", lineage[field]))
     require(
-        fit["rows"] >= fit["positives"] >= 0
+        type(fit["rows"]) is type(fit["positives"]) is int
+        and 0 <= fit["positives"] <= fit["rows"] == meta["evaluation"]["fit24"]["usable"]
+        and abs(fit["base_rate"] * fit["rows"] - fit["positives"]) < 1e-6
         and fit["first"] < fit["stop"]
         and fit["x_sha256"] == meta["lineage"]["training_inputs_sha256"]
         and fit["y_sha256"] == meta["lineage"]["training_targets_sha256"]
     )
     require(
-        meta["lineage"]["repository"] == "provestx/autookx"
+        lineage["repository"] == ("provestx/autookx" if pin == PIN else "provestx/ProvMO")
         and meta["lineage"]["source"] == "OKX public 1H history-candles"
     )
+    signature = meta["signature"]
     require(
-        m["output"] == "probability_up_24h"
+        signature["input"]
+        == ["symbol", "t_utc_ms", "status", "25 positive hourly close prices from t-26h to t-2h"]
+        and signature["labels"] == ["symbol", "t_utc_ms", "status", "open at t", "close at t+23h"]
+        and signature["label"] == "price at t+24h strictly above opening at t"
+        and signature["output"]["probability_up_24h"] == "float in [0,1] or null"
+        and m["output"] == "probability_up_24h"
         and m["target"] == "close[t+23h] > open[t]"
         and m["input"] == "25 positive consecutive hourly closes t-26h to t-2h"
     )
     require(set(meta["evaluation"]) == {"fit24", "validation24", "holdout24", "forward26"})
     for part in meta["evaluation"].values():
         require(all(type(part[k]) is int for k in ("usable", "planned")))
-        require(0 < part["usable"] <= part["planned"] and part["from_utc"] < part["until_utc"])
+        require(0 < part["usable"] <= part["planned"] <= 10**8)
+        require(
+            isinstance(part["from_utc"], str)
+            and isinstance(part["until_utc"], str)
+            and part["from_utc"] < part["until_utc"]
+        )
         for key in ("auc", "brier", "reference_brier", "error_rate"):
             require(numeric(part[key]) and 0 <= part[key] <= 1)
     held = meta["evaluation"][meta["part"]]
@@ -252,19 +280,40 @@ def model(raw, pin):
         x["part"] == y["part"] == meta["part"]
         and len(x["rows"]) == len(y["rows"]) == held["planned"]
     )
-    usable = 0
+    first, stop = (
+        int(datetime.fromisoformat(held[key]).timestamp()) * 1000
+        for key in ("from_utc", "until_utc")
+    )
+    day = 86_400_000
+    require(all(held[key].endswith("T00:00:00Z") for key in ("from_utc", "until_utc")))
+    require(x["first"] == y["first"] == first and x["stop"] == y["stop"] == stop)
+    times = {}
     for a, b in zip(x["rows"], y["rows"], strict=True):
-        require(a[:2] == b[:2])
-        for row, count in ((a, 28), (b, 5)):
+        require(isinstance(a, list) and isinstance(b, list) and a[:2] == b[:2])
+        symbol, stamp = a[:2]
+        require(
+            re.fullmatch(r"[A-Z0-9]{1,32}-USDT-SWAP", symbol)
+            and type(stamp) is type(b[1]) is int
+            and stamp == times.get(symbol, first - day) + day
+            and stamp < stop,
+            "历史样本时间或标识不符",
+        )
+        times[symbol] = stamp
+        for row, count, allowed in (
+            (a, 28, {"ok", "warmup", "insufficient_train", "feature_gap"}),
+            (b, 5, {"ok", "no_label_volume", "label_gap"}),
+        ):
             require(
-                isinstance(row, list)
+                row[2] in allowed
                 and len(row) == (count if row[2] == "ok" else 3)
                 and all(numeric(v) and v > 0 for v in row[3:])
             )
-        usable += int(a[2] == b[2] == "ok")
-    require(usable == held["usable"])
+        require(a[2] != "ok" or stamp - 26 * 3600000 >= x["start"])
+    require(all(t + day == stop for t in times.values()))
+    evidence = replay(m, x["rows"], y["rows"], held, sample)
     return {
         "manifest": meta,
+        "replay": evidence,
         "model": m,
         "evaluation": evaluation,
         "size": len(raw),

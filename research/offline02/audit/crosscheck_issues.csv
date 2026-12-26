@@ -1,9 +1,0 @@
-symbol,origin,utc,reason,detail
-ADA-USDT-SWAP,monthly,2026-07-29T07:00:00Z,partial,59
-BTC-USDT-SWAP,monthly,2026-08-01T10:00:00Z,active_mismatch,"contracts,base,quote"
-ETH-USDT-SWAP,monthly,2025-01-09T06:00:00Z,partial,58
-ETH-USDT-SWAP,monthly,2026-07-28T07:00:00Z,active_mismatch,"contracts,base,quote"
-OL-USDT-SWAP,monthly,2025-10-24T08:00:00Z,partial,18
-OL-USDT-SWAP,monthly,2025-10-29T10:00:00Z,partial,45
-OL-USDT-SWAP,monthly,2026-08-07T07:00:00Z,partial,59
-UXLINK-USDT-SWAP,monthly,2025-09-23T14:00:00Z,partial,5
