@@ -5,7 +5,9 @@
     NSTask *task;
     NSWindow *panel;
     BOOL shown;
+    BOOL reopenRequested;
 }
+- (void)start;
 @end
 
 @implementation Launcher
@@ -43,6 +45,7 @@
         [timer invalidate];
         int status = [task terminationStatus];
         if (status != 0) [self failure:status];
+        else if (reopenRequested) [self start];
         else [[NSApplication sharedApplication] terminate:nil];
     }
 }
@@ -51,10 +54,21 @@
     NSRunningApplication *running = [self manager];
     if (running) [running activateWithOptions:NSApplicationActivateIgnoringOtherApps];
     else if (!shown) [panel makeKeyAndOrderFront:nil];
+    else {
+        // 上次退出还在等待后台和数据库释放，保留这一次重新打开请求。
+        reopenRequested = YES;
+        [panel makeKeyAndOrderFront:nil];
+    }
     return NO;
 }
 
 - (void)applicationDidFinishLaunching:(NSNotification *)notification {
+    [self start];
+}
+
+- (void)start {
+    shown = NO;
+    reopenRequested = NO;
     NSApplication *app = [NSApplication sharedApplication];
     NSRunningApplication *running = [self manager];
     if (running) {
@@ -63,6 +77,7 @@
         return;
     }
     NSBundle *bundle = [NSBundle mainBundle];
+    if (panel) [panel close];
     panel = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 430, 146)
         styleMask:NSWindowStyleMaskTitled backing:NSBackingStoreBuffered defer:NO];
     [panel setTitle:@"AutoSali"];
@@ -84,6 +99,7 @@
     [bar startAnimation:nil];
     [panel makeKeyAndOrderFront:nil];
     [app activateIgnoringOtherApps:YES];
+    [task release];
     task = [[NSTask alloc] init];
     [task setExecutableURL:[NSURL fileURLWithPath:@"/bin/bash"]];
     [task setArguments:@[
