@@ -1,0 +1,283 @@
+{
+  "at": 1798307416921,
+  "marketAt": 1798307406953,
+  "marketOnline": true,
+  "board": {
+    "ranks": [
+      {
+        "long": 36.42857142857143,
+        "side": 0,
+        "close": "49342.1",
+        "short": 81.78571428571429,
+        "symbol": "BTC-USDT-SWAP"
+      },
+      {
+        "long": 78.21428571428571,
+        "side": 0,
+        "close": "2.5824",
+        "short": 35.595238095238095,
+        "symbol": "LIT-USDT-SWAP"
+      },
+      {
+        "long": 77.76785714285714,
+        "side": 0,
+        "close": "0.0002937",
+        "short": 31.160714285714285,
+        "symbol": "NOT-USDT-SWAP"
+      },
+      {
+        "long": 72.35119047619048,
+        "side": 0,
+        "close": "0.1405",
+        "short": 28.363095238095237,
+        "symbol": "CRV-USDT-SWAP"
+      },
+      {
+        "long": 69.55357142857143,
+        "side": 0,
+        "close": "0.10807",
+        "short": 33.42261904761905,
+        "symbol": "CAP-USDT-SWAP"
+      },
+      {
+        "long": 47.023809523809526,
+        "side": 0,
+        "close": "0.007065",
+        "short": 65.0,
+        "symbol": "ACT-USDT-SWAP"
+      },
+      {
+        "long": 18.24404761904762,
+        "side": 0,
+        "close": "4.886",
+        "short": 64.85119047619048,
+        "symbol": "ETC-USDT-SWAP"
+      },
+      {
+        "long": 33.035714285714285,
+        "side": 0,
+        "close": "0.3064",
+        "short": 64.10714285714286,
+        "symbol": "GRASS-USDT-SWAP"
+      },
+      {
+        "long": 24.25595238095238,
+        "side": 0,
+        "close": "0.04929",
+        "short": 62.17261904761905,
+        "symbol": "DOGE-USDT-SWAP"
+      },
+      {
+        "long": 27.61904761904762,
+        "side": 0,
+        "close": "60.09",
+        "short": 61.666666666666664,
+        "symbol": "SOL-USDT-SWAP"
+      },
+      {
+        "long": 33.18452380952381,
+        "side": 0,
+        "close": "0.4383",
+        "short": 60.50595238095238,
+        "symbol": "FIL-USDT-SWAP"
+      },
+      {
+        "long": 32.857142857142854,
+        "side": 0,
+        "close": "0.03612",
+        "short": 60.476190476190474,
+        "symbol": "MINA-USDT-SWAP"
+      },
+      {
+        "long": 52.589285714285715,
+        "side": 0,
+        "close": "0.106",
+        "short": 58.24404761904762,
+        "symbol": "ARB-USDT-SWAP"
+      },
+      {
+        "long": 19.821428571428573,
+        "side": 0,
+        "close": "1.412",
+        "short": 57.79761904761905,
+        "symbol": "ICP-USDT-SWAP"
+      },
+      {
+        "long": 55.44642857142857,
+        "side": 0,
+        "close": "185.5",
+        "short": 45.625,
+        "symbol": "BCH-USDT-SWAP"
+      },
+      {
+        "long": 25.357142857142858,
+        "side": 0,
+        "close": "0.5677",
+        "short": 54.642857142857146,
+        "symbol": "SUI-USDT-SWAP"
+      },
+      {
+        "long": 21.81547619047619,
+        "side": 0,
+        "close": "0.11537",
+        "short": 53.660714285714285,
+        "symbol": "XLM-USDT-SWAP"
+      },
+      {
+        "long": 29.166666666666668,
+        "side": 0,
+        "close": "41.83",
+        "short": 53.333333333333336,
+        "symbol": "LTC-USDT-SWAP"
+      },
+      {
+        "long": 51.81547619047619,
+        "side": 0,
+        "close": "0.03239",
+        "short": 53.18452380952381,
+        "symbol": "CRO-USDT-SWAP"
+      },
+      {
+        "long": 36.01190476190476,
+        "side": 0,
+        "close": "7.798",
+        "short": 51.845238095238095,
+        "symbol": "LINK-USDT-SWAP"
+      },
+      {
+        "long": 29.345238095238095,
+        "side": 0,
+        "close": "0.00000315",
+        "short": 51.13095238095238,
+        "symbol": "SHIB-USDT-SWAP"
+      },
+      {
+        "long": 49.910714285714285,
+        "side": 0,
+        "close": "0.02976",
+        "short": 24.851190476190474,
+        "symbol": "CFX-USDT-SWAP"
+      },
+      {
+        "long": 45.80357142857143,
+        "side": 0,
+        "close": "94.38",
+        "short": 43.00595238095238,
+        "symbol": "AAVE-USDT-SWAP"
+      },
+      {
+        "long": 32.976190476190474,
+        "side": 0,
+        "close": "0.8033",
+        "short": 45.714285714285715,
+        "symbol": "XRP-USDT-SWAP"
+      },
+      {
+        "long": 44.285714285714285,
+        "side": 0,
+        "close": "1576.43",
+        "short": 38.80952380952381,
+        "symbol": "ETH-USDT-SWAP"
+      },
+      {
+        "long": 36.13095238095238,
+        "side": 0,
+        "close": "5.146",
+        "short": 41.964285714285715,
+        "symbol": "INJ-USDT-SWAP"
+      },
+      {
+        "long": 23.4375,
+        "side": 0,
+        "close": "0.00000387",
+        "short": 41.5625,
+        "symbol": "PEPE-USDT-SWAP"
+      },
+      {
+        "long": 36.398809523809526,
+        "side": 0,
+        "close": "0.06394",
+        "short": 40.029761904761905,
+        "symbol": "OP-USDT-SWAP"
+      },
+      {
+        "long": 33.98809523809524,
+        "side": 0,
+        "close": "2.216",
+        "short": 36.48809523809524,
+        "symbol": "NEAR-USDT-SWAP"
+      },
+      {
+        "long": 36.30952380952381,
+        "side": 0,
+        "close": "465.8",
+        "short": 35.0,
+        "symbol": "BNB-USDT-SWAP"
+      }
+    ],
+    "closeAt": 1798304400000,
+    "selectedAt": 1798306866477
+  },
+  "checks": [
+    {
+      "name": "公开行情",
+      "passed": true,
+      "detail": "30 个标记价 · 频道及窗口齐备"
+    },
+    {
+      "name": "小时观察",
+      "passed": true,
+      "detail": "30 个合约 · 已确认收盘"
+    },
+    {
+      "name": "模拟专户",
+      "passed": false,
+      "detail": "未连接，运行 API 配置向导后用专户只读模式启动"
+    },
+    {
+      "name": "私有对账",
+      "passed": false,
+      "detail": "持仓、挂单、成交或账户推送尚待核实"
+    },
+    {
+      "name": "离线发单演练",
+      "passed": true,
+      "detail": "双向部分成交、止损及只减仓已复核"
+    },
+    {
+      "name": "交易所模拟成交",
+      "passed": false,
+      "detail": "尚无模拟盘 IOC 与保护单连续性实测"
+    },
+    {
+      "name": "参数与实盘授权",
+      "passed": false,
+      "detail": "风控参数、独立验证和实盘授权尚未完成"
+    }
+  ],
+  "drill": {
+    "at": 1798306676936,
+    "legs": [
+      {
+        "id": "8e401cdb672652d3b758d9daca0cd7d3",
+        "filled": "60",
+        "reduced": "60",
+        "direction": "多",
+        "protected": "60",
+        "remaining": "0",
+        "requested": "100"
+      },
+      {
+        "id": "8cbe0472b296547c966166ffd4a940cf",
+        "filled": "60",
+        "reduced": "60",
+        "direction": "空",
+        "protected": "60",
+        "remaining": "0",
+        "requested": "100"
+      }
+    ],
+    "complete": true
+  },
+  "orderAccess": false
+}

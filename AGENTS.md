@@ -9,6 +9,8 @@
 ## 本分支补充
 
 - 当前工作状态见 DEVELOPMENT.md 和 docs/验收记录.md。原交接说明保留上轮环境信息。不要把模拟站公开行情、历史试算、故障注入和专户回报混为一类证据。
-- 使用 `uv sync --locked --extra research`。完整测试指定独立的 `AUTOOKX_TEST_DSN`，库名以 `_test` 结尾。凭证、原始日包和私有输出不提交到 Git。不要修改已经应用的 SQL 迁移，新增版本文件。
+- 在 Python 3.12 下使用 `uv sync --locked --extra local --extra research`。完整测试指定独立的 `AUTOOKX_TEST_DSN`，库名以 `_test` 结尾。凭证、原始日包和私有输出不提交到 Git。不要修改已经应用的 SQL 迁移，新增版本文件。
 - 核查新的下架公告时保留来源、时间、适用产品与待核实项。同名产品重新出现不得直接解除隔离。历史回放不得用当前观察名单填补旧样本。
 - 修改策略、研究或风控后，区分软件回归和重新选参。保留既有冻结输出，选参后另留独立检验期。Mac 验收按 macos/README.md 执行，Linux 语法检查不能证明原生界面构建成功。
+
+- 本机套件联调用 `scripts/verify_link.py` 的临时空库。打包用 `scripts/package_release.py`，只读已提交的版本。不要提交 `~/.autookx`、任何账户回报或钥匙串内容。
