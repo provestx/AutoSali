@@ -5,3 +5,6 @@
 *.html text eol=lf
 *.gz binary
 *.zip binary
+ledger.html binary
+*.css text eol=lf
+*.js text eol=lf
