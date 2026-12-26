@@ -1,4 +1,4 @@
-"""ProvMO v0.1. Research on frozen historical samples only. Python 3.10+ standard library."""
+"""AutoSali · ProvMO v0.1. Research on frozen historical samples only. Python 3.10+ standard library."""
 
 from __future__ import annotations
 
@@ -275,7 +275,7 @@ def _score(model, inputs, targets):
 
 # The release code is the trust anchor. Only the following byte-exact manifests are
 # allowed. Editing a downloaded manifest or passing a replacement path cannot add a model.
-_TRUSTED = {"0.1": "a01087255d035f5f7430419b30739971610b1108fb687422af458774bce1f10d"}
+_TRUSTED = {"0.1": "c084c933e9babfd6ef75e5f5efe58882fcf7a957cd1cc5177d71e7e53c342743"}
 _EXPECTED = (
     {
         "model.json",

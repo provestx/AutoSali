@@ -34,7 +34,8 @@ def release(registry, dest):
     # training labels and every source-page digest stay in the pinned research bundle.
     stamp = reader["frozen_at_utc"]
     meta = {
-        "schema": "autookx.offline.probability.v1",
+        "schema": "autosali.offline.probability.v1",
+        "product": "AutoSali",
         "name": reader["name"],
         "version": reader["version"],
         "frozen_at_utc": stamp,

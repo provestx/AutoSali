@@ -120,6 +120,7 @@ def assembled(ml, results, dest):
         }
     meta = {
         "format": 1,
+        "product": "AutoSali",
         "frozen_at_utc": "2026-12-26T17:56:16Z",
         "compatibility": {
             "reader": "1.x",
