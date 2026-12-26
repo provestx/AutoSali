@@ -85,6 +85,103 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(len(self.store.versions()), 2)
         self.assertFalse(any(r["activated"] for r in self.store.versions()))
 
+    def test_version_comparison_requires_same_panel(self):
+        self.add()
+        path, pin = self.fixture()
+        self.store.import_file(path, FIXTURE, pin)
+        diff = self.store.compare_versions(FIXTURE, VERSION, pin)
+        self.assertEqual(diff["rows"], 2800)
+        self.assertEqual(set(diff["candidate_minus_reference"].values()), {0.0})
+        self.assertTrue(diff["no_model_returns"])
+        with self.assertRaises(ValueError):
+            self.store.compare_versions(VERSION, VERSION)
+
+        def change(meta, data):
+            # Shorten only the warmup gap by one hour. The feature and label rows are identical
+            # and all scores still match. Different declared clocks must block comparison.
+            for item in ("inputs.json", "targets.json"):
+                data[item]["start"] += pm.HOUR
+
+        other = ms.Store(self.root / "other")
+        other.import_file(ZIP, VERSION)
+        path, pin = self.fixture(change)
+        other.import_file(path, FIXTURE, pin)
+        with self.assertRaisesRegex(ValueError, "评估快照"):
+            other.compare_versions(FIXTURE, VERSION, pin)
+
+    def test_offline_review_does_not_create_library(self):
+        meta = self.store.review_file(self.old, VERSION)
+        self.assertEqual(meta["local_state"], "not_installed")
+        self.assertFalse(meta["written"] or self.store.directory.exists())
+        self.add()
+        review = self.store.review_file(self.old, VERSION)
+        self.assertEqual(review["local_state"], "already_present")
+        self.assertFalse(review["written"])
+        self.store._path(VERSION).write_bytes(b"conflict")
+        self.assertEqual(
+            self.store.review_file(self.old, VERSION)["local_state"], "conflict"
+        )
+        self.assertEqual(self.store._path(VERSION).read_bytes(), b"conflict")
+
+    def test_online_review_no_install_and_no_automatic_activation(self):
+        with patch.object(ms, "github_bytes", return_value=ZIP.read_bytes()) as get:
+            overview = self.store.check_remote(VERSION, COMMIT)
+            get.assert_called_once_with(VERSION, COMMIT)
+            self.assertFalse(self.store.directory.exists())
+            self.assertFalse(overview["written"] or overview["activated"])
+            self.assertEqual(overview["commit"], COMMIT)
+            self.store.sync(VERSION, COMMIT)
+            self.assertEqual(get.call_count, 2)
+        self.assertEqual(self.store.details(VERSION)["sha256"], overview["sha256"])
+
+    def test_verified_details_holdout(self):
+        self.add()
+        card = self.store.details(VERSION)
+        trained = pm._decode((REG / "model.json").read_bytes())
+        self.assertEqual(card["product"], "AutoSali")
+        self.assertEqual(card["fit"], trained["fit"])
+        self.assertEqual(card["intercept"], trained["intercept"])
+        self.assertEqual([x["weight"] for x in card["features"]], trained["weights"])
+        self.assertEqual([x["code"] for x in card["features"]], trained["features"])
+        self.assertEqual(len(card["rescored"]["calibration"]), 5)
+        self.assertEqual(len(card["rescored"]["blocks"]), 20)
+        self.assertEqual(
+            card["rescored"]["blocks"][-1]["until_utc"], "2024-12-10T00:00:00Z"
+        )
+        self.assertEqual(
+            card["rescored"]["candidate"], pm.evaluate("holdout24")["candidate"]
+        )
+        self.assertEqual(card["files"]["model.json"]["bytes"], 1089)
+        self.assertFalse(card["activated"])
+        self.assertTrue(card["no_model_returns"])
+
+    def test_review_network_interruption_and_local_rollback(self):
+        self.add()
+        with patch.object(
+            ms, "github_bytes", side_effect=subprocess.TimeoutExpired("gh", 60)
+        ):
+            with self.assertRaises(subprocess.TimeoutExpired):
+                self.store.check_remote(VERSION, COMMIT)
+            self.assertEqual(self.store.details(VERSION)["version"], VERSION)
+            self.assertEqual(len(self.store.versions()), 1)
+
+    def test_review_rejects_spoofed_source_or_evaluation_before_write(self):
+        for change in (
+            lambda m, d: m["evaluation"]["fit24"].update(usable=23),
+            lambda m, d: m["evaluation"]["validation24"].update(error_rate=2.0),
+            lambda m, d: m["evaluation"]["validation24"].update(
+                from_utc="2024-06-01T00:00:00Z", until_utc="2024-07-31T00:00:00Z"
+            ),
+            lambda m, d: m["lineage"].update(sources_path="../untrusted"),
+            lambda m, d: m["lineage"].update(api="file:///untrusted"),
+            lambda m, d: m["signature"].update(label="other"),
+            lambda m, d: d["model.json"]["fit"].update(penalize_intercept=True),
+        ):
+            path, pin = self.fixture(change)
+            with self.assertRaises(ValueError):
+                self.store.review_file(path, FIXTURE, pin)
+        self.assertFalse(self.store.directory.exists())
+
     def test_offline_after_sync_failure(self):
         self.add()
         with patch.object(ms, "github_bytes", side_effect=OSError("offline")):
@@ -226,9 +323,11 @@ class StoreTests(unittest.TestCase):
             str(self.store.directory),
         ]
         for tail in (
+            ["review", str(self.old), "--version", "0.1"],
             ["import", str(self.old), "--version", "0.1"],
             ["list"],
             ["verify", "--version", "0.1"],
+            ["details", "--version", "0.1"],
             ["evaluate", "--version", "0.1"],
             ["predict", "--version", "0.1", SAMPLE],
         ):

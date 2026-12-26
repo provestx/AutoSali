@@ -1,4 +1,4 @@
-"""AutoSali 离线研究模型库。仅 sync 子命令会请求指定的 GitHub 研究数据包。"""
+"""AutoSali 离线研究模型库。仅 check 和 sync 请求指定的 GitHub 研究数据包。"""
 
 from __future__ import annotations
 
@@ -41,6 +41,14 @@ NUMBER = r"(?:0|[1-9][0-9]{0,3})"
 VER = r"(" + NUMBER + r"\." + NUMBER + r"(?:\." + NUMBER + r")?)"
 SHA = r"[0-9a-f]{64}"
 COMMIT = r"[0-9a-f]{40}"
+FEATURE_NOTES = (
+    ("1 小时对数收益", "最后两根收盘价之比的自然对数"),
+    ("6 小时对数收益", "末值除以 6 小时前收盘价的自然对数"),
+    ("24 小时对数收益", "末值除以 24 小时前收盘价的自然对数"),
+    ("小时波动", "24 个单小时对数收益的均方根"),
+    ("上涨小时占比", "严格上涨的小时数除以 24"),
+    ("区间位置", "末值在 25 个收盘价极差中的相对位置减 0.5，零极差取 0"),
+)
 check = pm._check
 
 
@@ -66,8 +74,47 @@ def _version(text):
 
 
 def _valid_time(text):
+    check(re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", text), "需使用 UTC 时间")
     parsed = dt.datetime.strptime(text, "%Y-%m-%dT%H:%M:%SZ")
     return int(parsed.replace(tzinfo=dt.timezone.utc).timestamp()) * 1000  # noqa: UP017
+
+
+def _evaluation_header(meta):
+    """Check ranges and shapes before exposing summaries of non-bundled phases."""
+    frozen = _valid_time(meta["frozen_at_utc"])
+    reports = meta["evaluation"]
+    check(type(reports) is dict and 2 <= len(reports) <= 32, "评估段数量不合法")
+    for key, item in reports.items():
+        check(
+            re.fullmatch(r"[a-z][a-z0-9_]{1,31}", key)
+            and set(item)
+            == {
+                "from_utc",
+                "until_utc",
+                "usable",
+                "planned",
+                "brier",
+                "reference_brier",
+                "auc",
+                "error_rate",
+            },
+            "评估清单字段不符",
+        )
+        a, b = _valid_time(item["from_utc"]), _valid_time(item["until_utc"])
+        check(
+            0 < a < b <= frozen
+            and a % pm.DAY == b % pm.DAY == 0
+            and type(item["planned"]) is int
+            and type(item["usable"]) is int
+            and 0 < item["usable"] <= item["planned"] == 30 * ((b - a) // pm.DAY),
+            "评估时间或样本数不合法",
+        )
+        for field in ("brier", "reference_brier", "auc", "error_rate"):
+            x = item[field]
+            check(
+                field == "auc" and x is None or type(x) in (int, float) and 0 <= x <= 1,
+                "评估值超界",
+            )
 
 
 def _header(meta, version):
@@ -115,10 +162,33 @@ def _header(meta, version):
         "特征或依赖不兼容",
     )
     check(set(meta["files"]) == FILES - {"manifest.json"}, "文件清单不完整")
+    _evaluation_header(meta)
     line = meta["lineage"]
     check(
-        line["repository"] == REPOSITORY
+        set(line)
+        == {
+            "api",
+            "branch",
+            "repository",
+            "evaluation_commit",
+            "training_commit",
+            "source_commit",
+            "snapshot_sha256",
+            "sources_sha256",
+            "source",
+            "sources_path",
+            "raw_index_path",
+            "training_inputs_sha256",
+            "training_targets_sha256",
+        }
+        and line["repository"] == REPOSITORY
         and line["branch"] == BRANCH
+        and line["source"] == "OKX public 1H history-candles"
+        and line["raw_index_path"] == "research/offline03/INPUTS.json"
+        and re.fullmatch(
+            r"research/offline03/mac_lab/registry/ProvMO-" + VER + r"/sources\.json",
+            line["sources_path"],
+        )
         and line["api"] == "https://www.okx.com/api/v5/market/history-candles",
         "来源与固定仓库不符",
     )
@@ -132,7 +202,11 @@ def _header(meta, version):
     ):
         check(re.fullmatch(SHA, line[name]), "训练快照标识缺失")
     check(
-        meta["signature"]["input"]
+        set(meta["signature"]) == {"input", "labels", "label", "output", "missing"}
+        and meta["signature"]["label"] == "price at t+24h strictly above opening at t"
+        and meta["signature"]["missing"]
+        == "ineligible input and target rows contain only the first three fields"
+        and meta["signature"]["input"]
         == [
             "symbol",
             "t_utc_ms",
@@ -211,6 +285,55 @@ def _semantics(meta, data):
         "缩放或偏置不合法",
     )
     train = model["fit"]
+    check(
+        set(train)
+        == {
+            "split",
+            "first",
+            "stop",
+            "x_sha256",
+            "y_sha256",
+            "rows",
+            "positives",
+            "base_rate",
+            "steps",
+            "step_size",
+            "l2",
+            "initial",
+            "penalize_intercept",
+            "initial_log_loss",
+            "final_log_loss",
+        }
+        and all(
+            type(train[k]) is int
+            for k in ("first", "stop", "rows", "positives", "steps")
+        )
+        and train["initial"] == "zero"
+        and train["penalize_intercept"] is False
+        and train["steps"] > 0
+        and all(
+            type(train[k]) in (int, float) and 0 <= train[k] < 1e8
+            for k in (
+                "initial_log_loss",
+                "final_log_loss",
+                "step_size",
+                "l2",
+                "base_rate",
+            )
+        )
+        and train["step_size"] > 0,
+        "训练记录字段或数值无效",
+    )
+    summary = meta["evaluation"][train["split"]]
+    check(
+        train["first"] == _valid_time(summary["from_utc"])
+        and train["stop"] == _valid_time(summary["until_utc"])
+        and train["rows"] == summary["usable"],
+        "训练与评估清单不一致",
+    )
+    for name, item in meta["evaluation"].items():
+        if name != train["split"]:
+            check(train["stop"] <= _valid_time(item["from_utc"]), "评估段与训练重叠")
     check(
         train["x_sha256"] == meta["lineage"]["training_inputs_sha256"]
         and train["y_sha256"] == meta["lineage"]["training_targets_sha256"]
@@ -370,6 +493,60 @@ def default_directory():
     return parent / APP / "ResearchModels"
 
 
+def _details(meta, data, pin):
+    """Model card for a trusted version. The one included evaluation has been rescored."""
+    model = data["model.json"]
+    scores = data["evaluation.json"]
+    first = data["inputs.json"]["first"]
+    stop = data["inputs.json"]["stop"]
+    features = [
+        {
+            "code": name,
+            "label": FEATURE_NOTES[i][0],
+            "definition": FEATURE_NOTES[i][1],
+            "center": model["center"][i],
+            "scale": model["scale"][i],
+            "weight": model["weights"][i],
+        }
+        for i, name in enumerate(pm.FEATURES)
+    ]
+    blocks = []
+    for block in scores["blocks"]:
+        start = first + block["index"] * 5 * pm.DAY
+        blocks.append(
+            {
+                **block,
+                "from_utc": pm._clock_iso(start),
+                "until_utc": pm._clock_iso(min(start + 5 * pm.DAY, stop)),
+            }
+        )
+    return {
+        "contract": "autosali.offline.details.v1",
+        "product": APP,
+        "name": pm.NAME,
+        "version": meta["version"],
+        "scope": meta["scope"],
+        "activated": False,
+        "verified": True,
+        "frozen_at_utc": meta["frozen_at_utc"],
+        "algorithm": model["kind"],
+        "clip": model["clip"],
+        "intercept": model["intercept"],
+        "features": features,
+        "fit": model["fit"],
+        "dependencies": meta["dependencies"],
+        "compatible": meta["compatible"],
+        "signature": meta["signature"],
+        "lineage": meta["lineage"],
+        "sha256": pin,
+        "files": meta["files"],
+        "evaluation": meta["evaluation"],
+        "rescored_part": meta["part"],
+        "rescored": {**scores, "blocks": blocks},
+        "no_model_returns": True,
+    }
+
+
 class Store:
     """Private model storage with no active-version pointer or executable payloads."""
 
@@ -429,6 +606,36 @@ class Store:
         _source(version, commit)
         return self._save(github_bytes(version, commit), version, expected)
 
+    def _review(self, raw, version, pin):
+        meta, data = _inspect(raw, version, pin)
+        path = self._path(version)
+        status = "not_installed"
+        if self.directory.exists() or self.directory.is_symlink():
+            self._folder()
+            if path.exists() or path.is_symlink():
+                status = (
+                    "already_present" if pm._sha(_local(path)) == pin else "conflict"
+                )
+        return {
+            **_details(meta, data, pin),
+            "local_state": status,
+            "written": False,
+        }
+
+    def review_file(self, path, version, expected=None):
+        """Preview an explicitly selected offline package without writing to the store."""
+        pin = _pin(version, expected)
+        return self._review(_local(Path(path)), version, pin)
+
+    def check_remote(self, version, commit, expected=None):
+        """User-triggered, one data-only blob, no install or activation."""
+        pin = _pin(version, expected)
+        _source(version, commit)
+        return {
+            **self._review(github_bytes(version, commit), version, pin),
+            "commit": commit,
+        }
+
     def versions(self):
         if not self.directory.exists():
             return []
@@ -470,6 +677,47 @@ class Store:
             "scores": data["evaluation.json"],
         }
 
+    def details(self, version, expected=None):
+        meta, data = self._read(version, expected)
+        return _details(meta, data, _pin(version, expected))
+
+    def compare_versions(
+        self, version, reference, expected=None, reference_sha256=None
+    ):
+        """Reject cross-cohort deltas even when the numbers of samples happen to match."""
+        check(version != reference, "请指定两个不同的已导入版本")
+        new, new_files = self._read(version, expected)
+        old, old_files = self._read(reference, reference_sha256)
+        check(
+            all(
+                new["files"][k] == old["files"][k]
+                for k in ("inputs.json", "targets.json")
+            )
+            and new["part"] == old["part"],
+            "两个版本的评估快照不同，拒绝直接比较",
+        )
+        a = new_files["evaluation.json"]["candidate"]
+        b = old_files["evaluation.json"]["candidate"]
+        keys = ("brier", "log_loss", "error_rate", "auc")
+        return {
+            "name": pm.NAME,
+            "scope": new["scope"],
+            "activated": False,
+            "version": version,
+            "reference_version": reference,
+            "part": new["part"],
+            "rows": a["n"],
+            "inputs_sha256": new["files"]["inputs.json"]["sha256"],
+            "targets_sha256": new["files"]["targets.json"]["sha256"],
+            "candidate": a,
+            "reference": b,
+            "candidate_minus_reference": {
+                k: pm._q(a[k] - b[k]) if a[k] is not None and b[k] is not None else None
+                for k in keys
+            },
+            "no_model_returns": True,
+        }
+
     def predict(self, version, sample_id, expected=None):
         meta, data = self._read(version, expected)
         for r in data["inputs.json"]["rows"]:
@@ -494,29 +742,52 @@ def _main():
     parser.add_argument("--store", type=Path, help="本人独占的本机模型目录")
     tasks = parser.add_subparsers(dest="task", required=True)
     tasks.add_parser("list", help="仅列出本地文件")
-    for command in ("import", "sync", "verify", "predict", "evaluate"):
+    for command in (
+        "review",
+        "import",
+        "check",
+        "sync",
+        "verify",
+        "details",
+        "predict",
+        "evaluate",
+        "compare",
+    ):
         task = tasks.add_parser(command)
         task.add_argument("--version", required=True, help="明确指定版本，例如 0.1")
         task.add_argument("--sha256", help="从可信渠道独立核对的研究包摘要")
-        if command == "import":
+        if command in ("review", "import"):
             task.add_argument(
                 "path", type=Path, help="已下载的指定数据包，可位于旧目录"
             )
-        if command == "sync":
+        if command in ("check", "sync"):
             task.add_argument("--commit", required=True, help="固定 GitHub 完整提交号")
+        if command == "compare":
+            task.add_argument("--reference", required=True, help="另一已导入的版本")
+            task.add_argument("--reference-sha256", help="独立核对的参照版本研究包摘要")
         if command == "predict":
             task.add_argument("sample", help="已登记的历史样本")
     args = parser.parse_args()
     store = Store(args.store)
     try:
-        if args.task == "import":
+        if args.task == "review":
+            result = store.review_file(args.path, args.version, args.sha256)
+        elif args.task == "import":
             result = store.import_file(args.path, args.version, args.sha256)
+        elif args.task == "check":
+            result = store.check_remote(args.version, args.commit, args.sha256)
         elif args.task == "sync":
             result = store.sync(args.version, args.commit, args.sha256)
         elif args.task == "list":
             result = store.versions()
         elif args.task == "verify":
             result = store.verify(args.version, args.sha256)
+        elif args.task == "details":
+            result = store.details(args.version, args.sha256)
+        elif args.task == "compare":
+            result = store.compare_versions(
+                args.version, args.reference, args.sha256, args.reference_sha256
+            )
         elif args.task == "predict":
             result = store.predict(args.version, args.sample, args.sha256)
         else:
