@@ -4,6 +4,10 @@ import hashlib
 import stat
 from zipfile import ZipFile, ZipInfo
 
+# 仅排除仓库根目录的独立研究档案。应用内的 src/autosali/research 仍必须打包。
+RESEARCH_PREFIX = "research/"
+SOFTWARE_PATHS = ("--", ".", f":(top,exclude){RESEARCH_PREFIX}**")
+
 
 def write(folder, name, items):
     folder.mkdir(parents=True, exist_ok=True)

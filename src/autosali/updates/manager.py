@@ -30,6 +30,7 @@ from autosali.local import (
 from autosali.settings import Rejected
 from autosali.store import select_path
 
+from .archive import SOFTWARE_PATHS
 from .delivery import fetch
 from .payload import (
     LEGACY_PIN,
@@ -93,7 +94,7 @@ def inventory(root):
             timeout=15,
         )
 
-    for path in git("ls-files", "-z").decode().split("\0")[:-1]:
+    for path in git("ls-files", "-z", *SOFTWARE_PATHS).decode().split("\0")[:-1]:
         safe_name(path)
         require((root / path).resolve().is_relative_to(root.resolve()))
         files[path] = read(root / path)

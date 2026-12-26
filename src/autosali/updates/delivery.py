@@ -9,7 +9,7 @@ from pathlib import Path
 
 from autosali.settings import LEGACY, PREFIX, Rejected
 
-from .archive import write
+from .archive import RESEARCH_PREFIX, write
 from .payload import MAX, require, safe_name, version
 
 REMOTE = "https://github.com/provestx/autookx.git"
@@ -96,7 +96,12 @@ def fetch(channel, requested=None):
         # 只使用已安装的打包逻辑。远端文件当成字节读取，不导入远程模块。
         items = {}
         total = 0
-        rows = git("ls-tree", "-r", "-z", "-l", commit).split(b"\0")[:-1]
+        # ls-tree 不支持排除路径表达式。先按根目录分流，再对软件检查条目上限。
+        rows = [
+            row
+            for row in git("ls-tree", "-r", "-z", "-l", commit).split(b"\0")[:-1]
+            if not row.partition(b"\t")[2].startswith(RESEARCH_PREFIX.encode())
+        ]
         require(0 < len(rows) < 1024)
         for row in rows:
             header, path = row.decode().split("\t", 1)

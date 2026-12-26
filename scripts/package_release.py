@@ -9,7 +9,7 @@ import tarfile
 import tomllib
 from pathlib import Path, PurePosixPath
 
-from autosali.updates.archive import write
+from autosali.updates.archive import SOFTWARE_PATHS, write
 
 ROOT = Path(__file__).resolve().parents[1]
 STANDALONE = {
@@ -62,7 +62,9 @@ def allowed(name: str) -> bool:
 
 def committed():
     revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
-    archive = subprocess.check_output(["git", "archive", "--format=tar", revision], cwd=ROOT)
+    archive = subprocess.check_output(
+        ["git", "archive", "--format=tar", revision, *SOFTWARE_PATHS], cwd=ROOT
+    )
     items = {}
     with tarfile.open(fileobj=io.BytesIO(archive)) as files:
         for entry in files:
