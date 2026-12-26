@@ -1,0 +1,9 @@
+{
+  "exit_episodes": 39,
+  "hours": {
+    "carry": 25920,
+    "reset": 25920
+  },
+  "max_abs_error_usdt": 2.1827872842550278e-11,
+  "paths": 300
+}

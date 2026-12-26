@@ -1,0 +1,208 @@
+{
+  "bar_time": "opening UTC, confirmed one hour later",
+  "close": "57290.8",
+  "decimal_check": "0.479415122104690140806706293885718813",
+  "feature_contributions": [
+    {
+      "code": "log_1h",
+      "logit_contribution": "0.0133363871043074062009694277422687130",
+      "raw": "-0.0005081240677274349344113341478431",
+      "standardized_clipped": "-0.0798226015515134496998442057280680140",
+      "weight": "-0.167075325097"
+    },
+    {
+      "code": "log_6h",
+      "logit_contribution": "-0.000241841262173364265553634032103740073",
+      "raw": "0.0009135787410557385149329369116204",
+      "standardized_clipped": "-0.00735283952022683890012002876598412282",
+      "weight": "0.03289086638"
+    },
+    {
+      "code": "log_24h",
+      "logit_contribution": "0.00569227526062968735311176339515940381",
+      "raw": "-0.0034501629923298099646889994877188",
+      "standardized_clipped": "-0.0362055202294330922145006789935761707",
+      "weight": "-0.157221197888"
+    },
+    {
+      "code": "rms_24h",
+      "logit_contribution": "-0.00845037352329434989710674864044298204",
+      "raw": "0.00180046131177547000707760056409590934",
+      "standardized_clipped": "-1.34033867188914193907196199403209038",
+      "weight": "0.006304655458"
+    },
+    {
+      "code": "up_fraction_24h",
+      "logit_contribution": "0.0105906605616526392027273754030231180",
+      "raw": "0.416666666666666666666666666666666667",
+      "standardized_clipped": "-0.850764268752534472438296244256091072",
+      "weight": "-0.012448407803"
+    },
+    {
+      "code": "range_position_24h",
+      "logit_contribution": "0.00907814253589065974867680591357054599",
+      "raw": "-0.170325119072271691861669082625802444",
+      "standardized_clipped": "-0.466727720464502099277390451713555774",
+      "weight": "-0.019450617861"
+    }
+  ],
+  "feature_cutoff": "2024-08-31T23:00:00Z",
+  "feature_input_closes": [
+    [
+      "2024-08-30T22:00:00Z",
+      "59229.7",
+      "a7efb574534d5638b2f023c086e70bb54eaeb7bd80b39a6b348da66829e9cba3"
+    ],
+    [
+      "2024-08-30T23:00:00Z",
+      "59127.3",
+      "a7efb574534d5638b2f023c086e70bb54eaeb7bd80b39a6b348da66829e9cba3"
+    ],
+    [
+      "2024-08-31T00:00:00Z",
+      "59241.2",
+      "a7efb574534d5638b2f023c086e70bb54eaeb7bd80b39a6b348da66829e9cba3"
+    ],
+    [
+      "2024-08-31T01:00:00Z",
+      "59280.5",
+      "a7efb574534d5638b2f023c086e70bb54eaeb7bd80b39a6b348da66829e9cba3"
+    ],
+    [
+      "2024-08-31T02:00:00Z",
+      "59203.7",
+      "a7efb574534d5638b2f023c086e70bb54eaeb7bd80b39a6b348da66829e9cba3"
+    ],
+    [
+      "2024-08-31T03:00:00Z",
+      "59232.7",
+      "a7efb574534d5638b2f023c086e70bb54eaeb7bd80b39a6b348da66829e9cba3"
+    ],
+    [
+      "2024-08-31T04:00:00Z",
+      "59349.4",
+      "a7efb574534d5638b2f023c086e70bb54eaeb7bd80b39a6b348da66829e9cba3"
+    ],
+    [
+      "2024-08-31T05:00:00Z",
+      "59209.7",
+      "a7efb574534d5638b2f023c086e70bb54eaeb7bd80b39a6b348da66829e9cba3"
+    ],
+    [
+      "2024-08-31T06:00:00Z",
+      "59156",
+      "a7efb574534d5638b2f023c086e70bb54eaeb7bd80b39a6b348da66829e9cba3"
+    ],
+    [
+      "2024-08-31T07:00:00Z",
+      "59091.1",
+      "a7efb574534d5638b2f023c086e70bb54eaeb7bd80b39a6b348da66829e9cba3"
+    ],
+    [
+      "2024-08-31T08:00:00Z",
+      "58976.4",
+      "a7efb574534d5638b2f023c086e70bb54eaeb7bd80b39a6b348da66829e9cba3"
+    ],
+    [
+      "2024-08-31T09:00:00Z",
+      "58910.6",
+      "a7efb574534d5638b2f023c086e70bb54eaeb7bd80b39a6b348da66829e9cba3"
+    ],
+    [
+      "2024-08-31T10:00:00Z",
+      "59132.2",
+      "a7efb574534d5638b2f023c086e70bb54eaeb7bd80b39a6b348da66829e9cba3"
+    ],
+    [
+      "2024-08-31T11:00:00Z",
+      "59124.7",
+      "a7efb574534d5638b2f023c086e70bb54eaeb7bd80b39a6b348da66829e9cba3"
+    ],
+    [
+      "2024-08-31T12:00:00Z",
+      "59180.6",
+      "a7efb574534d5638b2f023c086e70bb54eaeb7bd80b39a6b348da66829e9cba3"
+    ],
+    [
+      "2024-08-31T13:00:00Z",
+      "58951.9",
+      "a7efb574534d5638b2f023c086e70bb54eaeb7bd80b39a6b348da66829e9cba3"
+    ],
+    [
+      "2024-08-31T14:00:00Z",
+      "59130.8",
+      "a7efb574534d5638b2f023c086e70bb54eaeb7bd80b39a6b348da66829e9cba3"
+    ],
+    [
+      "2024-08-31T15:00:00Z",
+      "59017.9",
+      "a7efb574534d5638b2f023c086e70bb54eaeb7bd80b39a6b348da66829e9cba3"
+    ],
+    [
+      "2024-08-31T16:00:00Z",
+      "58971.8",
+      "a7efb574534d5638b2f023c086e70bb54eaeb7bd80b39a6b348da66829e9cba3"
+    ],
+    [
+      "2024-08-31T17:00:00Z",
+      "59008.7",
+      "a7efb574534d5638b2f023c086e70bb54eaeb7bd80b39a6b348da66829e9cba3"
+    ],
+    [
+      "2024-08-31T18:00:00Z",
+      "58924.4",
+      "a7efb574534d5638b2f023c086e70bb54eaeb7bd80b39a6b348da66829e9cba3"
+    ],
+    [
+      "2024-08-31T19:00:00Z",
+      "58866.5",
+      "a7efb574534d5638b2f023c086e70bb54eaeb7bd80b39a6b348da66829e9cba3"
+    ],
+    [
+      "2024-08-31T20:00:00Z",
+      "58956.1",
+      "a7efb574534d5638b2f023c086e70bb54eaeb7bd80b39a6b348da66829e9cba3"
+    ],
+    [
+      "2024-08-31T21:00:00Z",
+      "59055.7",
+      "a7efb574534d5638b2f023c086e70bb54eaeb7bd80b39a6b348da66829e9cba3"
+    ],
+    [
+      "2024-08-31T22:00:00Z",
+      "59025.7",
+      "a7efb574534d5638b2f023c086e70bb54eaeb7bd80b39a6b348da66829e9cba3"
+    ]
+  ],
+  "intercept": "-0.112391330044",
+  "label_close_page": "799d79c937cc0751e46d285641f878dec7795f6f124eb4d3f1ff919c8c676c98",
+  "label_from": "2024-09-01T00:00:00Z",
+  "label_open_page": "799d79c937cc0751e46d285641f878dec7795f6f124eb4d3f1ff919c8c676c98",
+  "label_until": "2024-09-02T00:00:00Z",
+  "model_sha256": "2205ac66739b58f21deadb44be8f6fc4ee16c6ab7dced2653ffaaaae0fcfa923",
+  "name": "ProvMO",
+  "open": "58975.7",
+  "pages": {
+    "799d79c937cc0751e46d285641f878dec7795f6f124eb4d3f1ff919c8c676c98": {
+      "bytes": 29525,
+      "retrieved": "2026-12-26T17:42:08.614501+00:00",
+      "sha256": "799d79c937cc0751e46d285641f878dec7795f6f124eb4d3f1ff919c8c676c98",
+      "url": "https://www.okx.com/api/v5/market/history-candles?instId=BTC-USDT-SWAP&bar=1H&after=1726228800000&limit=300"
+    },
+    "a7efb574534d5638b2f023c086e70bb54eaeb7bd80b39a6b348da66829e9cba3": {
+      "bytes": 4724,
+      "retrieved": "2026-12-26T17:42:09.095852+00:00",
+      "sha256": "a7efb574534d5638b2f023c086e70bb54eaeb7bd80b39a6b348da66829e9cba3",
+      "url": "https://www.okx.com/api/v5/market/history-candles?instId=BTC-USDT-SWAP&bar=1H&after=1725148800000&limit=48"
+    }
+  },
+  "part": "holdout24",
+  "probability_up_24h": 0.479415122105,
+  "sample_id": "BTC-USDT-SWAP@2024-09-01",
+  "scope": "offline_history_only",
+  "scored": true,
+  "software": "AutoSali",
+  "squared_error": "0.229838859302952059631025",
+  "strictly_up": 0,
+  "version": "0.1"
+}

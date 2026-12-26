@@ -1,0 +1,156 @@
+{
+  "from": "2024-01-01T00:00:00Z",
+  "models": {
+    "ADA-USDT-SWAP": {
+      "expected": 4294,
+      "median": 0.021902752697660732,
+      "usable": 4294
+    },
+    "ARB-USDT-SWAP": {
+      "expected": 4294,
+      "median": 0.0271525150261972,
+      "usable": 4294
+    },
+    "AVAX-USDT-SWAP": {
+      "expected": 4294,
+      "median": 0.027626580967037184,
+      "usable": 4294
+    },
+    "BCH-USDT-SWAP": {
+      "expected": 4294,
+      "median": 0.021832407377745222,
+      "usable": 4294
+    },
+    "BIGTIME-USDT-SWAP": {
+      "expected": 4294,
+      "median": 0.03773062303677427,
+      "usable": 4294
+    },
+    "BNB-USDT-SWAP": {
+      "expected": 4294,
+      "median": 0.015034588174547392,
+      "usable": 4294
+    },
+    "BSV-USDT-SWAP": {
+      "expected": 4294,
+      "median": null,
+      "usable": 0
+    },
+    "BTC-USDT-SWAP": {
+      "expected": 4294,
+      "median": 0.012943174490151033,
+      "usable": 4294
+    },
+    "DOGE-USDT-SWAP": {
+      "expected": 4294,
+      "median": 0.024458850329802884,
+      "usable": 4294
+    },
+    "DOT-USDT-SWAP": {
+      "expected": 4294,
+      "median": 0.021789191548151843,
+      "usable": 4294
+    },
+    "ETC-USDT-SWAP": {
+      "expected": 4294,
+      "median": 0.023297939188755945,
+      "usable": 4294
+    },
+    "ETH-USDT-SWAP": {
+      "expected": 4294,
+      "median": 0.016165984899700114,
+      "usable": 4294
+    },
+    "FIL-USDT-SWAP": {
+      "expected": 4294,
+      "median": 0.02779351325165641,
+      "usable": 4294
+    },
+    "ICP-USDT-SWAP": {
+      "expected": 4294,
+      "median": 0.02930967638369869,
+      "usable": 4294
+    },
+    "INJ-USDT-SWAP": {
+      "expected": 4294,
+      "median": 0.03540220804033911,
+      "usable": 4294
+    },
+    "LINK-USDT-SWAP": {
+      "expected": 4294,
+      "median": 0.023077887627289906,
+      "usable": 4294
+    },
+    "LTC-USDT-SWAP": {
+      "expected": 4294,
+      "median": 0.01518404727157241,
+      "usable": 4294
+    },
+    "MATIC-USDT-SWAP": {
+      "expected": 4294,
+      "median": null,
+      "usable": 0
+    },
+    "MINA-USDT-SWAP": {
+      "expected": 4294,
+      "median": 0.029471143944028166,
+      "usable": 4294
+    },
+    "NEAR-USDT-SWAP": {
+      "expected": 4294,
+      "median": 0.032642710320037294,
+      "usable": 4294
+    },
+    "OP-USDT-SWAP": {
+      "expected": 4294,
+      "median": 0.02908264537222316,
+      "usable": 4294
+    },
+    "ORDI-USDT-SWAP": {
+      "expected": 4294,
+      "median": 0.03679537759985879,
+      "usable": 4294
+    },
+    "SATS-USDT-SWAP": {
+      "expected": 4294,
+      "median": 0.04119312179509854,
+      "usable": 4294
+    },
+    "SOL-USDT-SWAP": {
+      "expected": 4294,
+      "median": 0.027562802820958077,
+      "usable": 4294
+    },
+    "SUI-USDT-SWAP": {
+      "expected": 4294,
+      "median": 0.03342441619660097,
+      "usable": 4294
+    },
+    "TIA-USDT-SWAP": {
+      "expected": 4294,
+      "median": 0.033388982768091935,
+      "usable": 4294
+    },
+    "TRB-USDT-SWAP": {
+      "expected": 4294,
+      "median": 0.027135723820296054,
+      "usable": 4294
+    },
+    "UNI-USDT-SWAP": {
+      "expected": 4294,
+      "median": 0.025715191661013714,
+      "usable": 4294
+    },
+    "WLD-USDT-SWAP": {
+      "expected": 4294,
+      "median": 0.034798583535912586,
+      "usable": 4294
+    },
+    "XRP-USDT-SWAP": {
+      "expected": 4294,
+      "median": 0.013963332439638376,
+      "usable": 4294
+    }
+  },
+  "until": "2024-06-29T00:00:00Z"
+}

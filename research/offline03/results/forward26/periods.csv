@@ -1,0 +1,5 @@
+window,planned,training,missing,blocked,idle,active,blocked_both,blocked_sign,blocked_median,idle_capacity,idle_lot,idle_volume,idle_flat,idle_mixed,active_both,active_sign,active_median,settled_diff_bp,marked_diff_bp
+0,30,3,0,7,12,8,2,5,0,11,1,0,0,0,8,0,0,-2.36438876,0.572112804
+1,30,3,0,5,15,7,1,4,0,14,1,0,0,0,7,0,0,3.925267898,6.706495808
+2,30,3,0,6,16,5,3,3,0,15,1,0,0,0,5,0,0,0.966314274,0.859465123
+3,30,3,0,9,12,6,8,1,0,11,1,0,0,0,6,0,0,-7.050837816,-2.873076676

@@ -1,0 +1,3 @@
+part,comparable,unresolved,active_instruments,active_windows,top_three,top_three_windows,hypothetical_offset_bp
+validation,409,239,16,128,"ETH-USDT-SWAP,SOL-USDT-SWAP,DOGE-USDT-SWAP",71,-1.9831950459
+holdout,452,196,16,126,"ETH-USDT-SWAP,SOL-USDT-SWAP,DOGE-USDT-SWAP",64,-2.0539786667

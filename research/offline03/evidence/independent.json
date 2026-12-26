@@ -1,0 +1,71 @@
+{
+  "checked": "raw prices to labels and probabilities",
+  "decimal_precision": 36,
+  "model": "ProvMO",
+  "parts": {
+    "fit24": {
+      "auc": "0.556521546723",
+      "brier": "0.245624577060",
+      "constant_brier": "0.249255402199",
+      "errors": 2241,
+      "log_loss": "0.684200091667",
+      "max_probability_difference": "5.005E-13",
+      "positions": 5400,
+      "statuses": {
+        "insufficient_train": 360,
+        "ok": 4984,
+        "warmup": 56
+      },
+      "ties": 5,
+      "usable": 4984
+    },
+    "forward26": {
+      "auc": "0.490065853213",
+      "brier": "0.258900158416",
+      "constant_brier": "0.254888227788",
+      "errors": 290,
+      "log_loss": "0.711329403498",
+      "max_probability_difference": "4.984E-13",
+      "positions": 600,
+      "statuses": {
+        "insufficient_train": 60,
+        "ok": 540
+      },
+      "ties": 0,
+      "usable": 540
+    },
+    "holdout24": {
+      "auc": "0.482834963169",
+      "brier": "0.258810405624",
+      "constant_brier": "0.253025038067",
+      "errors": 1503,
+      "log_loss": "0.711239270135",
+      "max_probability_difference": "5.000E-13",
+      "positions": 3000,
+      "statuses": {
+        "insufficient_train": 200,
+        "ok": 2800
+      },
+      "ties": 4,
+      "usable": 2800
+    },
+    "validation24": {
+      "auc": "0.486735360974",
+      "brier": "0.251775208650",
+      "constant_brier": "0.248113320571",
+      "errors": 831,
+      "log_loss": "0.696848775336",
+      "max_probability_difference": "4.991E-13",
+      "positions": 1800,
+      "statuses": {
+        "insufficient_train": 120,
+        "ok": 1680
+      },
+      "ties": 2,
+      "usable": 1680
+    }
+  },
+  "positions": 10800,
+  "usable": 10004,
+  "version": "0.1"
+}

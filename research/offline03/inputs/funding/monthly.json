@@ -1,0 +1,2430 @@
+{
+  "catalogs": [
+    {
+      "bytes": 11728,
+      "retrieved": "2026-12-26T17:39:54.273538+00:00",
+      "sha256": "b9cd0f45f039228058d56fe9a126ccb69cdf34f1af856421b7bdefaf02ee1f2a",
+      "url": "https://www.okx.com/api/v5/public/market-data-history?module=3&instType=SWAP&instFamilyList=BTC-USDT,ETH-USDT,SOL-USDT,ORDI-USDT,OP-USDT&dateAggrType=monthly&begin=1704067200000&end=1727740800000"
+    },
+    {
+      "bytes": 11571,
+      "retrieved": "2026-12-26T17:39:54.891694+00:00",
+      "sha256": "f64ddcc2ba83b0f4ab0528a3333a8ff91efc51532f967e204977b47b5e83ac28",
+      "url": "https://www.okx.com/api/v5/public/market-data-history?module=3&instType=SWAP&instFamilyList=TRB-USDT,BCH-USDT,AVAX-USDT,TIA-USDT,MATIC-USDT&dateAggrType=monthly&begin=1704067200000&end=1727740800000"
+    },
+    {
+      "bytes": 11749,
+      "retrieved": "2026-12-26T17:39:55.521012+00:00",
+      "sha256": "cd108497d78f6b3ffd384728498e8a9486a055c8a1b33aca739f6c7f5c3e665f",
+      "url": "https://www.okx.com/api/v5/public/market-data-history?module=3&instType=SWAP&instFamilyList=BSV-USDT,XRP-USDT,FIL-USDT,SATS-USDT,DOT-USDT&dateAggrType=monthly&begin=1704067200000&end=1727740800000"
+    },
+    {
+      "bytes": 11770,
+      "retrieved": "2026-12-26T17:39:56.037706+00:00",
+      "sha256": "80888e1245d11ee60eb85d6fb19c14e073503349c51454729fb5c907d99af7b9",
+      "url": "https://www.okx.com/api/v5/public/market-data-history?module=3&instType=SWAP&instFamilyList=DOGE-USDT,NEAR-USDT,ARB-USDT,LTC-USDT,BNB-USDT&dateAggrType=monthly&begin=1704067200000&end=1727740800000"
+    },
+    {
+      "bytes": 11749,
+      "retrieved": "2026-12-26T17:39:56.600612+00:00",
+      "sha256": "23d45d7ee5b058e11c74f211d4cfaee9a53ea64d211966b059044d657903a8fb",
+      "url": "https://www.okx.com/api/v5/public/market-data-history?module=3&instType=SWAP&instFamilyList=WLD-USDT,ADA-USDT,LINK-USDT,UNI-USDT,INJ-USDT&dateAggrType=monthly&begin=1704067200000&end=1727740800000"
+    },
+    {
+      "bytes": 11833,
+      "retrieved": "2026-12-26T17:39:57.183648+00:00",
+      "sha256": "f0a18198d647a6e3424ed63c0b9d254800522b23c3c437b967c77cea82514192",
+      "url": "https://www.okx.com/api/v5/public/market-data-history?module=3&instType=SWAP&instFamilyList=ETC-USDT,BIGTIME-USDT,SUI-USDT,ICP-USDT,MINA-USDT&dateAggrType=monthly&begin=1704067200000&end=1727740800000"
+    },
+    {
+      "bytes": 3088,
+      "retrieved": "2026-12-26T17:39:57.738567+00:00",
+      "sha256": "1d35326fad8527baf86833a4b1425d6cd3073461494dd54d8d202f307ff08f6f",
+      "url": "https://www.okx.com/api/v5/public/market-data-history?module=3&instType=SWAP&instFamilyList=BTC-USDT,ETH-USDT,SOL-USDT,ORDI-USDT,OP-USDT&dateAggrType=monthly&begin=1730419200000&end=1733011200000"
+    },
+    {
+      "bytes": 2497,
+      "retrieved": "2026-12-26T17:39:58.300357+00:00",
+      "sha256": "7e51b0238095ed0250a8e26111df4d4aa69f2d18ba2bfedd2c8b3285bfe3f4da",
+      "url": "https://www.okx.com/api/v5/public/market-data-history?module=3&instType=SWAP&instFamilyList=TRB-USDT,BCH-USDT,AVAX-USDT,TIA-USDT,MATIC-USDT&dateAggrType=monthly&begin=1730419200000&end=1733011200000"
+    },
+    {
+      "bytes": 3093,
+      "retrieved": "2026-12-26T17:39:58.882518+00:00",
+      "sha256": "75d946ca10b1b500990ef46832bcc52fe753c47c707e6fc39b4eef9508b69cb7",
+      "url": "https://www.okx.com/api/v5/public/market-data-history?module=3&instType=SWAP&instFamilyList=BSV-USDT,XRP-USDT,FIL-USDT,SATS-USDT,DOT-USDT&dateAggrType=monthly&begin=1730419200000&end=1733011200000"
+    },
+    {
+      "bytes": 3098,
+      "retrieved": "2026-12-26T17:39:59.484118+00:00",
+      "sha256": "06b19157d7b52d55702171336109fef97bf63f2b051dec74b9ece7ae6f35c561",
+      "url": "https://www.okx.com/api/v5/public/market-data-history?module=3&instType=SWAP&instFamilyList=DOGE-USDT,NEAR-USDT,ARB-USDT,LTC-USDT,BNB-USDT&dateAggrType=monthly&begin=1730419200000&end=1733011200000"
+    },
+    {
+      "bytes": 3093,
+      "retrieved": "2026-12-26T17:40:00.010493+00:00",
+      "sha256": "0f228e84ef7a4139b0fc0b03de41233c95531ac1f1fb512ee95f3e38379904a6",
+      "url": "https://www.okx.com/api/v5/public/market-data-history?module=3&instType=SWAP&instFamilyList=WLD-USDT,ADA-USDT,LINK-USDT,UNI-USDT,INJ-USDT&dateAggrType=monthly&begin=1730419200000&end=1733011200000"
+    },
+    {
+      "bytes": 3113,
+      "retrieved": "2026-12-26T17:40:00.629596+00:00",
+      "sha256": "217064ac9d5938d14c9941e6f69ceced5407b6d6b8e72b5ecb13709551225dfa",
+      "url": "https://www.okx.com/api/v5/public/market-data-history?module=3&instType=SWAP&instFamilyList=ETC-USDT,BIGTIME-USDT,SUI-USDT,ICP-USDT,MINA-USDT&dateAggrType=monthly&begin=1730419200000&end=1733011200000"
+    },
+    {
+      "bytes": 2011,
+      "retrieved": "2026-12-26T17:40:01.120739+00:00",
+      "sha256": "959ca69920c14f0274c33b226a6d41ea95337d4ab32f5c08a624e7355a360645",
+      "url": "https://www.okx.com/api/v5/public/market-data-history?module=3&instType=SWAP&instFamilyList=BTC-USDT,ETH-USDT,DOGE-USDT,SOL-USDT,XRP-USDT&dateAggrType=monthly&begin=1788220800000&end=1788220800000"
+    },
+    {
+      "bytes": 1637,
+      "retrieved": "2026-12-26T17:40:01.714657+00:00",
+      "sha256": "8aa6341e8b4a2174546265946c16971a3945cb5350ac150266c97b8b02a9ffa2",
+      "url": "https://www.okx.com/api/v5/public/market-data-history?module=3&instType=SWAP&instFamilyList=PEPE-USDT,MOVE-USDT,UXLINK-USDT,SUI-USDT,AGLD-USDT&dateAggrType=monthly&begin=1788220800000&end=1788220800000"
+    },
+    {
+      "bytes": 2017,
+      "retrieved": "2026-12-26T17:40:02.383265+00:00",
+      "sha256": "973b765db982b079e320ec166e420eac3195649fcc371449fd76486e24dc065d",
+      "url": "https://www.okx.com/api/v5/public/market-data-history?module=3&instType=SWAP&instFamilyList=PENGU-USDT,ME-USDT,AAVE-USDT,PNUT-USDT,CRV-USDT&dateAggrType=monthly&begin=1788220800000&end=1788220800000"
+    },
+    {
+      "bytes": 2032,
+      "retrieved": "2026-12-26T17:40:02.807192+00:00",
+      "sha256": "81b96791bc3fad2d845f129147656f8e83d1353e17e7452522b4775573ae87da",
+      "url": "https://www.okx.com/api/v5/public/market-data-history?module=3&instType=SWAP&instFamilyList=MORPHO-USDT,OL-USDT,FARTCOIN-USDT,LINK-USDT,ADA-USDT&dateAggrType=monthly&begin=1788220800000&end=1788220800000"
+    },
+    {
+      "bytes": 2011,
+      "retrieved": "2026-12-26T17:40:03.486510+00:00",
+      "sha256": "9a80008dcc6af57005aa7fe0787b0a0f075ced6194306d539f4351fdabd7b71b",
+      "url": "https://www.okx.com/api/v5/public/market-data-history?module=3&instType=SWAP&instFamilyList=HBAR-USDT,GMT-USDT,LTC-USDT,WLD-USDT,BNB-USDT&dateAggrType=monthly&begin=1788220800000&end=1788220800000"
+    },
+    {
+      "bytes": 2029,
+      "retrieved": "2026-12-26T17:40:04.019606+00:00",
+      "sha256": "e4c15d84a3ba3c5f6919234a2c7e401d07ab5096ee2116542292f15143edcfd1",
+      "url": "https://www.okx.com/api/v5/public/market-data-history?module=3&instType=SWAP&instFamilyList=SHIB-USDT,AVAX-USDT,ORDI-USDT,VIRTUAL-USDT,ACT-USDT&dateAggrType=monthly&begin=1788220800000&end=1788220800000"
+    }
+  ],
+  "files": {
+    "AAVE-USDT-SWAP-fundingrates-2026-09.zip": {
+      "bytes": 1201,
+      "retrieved": "2026-12-26T17:40:04.242865+00:00",
+      "sha256": "08d9cd20e88eab17a81dcf69d673c41b66b55771daa1744d2ec6492e8ef15de2",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202609/AAVE-USDT-SWAP-fundingrates-2026-09.zip?v=1001"
+    },
+    "ACT-USDT-SWAP-fundingrates-2026-09.zip": {
+      "bytes": 1214,
+      "retrieved": "2026-12-26T17:40:05.448798+00:00",
+      "sha256": "71191887965c678217b616fdec1548bfe8dae05f8ee002e5faf767613716fa2d",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202609/ACT-USDT-SWAP-fundingrates-2026-09.zip?v=1001"
+    },
+    "ADA-USDT-SWAP-fundingrates-2024-01.zip": {
+      "bytes": 1437,
+      "retrieved": "2026-12-26T17:40:04.577266+00:00",
+      "sha256": "08df747ead6e19f80f6401ee3a0b4354b39a5b02de1be38aa3eb74739587dcdd",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202401/ADA-USDT-SWAP-fundingrates-2024-01.zip?v=1001"
+    },
+    "ADA-USDT-SWAP-fundingrates-2024-02.zip": {
+      "bytes": 1317,
+      "retrieved": "2026-12-26T17:40:04.818490+00:00",
+      "sha256": "2d38e1a759228b06b5e15fd4da6ab296d78d5cc1c2c30a8f5d15e57ebdb72264",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202402/ADA-USDT-SWAP-fundingrates-2024-02.zip?v=1001"
+    },
+    "ADA-USDT-SWAP-fundingrates-2024-03.zip": {
+      "bytes": 1381,
+      "retrieved": "2026-12-26T17:40:05.050781+00:00",
+      "sha256": "618984cea00ff01a5f65ded7b4110476b0da1b4e5d788daa50b6f7935e6623e8",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202403/ADA-USDT-SWAP-fundingrates-2024-03.zip?v=1001"
+    },
+    "ADA-USDT-SWAP-fundingrates-2024-04.zip": {
+      "bytes": 1358,
+      "retrieved": "2026-12-26T17:40:05.248515+00:00",
+      "sha256": "8e065e189feef1ab6f58398819df85d4e43316d5040570e0141d537e79fcb933",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202404/ADA-USDT-SWAP-fundingrates-2024-04.zip?v=1001"
+    },
+    "ADA-USDT-SWAP-fundingrates-2024-05.zip": {
+      "bytes": 1388,
+      "retrieved": "2026-12-26T17:40:05.407333+00:00",
+      "sha256": "70b643d6cf150c124f95442ecab24defeeeac2a19c185e29f79d4fbbd9f07ceb",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202405/ADA-USDT-SWAP-fundingrates-2024-05.zip?v=1001"
+    },
+    "ADA-USDT-SWAP-fundingrates-2024-06.zip": {
+      "bytes": 1351,
+      "retrieved": "2026-12-26T17:40:05.698055+00:00",
+      "sha256": "2c5036bf44856e3cce605dcab0522ec4241cced77e8c6b3d8acfde9d7c931180",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202406/ADA-USDT-SWAP-fundingrates-2024-06.zip?v=1001"
+    },
+    "ADA-USDT-SWAP-fundingrates-2024-07.zip": {
+      "bytes": 1386,
+      "retrieved": "2026-12-26T17:40:05.965400+00:00",
+      "sha256": "0ab9cea5e8bf545f496e00d7be53c83060b0dbac56d8fc8227bedc9179137f2f",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202407/ADA-USDT-SWAP-fundingrates-2024-07.zip?v=1001"
+    },
+    "ADA-USDT-SWAP-fundingrates-2024-08.zip": {
+      "bytes": 1386,
+      "retrieved": "2026-12-26T17:40:05.997313+00:00",
+      "sha256": "b0a02353a55c74b0ff4d3e79a026f6b559531d51571f507029ab02b0338cc83f",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202408/ADA-USDT-SWAP-fundingrates-2024-08.zip?v=1001"
+    },
+    "ADA-USDT-SWAP-fundingrates-2024-09.zip": {
+      "bytes": 1348,
+      "retrieved": "2026-12-26T17:40:06.252664+00:00",
+      "sha256": "1923429e7ce8141356eca1b4d197c8b92f8de0aac5d9a1277f18c767a8ff6be1",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202409/ADA-USDT-SWAP-fundingrates-2024-09.zip?v=1001"
+    },
+    "ADA-USDT-SWAP-fundingrates-2024-10.zip": {
+      "bytes": 1385,
+      "retrieved": "2026-12-26T17:40:06.457315+00:00",
+      "sha256": "2992aeaa719cb8db57efbdcb215f706a857a0ab18f3c865a6f186f6cff4abd2b",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202410/ADA-USDT-SWAP-fundingrates-2024-10.zip?v=1001"
+    },
+    "ADA-USDT-SWAP-fundingrates-2024-11.zip": {
+      "bytes": 1354,
+      "retrieved": "2026-12-26T17:40:06.698208+00:00",
+      "sha256": "85c9621199cd68afcb256ac6a49bba8263736b5df5d00db80c461945d0a7c958",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202411/ADA-USDT-SWAP-fundingrates-2024-11.zip?v=1001"
+    },
+    "ADA-USDT-SWAP-fundingrates-2024-12.zip": {
+      "bytes": 1406,
+      "retrieved": "2026-12-26T17:40:06.889620+00:00",
+      "sha256": "5067a84652e88e1827ce50d63e97c27647562f0733396e20cedb6b5616d498e8",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202412/ADA-USDT-SWAP-fundingrates-2024-12.zip?v=1001"
+    },
+    "ADA-USDT-SWAP-fundingrates-2026-09.zip": {
+      "bytes": 857,
+      "retrieved": "2026-12-26T17:40:07.023060+00:00",
+      "sha256": "25a4b64968dcd303ad59c01193ecfa1e119796dc483c684fcba26865eb440373",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202609/ADA-USDT-SWAP-fundingrates-2026-09.zip?v=1001"
+    },
+    "AGLD-USDT-SWAP-fundingrates-2026-09.zip": {
+      "bytes": 1096,
+      "retrieved": "2026-12-26T17:40:07.272671+00:00",
+      "sha256": "593131cc256e93ef39d3782f4c9d5477d987dd77aa0c8f29f69ea3b6f78fe144",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202609/AGLD-USDT-SWAP-fundingrates-2026-09.zip?v=1001"
+    },
+    "ARB-USDT-SWAP-fundingrates-2024-01.zip": {
+      "bytes": 1431,
+      "retrieved": "2026-12-26T17:40:07.458995+00:00",
+      "sha256": "f0db5565be1a5177b47bc0e6334ff3a5e27aa91a51c8d22c823b359eebc87ec7",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202401/ARB-USDT-SWAP-fundingrates-2024-01.zip?v=1001"
+    },
+    "ARB-USDT-SWAP-fundingrates-2024-02.zip": {
+      "bytes": 1291,
+      "retrieved": "2026-12-26T17:40:07.622124+00:00",
+      "sha256": "e4ac3aeda909aed5bd4dee0cf1d92fea9c49b4c95c28fc687cf2c12c81c0c945",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202402/ARB-USDT-SWAP-fundingrates-2024-02.zip?v=1001"
+    },
+    "ARB-USDT-SWAP-fundingrates-2024-03.zip": {
+      "bytes": 1387,
+      "retrieved": "2026-12-26T17:40:07.936674+00:00",
+      "sha256": "b406a0aa706c43c680f15066160fcdc68edbda3b3039cd3f7b8c7e74029e8977",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202403/ARB-USDT-SWAP-fundingrates-2024-03.zip?v=1001"
+    },
+    "ARB-USDT-SWAP-fundingrates-2024-04.zip": {
+      "bytes": 1359,
+      "retrieved": "2026-12-26T17:40:08.067935+00:00",
+      "sha256": "a7a406116dc3a9528decdfa8afb6c700358fbb13a907a37a7eb5ef5f43b7de07",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202404/ARB-USDT-SWAP-fundingrates-2024-04.zip?v=1001"
+    },
+    "ARB-USDT-SWAP-fundingrates-2024-05.zip": {
+      "bytes": 1379,
+      "retrieved": "2026-12-26T17:40:08.341030+00:00",
+      "sha256": "ddd51571e6848aec7ef188624d3dd233254f438ba6a251df0ea95de66fc31ac2",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202405/ARB-USDT-SWAP-fundingrates-2024-05.zip?v=1001"
+    },
+    "ARB-USDT-SWAP-fundingrates-2024-06.zip": {
+      "bytes": 1360,
+      "retrieved": "2026-12-26T17:40:09.448372+00:00",
+      "sha256": "638ff4475deb8738addffd0812495cdf873e650c1527c6bed661cc529caab2dd",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202406/ARB-USDT-SWAP-fundingrates-2024-06.zip?v=1001"
+    },
+    "ARB-USDT-SWAP-fundingrates-2024-07.zip": {
+      "bytes": 1381,
+      "retrieved": "2026-12-26T17:40:08.989063+00:00",
+      "sha256": "94a683799baf5c79a940831799579dede3f363d51cabc3adc510e3318f689a5a",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202407/ARB-USDT-SWAP-fundingrates-2024-07.zip?v=1001"
+    },
+    "ARB-USDT-SWAP-fundingrates-2024-08.zip": {
+      "bytes": 1408,
+      "retrieved": "2026-12-26T17:40:08.834470+00:00",
+      "sha256": "10d4a437dc85d5109cc9e3539dbb19f83baea27323bc65cc0d86f828e1e317a4",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202408/ARB-USDT-SWAP-fundingrates-2024-08.zip?v=1001"
+    },
+    "ARB-USDT-SWAP-fundingrates-2024-09.zip": {
+      "bytes": 1348,
+      "retrieved": "2026-12-26T17:40:09.032772+00:00",
+      "sha256": "e5e9bbb9b12824a9205ba97953c2c9a39da5d9780bfcff647d874fda7ab0c1c5",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202409/ARB-USDT-SWAP-fundingrates-2024-09.zip?v=1001"
+    },
+    "ARB-USDT-SWAP-fundingrates-2024-10.zip": {
+      "bytes": 1389,
+      "retrieved": "2026-12-26T17:40:09.244250+00:00",
+      "sha256": "15fc37d2cba2ae737b66a9b53cfb32628e43650668a582d14e0b8a48f7304f5e",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202410/ARB-USDT-SWAP-fundingrates-2024-10.zip?v=1001"
+    },
+    "ARB-USDT-SWAP-fundingrates-2024-11.zip": {
+      "bytes": 1349,
+      "retrieved": "2026-12-26T17:40:09.435445+00:00",
+      "sha256": "b845a15384bb577d28874a670d1546ec75c5e3a6241ebb5dd49b5f2a3b3f4afc",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202411/ARB-USDT-SWAP-fundingrates-2024-11.zip?v=1001"
+    },
+    "ARB-USDT-SWAP-fundingrates-2024-12.zip": {
+      "bytes": 1401,
+      "retrieved": "2026-12-26T17:40:09.916037+00:00",
+      "sha256": "416383d5f453a10417a009bc192112dd010129da95b3f02f2211d9136c95a77b",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202412/ARB-USDT-SWAP-fundingrates-2024-12.zip?v=1001"
+    },
+    "AVAX-USDT-SWAP-fundingrates-2024-01.zip": {
+      "bytes": 1428,
+      "retrieved": "2026-12-26T17:40:09.824122+00:00",
+      "sha256": "92997b611adc9c4f1952ffd12cbbd220a0a8028bccc8afcc21b960330ef9a9e5",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202401/AVAX-USDT-SWAP-fundingrates-2024-01.zip?v=1001"
+    },
+    "AVAX-USDT-SWAP-fundingrates-2024-02.zip": {
+      "bytes": 1315,
+      "retrieved": "2026-12-26T17:40:10.015639+00:00",
+      "sha256": "b09c2750e3c8be355559a2e4e13b35c1f07832b7c0f49f820a06638797593f31",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202402/AVAX-USDT-SWAP-fundingrates-2024-02.zip?v=1001"
+    },
+    "AVAX-USDT-SWAP-fundingrates-2024-03.zip": {
+      "bytes": 1392,
+      "retrieved": "2026-12-26T17:40:10.198958+00:00",
+      "sha256": "c2af999f1d9ddd14ef7a3f2084a07dbe29e74463d5bf77de1d9d1461ee8679b0",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202403/AVAX-USDT-SWAP-fundingrates-2024-03.zip?v=1001"
+    },
+    "AVAX-USDT-SWAP-fundingrates-2024-04.zip": {
+      "bytes": 1370,
+      "retrieved": "2026-12-26T17:40:10.405461+00:00",
+      "sha256": "b8e29c08ed407019bd13272a8ffffc9e9f2a1946934c8eec2e557f9995bc7d84",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202404/AVAX-USDT-SWAP-fundingrates-2024-04.zip?v=1001"
+    },
+    "AVAX-USDT-SWAP-fundingrates-2024-05.zip": {
+      "bytes": 1389,
+      "retrieved": "2026-12-26T17:40:10.615792+00:00",
+      "sha256": "84479b4f6cf454f0fd58a198cefddc6cd65bf1cc301257463d4840f98c7469bb",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202405/AVAX-USDT-SWAP-fundingrates-2024-05.zip?v=1001"
+    },
+    "AVAX-USDT-SWAP-fundingrates-2024-06.zip": {
+      "bytes": 1365,
+      "retrieved": "2026-12-26T17:40:11.233729+00:00",
+      "sha256": "e5f05d0e24fcf2c1492d35106aad8df32196424cb1fa1e14cbf886715c5d966b",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202406/AVAX-USDT-SWAP-fundingrates-2024-06.zip?v=1001"
+    },
+    "AVAX-USDT-SWAP-fundingrates-2024-07.zip": {
+      "bytes": 1411,
+      "retrieved": "2026-12-26T17:40:11.044153+00:00",
+      "sha256": "21381b5583d5b09d913c2b4559cdee5c3cbea816858443d06388686d06c6bb2e",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202407/AVAX-USDT-SWAP-fundingrates-2024-07.zip?v=1001"
+    },
+    "AVAX-USDT-SWAP-fundingrates-2024-08.zip": {
+      "bytes": 1373,
+      "retrieved": "2026-12-26T17:40:11.263173+00:00",
+      "sha256": "0c3db72b3c60de573a29c6bb3b897e1beda1d2be4d7d4c972f1765463e285d6e",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202408/AVAX-USDT-SWAP-fundingrates-2024-08.zip?v=1001"
+    },
+    "AVAX-USDT-SWAP-fundingrates-2024-09.zip": {
+      "bytes": 1356,
+      "retrieved": "2026-12-26T17:40:11.455205+00:00",
+      "sha256": "97b0b741ed4f3a2297393c03c6506a1e6b86b0964d6d85d668009e68390c686a",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202409/AVAX-USDT-SWAP-fundingrates-2024-09.zip?v=1001"
+    },
+    "AVAX-USDT-SWAP-fundingrates-2024-10.zip": {
+      "bytes": 1409,
+      "retrieved": "2026-12-26T17:40:11.600217+00:00",
+      "sha256": "341df03d8c49406ccd325a79c1febf460041a91ddc206b02e29319849a3960d2",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202410/AVAX-USDT-SWAP-fundingrates-2024-10.zip?v=1001"
+    },
+    "AVAX-USDT-SWAP-fundingrates-2024-11.zip": {
+      "bytes": 1351,
+      "retrieved": "2026-12-26T17:40:11.839419+00:00",
+      "sha256": "f064888c908a1d44b05552db2dc70455b1f4582f1bb37b662415c9735a632628",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202411/AVAX-USDT-SWAP-fundingrates-2024-11.zip?v=1001"
+    },
+    "AVAX-USDT-SWAP-fundingrates-2024-12.zip": {
+      "bytes": 1402,
+      "retrieved": "2026-12-26T17:40:12.029557+00:00",
+      "sha256": "ccd61ee3bf7cab28818a96226751412e081110aeeac6ce3b65ba85ce9b33ce53",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202412/AVAX-USDT-SWAP-fundingrates-2024-12.zip?v=1001"
+    },
+    "AVAX-USDT-SWAP-fundingrates-2026-09.zip": {
+      "bytes": 1137,
+      "retrieved": "2026-12-26T17:40:12.234398+00:00",
+      "sha256": "835fb4836f6e7289b88c3c424d31004d811b085593275b601dc180af03121afe",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202609/AVAX-USDT-SWAP-fundingrates-2026-09.zip?v=1001"
+    },
+    "BCH-USDT-SWAP-fundingrates-2024-01.zip": {
+      "bytes": 1430,
+      "retrieved": "2026-12-26T17:40:12.487583+00:00",
+      "sha256": "e21ff140b20c2d52d7ff078b4a9e1f02a914a5c952625eb88cc4ec3f4d63b4e5",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202401/BCH-USDT-SWAP-fundingrates-2024-01.zip?v=1001"
+    },
+    "BCH-USDT-SWAP-fundingrates-2024-02.zip": {
+      "bytes": 1328,
+      "retrieved": "2026-12-26T17:40:12.634354+00:00",
+      "sha256": "a055d5a1a033f06b487f6e9d32e2cd0099b12438dfcc21800c6d01530b57bfee",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202402/BCH-USDT-SWAP-fundingrates-2024-02.zip?v=1001"
+    },
+    "BCH-USDT-SWAP-fundingrates-2024-03.zip": {
+      "bytes": 1398,
+      "retrieved": "2026-12-26T17:40:12.860541+00:00",
+      "sha256": "6c8ff2f44cfcd374968a24e2c94cc183c245898fcb12c5836bab3db355d34fe8",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202403/BCH-USDT-SWAP-fundingrates-2024-03.zip?v=1001"
+    },
+    "BCH-USDT-SWAP-fundingrates-2024-04.zip": {
+      "bytes": 1378,
+      "retrieved": "2026-12-26T17:40:13.049454+00:00",
+      "sha256": "5a436987597a4e0e117d27b98e48ec5acd1c7878e4587c2964d3785f97de35d2",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202404/BCH-USDT-SWAP-fundingrates-2024-04.zip?v=1001"
+    },
+    "BCH-USDT-SWAP-fundingrates-2024-05.zip": {
+      "bytes": 1394,
+      "retrieved": "2026-12-26T17:40:13.214003+00:00",
+      "sha256": "923c1fee2b69d4625b29b7a6e2683817d56bc15804b261c03edf0fa64cf77496",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202405/BCH-USDT-SWAP-fundingrates-2024-05.zip?v=1001"
+    },
+    "BCH-USDT-SWAP-fundingrates-2024-06.zip": {
+      "bytes": 1369,
+      "retrieved": "2026-12-26T17:40:13.386588+00:00",
+      "sha256": "20d7b8dab99f0ca89eb39e4fa47dad0e3ee33cd79b095705d274399106235e03",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202406/BCH-USDT-SWAP-fundingrates-2024-06.zip?v=1001"
+    },
+    "BCH-USDT-SWAP-fundingrates-2024-07.zip": {
+      "bytes": 1406,
+      "retrieved": "2026-12-26T17:40:13.646429+00:00",
+      "sha256": "113abf3d118ee1e15913bc22f3de54d89309d4135b9e46b6d11c6c0949b0a958",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202407/BCH-USDT-SWAP-fundingrates-2024-07.zip?v=1001"
+    },
+    "BCH-USDT-SWAP-fundingrates-2024-08.zip": {
+      "bytes": 1385,
+      "retrieved": "2026-12-26T17:40:13.777190+00:00",
+      "sha256": "5b1be9fbba52afa9b2776606e9aa79910aaab7a5382e0d777b95f25504e14a63",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202408/BCH-USDT-SWAP-fundingrates-2024-08.zip?v=1001"
+    },
+    "BCH-USDT-SWAP-fundingrates-2024-09.zip": {
+      "bytes": 1335,
+      "retrieved": "2026-12-26T17:40:14.020002+00:00",
+      "sha256": "0ab038f8f48eb283930a4a565486847002f431c14a299c16e0dff4c9a43327f2",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202409/BCH-USDT-SWAP-fundingrates-2024-09.zip?v=1001"
+    },
+    "BCH-USDT-SWAP-fundingrates-2024-10.zip": {
+      "bytes": 1417,
+      "retrieved": "2026-12-26T17:40:14.239071+00:00",
+      "sha256": "1f92df217544245d81a5b1247a4cb4682f00f32ec97a1fef523b18771485bfa2",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202410/BCH-USDT-SWAP-fundingrates-2024-10.zip?v=1001"
+    },
+    "BCH-USDT-SWAP-fundingrates-2024-11.zip": {
+      "bytes": 1371,
+      "retrieved": "2026-12-26T17:40:14.398966+00:00",
+      "sha256": "36573eda7157db19ad168839d9392ea41c9be72c4c5c2233bc0650ae4c400133",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202411/BCH-USDT-SWAP-fundingrates-2024-11.zip?v=1001"
+    },
+    "BCH-USDT-SWAP-fundingrates-2024-12.zip": {
+      "bytes": 1385,
+      "retrieved": "2026-12-26T17:40:14.614849+00:00",
+      "sha256": "911dcd042802f25501ab1045d0cf5101b8c5ed1e49d290f73065429713ad1d83",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202412/BCH-USDT-SWAP-fundingrates-2024-12.zip?v=1001"
+    },
+    "BIGTIME-USDT-SWAP-fundingrates-2024-01.zip": {
+      "bytes": 1462,
+      "retrieved": "2026-12-26T17:40:15.786922+00:00",
+      "sha256": "cb8809661a72de236c89eeb6bfe46ad120b70555aa1a8f3533ba18c4053b65a5",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202401/BIGTIME-USDT-SWAP-fundingrates-2024-01.zip?v=1001"
+    },
+    "BIGTIME-USDT-SWAP-fundingrates-2024-02.zip": {
+      "bytes": 1325,
+      "retrieved": "2026-12-26T17:40:15.112784+00:00",
+      "sha256": "a6c048ae83b4a62570b65deed487bc3592849411d76034452c55ea46fa0e4eb1",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202402/BIGTIME-USDT-SWAP-fundingrates-2024-02.zip?v=1001"
+    },
+    "BIGTIME-USDT-SWAP-fundingrates-2024-03.zip": {
+      "bytes": 1414,
+      "retrieved": "2026-12-26T17:40:15.226690+00:00",
+      "sha256": "be084d7d34e3ba4a85834290b4367f094edd2f6ec3349e0d75c148c179d5779d",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202403/BIGTIME-USDT-SWAP-fundingrates-2024-03.zip?v=1001"
+    },
+    "BIGTIME-USDT-SWAP-fundingrates-2024-04.zip": {
+      "bytes": 1375,
+      "retrieved": "2026-12-26T17:40:15.774287+00:00",
+      "sha256": "bd6833b3d8c2d8b3237717c4207dd3e2eb51bff8d6410582e0d9d6e77c093600",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202404/BIGTIME-USDT-SWAP-fundingrates-2024-04.zip?v=1001"
+    },
+    "BIGTIME-USDT-SWAP-fundingrates-2024-05.zip": {
+      "bytes": 1414,
+      "retrieved": "2026-12-26T17:40:16.003931+00:00",
+      "sha256": "faf0c591ecfe5188f8aa3e9b65b882592746bdd40203b6307a9371825a710ff8",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202405/BIGTIME-USDT-SWAP-fundingrates-2024-05.zip?v=1001"
+    },
+    "BIGTIME-USDT-SWAP-fundingrates-2024-06.zip": {
+      "bytes": 1377,
+      "retrieved": "2026-12-26T17:40:16.207721+00:00",
+      "sha256": "c332e99d83c7ab2f9268fb297497e09c9a93a2531275bb6231039b46d5794acd",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202406/BIGTIME-USDT-SWAP-fundingrates-2024-06.zip?v=1001"
+    },
+    "BIGTIME-USDT-SWAP-fundingrates-2024-07.zip": {
+      "bytes": 1416,
+      "retrieved": "2026-12-26T17:40:16.039745+00:00",
+      "sha256": "989dc5a568dad02df4a32e91a236cb0b61d5368a224dfa1177126d7a8fad9be2",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202407/BIGTIME-USDT-SWAP-fundingrates-2024-07.zip?v=1001"
+    },
+    "BIGTIME-USDT-SWAP-fundingrates-2024-08.zip": {
+      "bytes": 1430,
+      "retrieved": "2026-12-26T17:40:16.595184+00:00",
+      "sha256": "9174c67fb63fe3ddf2f8dd25c9e89c5e73d444aa3ade065eac2a7d04929e2fad",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202408/BIGTIME-USDT-SWAP-fundingrates-2024-08.zip?v=1001"
+    },
+    "BIGTIME-USDT-SWAP-fundingrates-2024-09.zip": {
+      "bytes": 1383,
+      "retrieved": "2026-12-26T17:40:16.743737+00:00",
+      "sha256": "7e3d15e5574741ae705e8f7f788c9bec1046456651207ea3929efae1aefa3adb",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202409/BIGTIME-USDT-SWAP-fundingrates-2024-09.zip?v=1001"
+    },
+    "BIGTIME-USDT-SWAP-fundingrates-2024-10.zip": {
+      "bytes": 1404,
+      "retrieved": "2026-12-26T17:40:17.728590+00:00",
+      "sha256": "5fea60e1b34e3e81e4b9723d58179fb63a13d31b6eba4d277fa1377aaef6c5f4",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202410/BIGTIME-USDT-SWAP-fundingrates-2024-10.zip?v=1001"
+    },
+    "BIGTIME-USDT-SWAP-fundingrates-2024-11.zip": {
+      "bytes": 1379,
+      "retrieved": "2026-12-26T17:40:17.225811+00:00",
+      "sha256": "e91671bc0051984dcf932fab9f8fa6638524b530f331c0d89cac92c89a241a05",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202411/BIGTIME-USDT-SWAP-fundingrates-2024-11.zip?v=1001"
+    },
+    "BIGTIME-USDT-SWAP-fundingrates-2024-12.zip": {
+      "bytes": 1435,
+      "retrieved": "2026-12-26T17:40:17.384140+00:00",
+      "sha256": "c4a110ad00b69e80a0c8ea40d58e18187c3ef350d956a8a9c7abcff3a63c1128",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202412/BIGTIME-USDT-SWAP-fundingrates-2024-12.zip?v=1001"
+    },
+    "BNB-USDT-SWAP-fundingrates-2024-01.zip": {
+      "bytes": 1451,
+      "retrieved": "2026-12-26T17:40:17.192736+00:00",
+      "sha256": "fb2d90486a916c8a3f1a55e9390c6c4956cfce890646adbd9be56390c2b84ae0",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202401/BNB-USDT-SWAP-fundingrates-2024-01.zip?v=1001"
+    },
+    "BNB-USDT-SWAP-fundingrates-2024-02.zip": {
+      "bytes": 1346,
+      "retrieved": "2026-12-26T17:40:17.410272+00:00",
+      "sha256": "86e3606f1cc3640bcb29a5d94cbe8a5724436e5cead45e0c218e82bdf1f13282",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202402/BNB-USDT-SWAP-fundingrates-2024-02.zip?v=1001"
+    },
+    "BNB-USDT-SWAP-fundingrates-2024-03.zip": {
+      "bytes": 1401,
+      "retrieved": "2026-12-26T17:40:17.631938+00:00",
+      "sha256": "fba3f9273acc3609d95e423855be5cb7ca4feb5a64b1dc9a4a742368bab1ea67",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202403/BNB-USDT-SWAP-fundingrates-2024-03.zip?v=1001"
+    },
+    "BNB-USDT-SWAP-fundingrates-2024-04.zip": {
+      "bytes": 1371,
+      "retrieved": "2026-12-26T17:40:17.806282+00:00",
+      "sha256": "80ac0a263a436dc6c88ea0426ebc156b155c91197961d8ebab10cb42e59b9514",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202404/BNB-USDT-SWAP-fundingrates-2024-04.zip?v=1001"
+    },
+    "BNB-USDT-SWAP-fundingrates-2024-05.zip": {
+      "bytes": 1410,
+      "retrieved": "2026-12-26T17:40:18.032107+00:00",
+      "sha256": "4926510db5577170c8da629650be880b6f97c06ab8dbd9a5c13ce0f529abd257",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202405/BNB-USDT-SWAP-fundingrates-2024-05.zip?v=1001"
+    },
+    "BNB-USDT-SWAP-fundingrates-2024-06.zip": {
+      "bytes": 1346,
+      "retrieved": "2026-12-26T17:40:18.240549+00:00",
+      "sha256": "9078ad8236b97d44c04c4332aebfcc05d7df2520d0ac5104fffea58e235f7568",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202406/BNB-USDT-SWAP-fundingrates-2024-06.zip?v=1001"
+    },
+    "BNB-USDT-SWAP-fundingrates-2024-07.zip": {
+      "bytes": 1388,
+      "retrieved": "2026-12-26T17:40:18.436883+00:00",
+      "sha256": "99f2f4c22fc90cce35eb12f5041136b96ff68a188b8cb31413a90e5c570fa04e",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202407/BNB-USDT-SWAP-fundingrates-2024-07.zip?v=1001"
+    },
+    "BNB-USDT-SWAP-fundingrates-2024-08.zip": {
+      "bytes": 1405,
+      "retrieved": "2026-12-26T17:40:18.741699+00:00",
+      "sha256": "3caed53c173d0351670ccff91a686cf065c6e1b807c11f9a7174486179af45be",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202408/BNB-USDT-SWAP-fundingrates-2024-08.zip?v=1001"
+    },
+    "BNB-USDT-SWAP-fundingrates-2024-09.zip": {
+      "bytes": 1369,
+      "retrieved": "2026-12-26T17:40:18.797688+00:00",
+      "sha256": "f5a25319199f8bb4cafa7f8324c4322279bf736390e83d9574fb38f3d2234919",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202409/BNB-USDT-SWAP-fundingrates-2024-09.zip?v=1001"
+    },
+    "BNB-USDT-SWAP-fundingrates-2024-10.zip": {
+      "bytes": 1396,
+      "retrieved": "2026-12-26T17:40:19.036666+00:00",
+      "sha256": "957196a6dfec5539dde111af9d6d9a8473bb148a3f87165c18d2fa4c21aecaad",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202410/BNB-USDT-SWAP-fundingrates-2024-10.zip?v=1001"
+    },
+    "BNB-USDT-SWAP-fundingrates-2024-11.zip": {
+      "bytes": 1359,
+      "retrieved": "2026-12-26T17:40:19.270624+00:00",
+      "sha256": "f45f248f9d7213435c227a350d38fa952716cd7933a2e1b158516d08988f1ba8",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202411/BNB-USDT-SWAP-fundingrates-2024-11.zip?v=1001"
+    },
+    "BNB-USDT-SWAP-fundingrates-2024-12.zip": {
+      "bytes": 1404,
+      "retrieved": "2026-12-26T17:40:19.431950+00:00",
+      "sha256": "ef6481a05e516c9fe636a551ccee0423e90c65315b5b7a5195a82def5952390b",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202412/BNB-USDT-SWAP-fundingrates-2024-12.zip?v=1001"
+    },
+    "BNB-USDT-SWAP-fundingrates-2026-09.zip": {
+      "bytes": 985,
+      "retrieved": "2026-12-26T17:40:19.634501+00:00",
+      "sha256": "9f994dca38c4ea31ebdccf69efa1179e8cc2b14b8985ba4fb2f3a5d6539a43ce",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202609/BNB-USDT-SWAP-fundingrates-2026-09.zip?v=1001"
+    },
+    "BSV-USDT-SWAP-fundingrates-2024-01.zip": {
+      "bytes": 1438,
+      "retrieved": "2026-12-26T17:40:20.422336+00:00",
+      "sha256": "9a87c2c9e43f3794b10400803a3d82b7f5af418d1edbfdac42064d61cc4ec304",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202401/BSV-USDT-SWAP-fundingrates-2024-01.zip?v=1001"
+    },
+    "BSV-USDT-SWAP-fundingrates-2024-02.zip": {
+      "bytes": 1338,
+      "retrieved": "2026-12-26T17:40:21.152238+00:00",
+      "sha256": "ef9e5a4846060df2612e97318e21695ca1dabecc1b64ce865f03d2d704cdf6db",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202402/BSV-USDT-SWAP-fundingrates-2024-02.zip?v=1001"
+    },
+    "BSV-USDT-SWAP-fundingrates-2024-03.zip": {
+      "bytes": 1389,
+      "retrieved": "2026-12-26T17:40:20.629273+00:00",
+      "sha256": "ed81fcd3d4d733f03d7068e3af9fb28e71c752cd86ec8e3d1df9090e69075ae8",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202403/BSV-USDT-SWAP-fundingrates-2024-03.zip?v=1001"
+    },
+    "BSV-USDT-SWAP-fundingrates-2024-04.zip": {
+      "bytes": 1378,
+      "retrieved": "2026-12-26T17:40:20.827338+00:00",
+      "sha256": "951c042880f7745775487ad6243c2339d711dbbe9cc3e2bbf788fca3c33d6b0a",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202404/BSV-USDT-SWAP-fundingrates-2024-04.zip?v=1001"
+    },
+    "BSV-USDT-SWAP-fundingrates-2024-05.zip": {
+      "bytes": 1394,
+      "retrieved": "2026-12-26T17:40:20.974963+00:00",
+      "sha256": "73bdc28a30d2cc72ea6025201622cf2b8b007507bc245f7b4afdc2baae4fdcac",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202405/BSV-USDT-SWAP-fundingrates-2024-05.zip?v=1001"
+    },
+    "BSV-USDT-SWAP-fundingrates-2024-06.zip": {
+      "bytes": 1376,
+      "retrieved": "2026-12-26T17:40:21.266652+00:00",
+      "sha256": "231918ee3ab7448a2acc6bd12352e5dd442aea6796f36d788c3efc38586de3c8",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202406/BSV-USDT-SWAP-fundingrates-2024-06.zip?v=1001"
+    },
+    "BSV-USDT-SWAP-fundingrates-2024-07.zip": {
+      "bytes": 1398,
+      "retrieved": "2026-12-26T17:40:21.404006+00:00",
+      "sha256": "1d01e6475123e6489e53a6f5e7e5764090cdd635fb86117002397c75340fddf6",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202407/BSV-USDT-SWAP-fundingrates-2024-07.zip?v=1001"
+    },
+    "BSV-USDT-SWAP-fundingrates-2024-08.zip": {
+      "bytes": 1384,
+      "retrieved": "2026-12-26T17:40:21.580674+00:00",
+      "sha256": "99012fbe10e5ecfa609283ac1c5d1692010c97f07ae93d677df0c1891f1a9571",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202408/BSV-USDT-SWAP-fundingrates-2024-08.zip?v=1001"
+    },
+    "BSV-USDT-SWAP-fundingrates-2024-09.zip": {
+      "bytes": 1347,
+      "retrieved": "2026-12-26T17:40:21.699117+00:00",
+      "sha256": "e0c5116546e601f065704eb5ee03d646db3bdb09853f43568316016c7f93d1be",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202409/BSV-USDT-SWAP-fundingrates-2024-09.zip?v=1001"
+    },
+    "BSV-USDT-SWAP-fundingrates-2024-10.zip": {
+      "bytes": 1408,
+      "retrieved": "2026-12-26T17:40:21.931053+00:00",
+      "sha256": "49687ca9a7e80a19d57e5d8610f97a53810df6fb25fe0715dbe5dac5296fce9c",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202410/BSV-USDT-SWAP-fundingrates-2024-10.zip?v=1001"
+    },
+    "BSV-USDT-SWAP-fundingrates-2024-11.zip": {
+      "bytes": 1352,
+      "retrieved": "2026-12-26T17:40:22.269884+00:00",
+      "sha256": "0a623892e689c97381f88e13426ca0ae7ce57e5c8abb7f649c736532d2295504",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202411/BSV-USDT-SWAP-fundingrates-2024-11.zip?v=1001"
+    },
+    "BSV-USDT-SWAP-fundingrates-2024-12.zip": {
+      "bytes": 1396,
+      "retrieved": "2026-12-26T17:40:22.354357+00:00",
+      "sha256": "e1fd97da79f605dffa131e5d2a8335d869306952508de7b7a05282b0eeccc83f",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202412/BSV-USDT-SWAP-fundingrates-2024-12.zip?v=1001"
+    },
+    "BTC-USDT-SWAP-fundingrates-2024-01.zip": {
+      "bytes": 1375,
+      "retrieved": "2026-12-26T17:40:22.216273+00:00",
+      "sha256": "0b435b9ee300183860c5fd2b471b3eb072142c7200769ab8d6eb37da7616c88d",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202401/BTC-USDT-SWAP-fundingrates-2024-01.zip?v=1001"
+    },
+    "BTC-USDT-SWAP-fundingrates-2024-02.zip": {
+      "bytes": 1289,
+      "retrieved": "2026-12-26T17:40:22.414731+00:00",
+      "sha256": "38977750c98d299ba2d09b6c3cd6e4c076cef3c80a4e84505a281135f7240faf",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202402/BTC-USDT-SWAP-fundingrates-2024-02.zip?v=1001"
+    },
+    "BTC-USDT-SWAP-fundingrates-2024-03.zip": {
+      "bytes": 1377,
+      "retrieved": "2026-12-26T17:40:22.600988+00:00",
+      "sha256": "cd692e21f3a25f22d29b61ca718a7f219ddcd7e1e39e00ac5af2468556630133",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202403/BTC-USDT-SWAP-fundingrates-2024-03.zip?v=1001"
+    },
+    "BTC-USDT-SWAP-fundingrates-2024-04.zip": {
+      "bytes": 1345,
+      "retrieved": "2026-12-26T17:40:22.800224+00:00",
+      "sha256": "f83067943670eb4c4ef368ee7b6922558b010564f9364c3fcb183b519701884c",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202404/BTC-USDT-SWAP-fundingrates-2024-04.zip?v=1001"
+    },
+    "BTC-USDT-SWAP-fundingrates-2024-05.zip": {
+      "bytes": 1391,
+      "retrieved": "2026-12-26T17:40:22.990744+00:00",
+      "sha256": "9341c97008018c8034b2bc65c5a26a380cd2e43844e9144136a350de038d9924",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202405/BTC-USDT-SWAP-fundingrates-2024-05.zip?v=1001"
+    },
+    "BTC-USDT-SWAP-fundingrates-2024-06.zip": {
+      "bytes": 1343,
+      "retrieved": "2026-12-26T17:40:23.201961+00:00",
+      "sha256": "09014feee7579667de0cde519719dbf0db6551f26434968b42df15a20cd4eeb5",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202406/BTC-USDT-SWAP-fundingrates-2024-06.zip?v=1001"
+    },
+    "BTC-USDT-SWAP-fundingrates-2024-07.zip": {
+      "bytes": 1379,
+      "retrieved": "2026-12-26T17:40:23.397526+00:00",
+      "sha256": "8e3639812c7ae52021efc6c3f8ae48380eddf4aa2098db3ecbe3208b568a83d4",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202407/BTC-USDT-SWAP-fundingrates-2024-07.zip?v=1001"
+    },
+    "BTC-USDT-SWAP-fundingrates-2024-08.zip": {
+      "bytes": 1371,
+      "retrieved": "2026-12-26T17:40:23.598687+00:00",
+      "sha256": "3bf8da434b21011dcdaed2ea9bb3184dff86b3cddd9b8f2d2a35bdf753770d7b",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202408/BTC-USDT-SWAP-fundingrates-2024-08.zip?v=1001"
+    },
+    "BTC-USDT-SWAP-fundingrates-2024-09.zip": {
+      "bytes": 1339,
+      "retrieved": "2026-12-26T17:40:23.794628+00:00",
+      "sha256": "b383fdcdea95ac9a6f81954f381770b83e24558e98fd661fefb6805f11dbedde",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202409/BTC-USDT-SWAP-fundingrates-2024-09.zip?v=1001"
+    },
+    "BTC-USDT-SWAP-fundingrates-2024-10.zip": {
+      "bytes": 1376,
+      "retrieved": "2026-12-26T17:40:24.042223+00:00",
+      "sha256": "2e97979946ca8b82684f151b98283f65b55277d5e881e65ba717f50421cbebe6",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202410/BTC-USDT-SWAP-fundingrates-2024-10.zip?v=1001"
+    },
+    "BTC-USDT-SWAP-fundingrates-2024-11.zip": {
+      "bytes": 1328,
+      "retrieved": "2026-12-26T17:40:24.258529+00:00",
+      "sha256": "b26c61aafdba9053797b51abab8713cfbfdc5b376e6698c885409f524abb14fe",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202411/BTC-USDT-SWAP-fundingrates-2024-11.zip?v=1001"
+    },
+    "BTC-USDT-SWAP-fundingrates-2024-12.zip": {
+      "bytes": 1368,
+      "retrieved": "2026-12-26T17:40:24.423509+00:00",
+      "sha256": "d0cf5d9a2defce408e294406e3336ded42dca64565c8b1c8810d927e7fc0cc4a",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202412/BTC-USDT-SWAP-fundingrates-2024-12.zip?v=1001"
+    },
+    "BTC-USDT-SWAP-fundingrates-2026-09.zip": {
+      "bytes": 1253,
+      "retrieved": "2026-12-26T17:40:24.616058+00:00",
+      "sha256": "ce5a600e578678a73294a316592afea9cc2a7f0702bf15d56eb0c9ee68fa5a65",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202609/BTC-USDT-SWAP-fundingrates-2026-09.zip?v=1001"
+    },
+    "CRV-USDT-SWAP-fundingrates-2026-09.zip": {
+      "bytes": 972,
+      "retrieved": "2026-12-26T17:40:24.882607+00:00",
+      "sha256": "7f3a7db1741957a1cfa8682c4bcc7f4d956c57a855aba1d2e17bb4bd8d145ad6",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202609/CRV-USDT-SWAP-fundingrates-2026-09.zip?v=1001"
+    },
+    "DOGE-USDT-SWAP-fundingrates-2024-01.zip": {
+      "bytes": 1417,
+      "retrieved": "2026-12-26T17:40:25.110953+00:00",
+      "sha256": "c7f1467ef19a64994ad4f963eb643f6dce1faeefa0b3c613c099ff2559927f59",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202401/DOGE-USDT-SWAP-fundingrates-2024-01.zip?v=1001"
+    },
+    "DOGE-USDT-SWAP-fundingrates-2024-02.zip": {
+      "bytes": 1312,
+      "retrieved": "2026-12-26T17:40:25.247162+00:00",
+      "sha256": "06748f7a35f81cf24ef94b06fd52ba725f9adb90a7ec6c4f7d30a45c8852bf66",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202402/DOGE-USDT-SWAP-fundingrates-2024-02.zip?v=1001"
+    },
+    "DOGE-USDT-SWAP-fundingrates-2024-03.zip": {
+      "bytes": 1389,
+      "retrieved": "2026-12-26T17:40:25.439136+00:00",
+      "sha256": "6569e47253c646f94ec99be4753e873314c9e07b587f8e0fb5aec506c190c9b0",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202403/DOGE-USDT-SWAP-fundingrates-2024-03.zip?v=1001"
+    },
+    "DOGE-USDT-SWAP-fundingrates-2024-04.zip": {
+      "bytes": 1354,
+      "retrieved": "2026-12-26T17:40:25.653717+00:00",
+      "sha256": "fa8e3c75b3778cbf030a63231a988652e519e57724f4fef10e4da98febbcbad5",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202404/DOGE-USDT-SWAP-fundingrates-2024-04.zip?v=1001"
+    },
+    "DOGE-USDT-SWAP-fundingrates-2024-05.zip": {
+      "bytes": 1385,
+      "retrieved": "2026-12-26T17:40:25.803668+00:00",
+      "sha256": "2d384ac9545bbbf301f5eac3c8f8ec9b8988f37b1b566cc4e36399fc599b6368",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202405/DOGE-USDT-SWAP-fundingrates-2024-05.zip?v=1001"
+    },
+    "DOGE-USDT-SWAP-fundingrates-2024-06.zip": {
+      "bytes": 1358,
+      "retrieved": "2026-12-26T17:40:26.011035+00:00",
+      "sha256": "ff748a98fff03193683ec6b0c2034732aec9f69d66469dcf2b9d9692ae0c7036",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202406/DOGE-USDT-SWAP-fundingrates-2024-06.zip?v=1001"
+    },
+    "DOGE-USDT-SWAP-fundingrates-2024-07.zip": {
+      "bytes": 1386,
+      "retrieved": "2026-12-26T17:40:26.228460+00:00",
+      "sha256": "0cba23db10d3ddf930ad6cab9346e11472ee2f742c71686b8e25dedee85d2025",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202407/DOGE-USDT-SWAP-fundingrates-2024-07.zip?v=1001"
+    },
+    "DOGE-USDT-SWAP-fundingrates-2024-08.zip": {
+      "bytes": 1394,
+      "retrieved": "2026-12-26T17:40:26.427343+00:00",
+      "sha256": "947d5c64ecd622d3261626c7bc521a379886da4d6350e857624bce071f28b369",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202408/DOGE-USDT-SWAP-fundingrates-2024-08.zip?v=1001"
+    },
+    "DOGE-USDT-SWAP-fundingrates-2024-09.zip": {
+      "bytes": 1342,
+      "retrieved": "2026-12-26T17:40:26.656218+00:00",
+      "sha256": "cc44442a806acbb34ff4f4aebd18caf0f1004c0563310eb5e38fd3b5b4b581f8",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202409/DOGE-USDT-SWAP-fundingrates-2024-09.zip?v=1001"
+    },
+    "DOGE-USDT-SWAP-fundingrates-2024-10.zip": {
+      "bytes": 1378,
+      "retrieved": "2026-12-26T17:40:26.815943+00:00",
+      "sha256": "b672db2bc8e9caab94aa072a5b11759af89764b78c9ccb3ae98ac3c2ebfac60d",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202410/DOGE-USDT-SWAP-fundingrates-2024-10.zip?v=1001"
+    },
+    "DOGE-USDT-SWAP-fundingrates-2024-11.zip": {
+      "bytes": 1355,
+      "retrieved": "2026-12-26T17:40:27.015386+00:00",
+      "sha256": "66efdd210898b5e4e6da1b49d714e6115720e2b24b72c91ba88bc62e0b2986a1",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202411/DOGE-USDT-SWAP-fundingrates-2024-11.zip?v=1001"
+    },
+    "DOGE-USDT-SWAP-fundingrates-2024-12.zip": {
+      "bytes": 1393,
+      "retrieved": "2026-12-26T17:40:27.256044+00:00",
+      "sha256": "46bff6aff135a23e718e377440a435d6e800205eb24e9fcdbe4b7cdf9dbfa392",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202412/DOGE-USDT-SWAP-fundingrates-2024-12.zip?v=1001"
+    },
+    "DOGE-USDT-SWAP-fundingrates-2026-09.zip": {
+      "bytes": 1004,
+      "retrieved": "2026-12-26T17:40:27.408198+00:00",
+      "sha256": "eccbe60d160dcd4810c0c2a6eb8bb8ca1c34b10ad030c329c5e9b7a3f37ba610",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202609/DOGE-USDT-SWAP-fundingrates-2026-09.zip?v=1001"
+    },
+    "DOT-USDT-SWAP-fundingrates-2024-01.zip": {
+      "bytes": 1415,
+      "retrieved": "2026-12-26T17:40:28.019803+00:00",
+      "sha256": "c6d4b272624ee05e6fc843e8a6b66c2beb499db5b390b840207e59b3c380981d",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202401/DOT-USDT-SWAP-fundingrates-2024-01.zip?v=1001"
+    },
+    "DOT-USDT-SWAP-fundingrates-2024-02.zip": {
+      "bytes": 1305,
+      "retrieved": "2026-12-26T17:40:27.807189+00:00",
+      "sha256": "a741bf318153086b24cb045d4d5e7a5ffc246bfed0541db6c5b02caf247b5eb8",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202402/DOT-USDT-SWAP-fundingrates-2024-02.zip?v=1001"
+    },
+    "DOT-USDT-SWAP-fundingrates-2024-03.zip": {
+      "bytes": 1383,
+      "retrieved": "2026-12-26T17:40:27.617674+00:00",
+      "sha256": "2ac02bd73dbfed8d482627558c7fdab54796926aeac471ef8e40ee4c7db6ca8b",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202403/DOT-USDT-SWAP-fundingrates-2024-03.zip?v=1001"
+    },
+    "DOT-USDT-SWAP-fundingrates-2024-04.zip": {
+      "bytes": 1353,
+      "retrieved": "2026-12-26T17:40:28.195814+00:00",
+      "sha256": "1463a6d8368f6c8edfd54ba5d7bd4b0e5e919bab18939888acb3e0222276b9bc",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202404/DOT-USDT-SWAP-fundingrates-2024-04.zip?v=1001"
+    },
+    "DOT-USDT-SWAP-fundingrates-2024-05.zip": {
+      "bytes": 1395,
+      "retrieved": "2026-12-26T17:40:28.418051+00:00",
+      "sha256": "82aabe9602d9ae102b9779870a8e42218ca38403bf11ac5018956b5345b966ca",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202405/DOT-USDT-SWAP-fundingrates-2024-05.zip?v=1001"
+    },
+    "DOT-USDT-SWAP-fundingrates-2024-06.zip": {
+      "bytes": 1369,
+      "retrieved": "2026-12-26T17:40:28.619038+00:00",
+      "sha256": "efd22b4136b1539350fd1135f964bacf37a3ede4c4911adf4b8eb3ce7463a194",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202406/DOT-USDT-SWAP-fundingrates-2024-06.zip?v=1001"
+    },
+    "DOT-USDT-SWAP-fundingrates-2024-07.zip": {
+      "bytes": 1389,
+      "retrieved": "2026-12-26T17:40:28.808682+00:00",
+      "sha256": "5c9322cf204210204c8e52109ddaa74fccc459debb2f2a3bd38db12ecb2793da",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202407/DOT-USDT-SWAP-fundingrates-2024-07.zip?v=1001"
+    },
+    "DOT-USDT-SWAP-fundingrates-2024-08.zip": {
+      "bytes": 1398,
+      "retrieved": "2026-12-26T17:40:29.068188+00:00",
+      "sha256": "eaa9170e5f1b70f217be29ad163087ae9c2274c0a8458cfe6688bf8453be60bf",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202408/DOT-USDT-SWAP-fundingrates-2024-08.zip?v=1001"
+    },
+    "DOT-USDT-SWAP-fundingrates-2024-09.zip": {
+      "bytes": 1359,
+      "retrieved": "2026-12-26T17:40:29.197419+00:00",
+      "sha256": "8d045d8a62340df06b8a9a1025edec89aa6f23a44643a98765f5d60902382794",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202409/DOT-USDT-SWAP-fundingrates-2024-09.zip?v=1001"
+    },
+    "DOT-USDT-SWAP-fundingrates-2024-10.zip": {
+      "bytes": 1390,
+      "retrieved": "2026-12-26T17:40:29.448685+00:00",
+      "sha256": "19e87ac405b17a1670314f19f0794a9fd29e7f8a43a6b1cc1df9ff1751a3fcf4",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202410/DOT-USDT-SWAP-fundingrates-2024-10.zip?v=1001"
+    },
+    "DOT-USDT-SWAP-fundingrates-2024-11.zip": {
+      "bytes": 1361,
+      "retrieved": "2026-12-26T17:40:29.611590+00:00",
+      "sha256": "15baf301f17dc771eff6133092d3c96b3dbe589c6b079eefacea554ff2ad0652",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202411/DOT-USDT-SWAP-fundingrates-2024-11.zip?v=1001"
+    },
+    "DOT-USDT-SWAP-fundingrates-2024-12.zip": {
+      "bytes": 1392,
+      "retrieved": "2026-12-26T17:40:29.824823+00:00",
+      "sha256": "163b82c5b3a130a485e5a99c298fcd7faa73eba5a955e9a3bdc96f9ce4036fcd",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202412/DOT-USDT-SWAP-fundingrates-2024-12.zip?v=1001"
+    },
+    "ETC-USDT-SWAP-fundingrates-2024-01.zip": {
+      "bytes": 1440,
+      "retrieved": "2026-12-26T17:40:30.034578+00:00",
+      "sha256": "c37a6673cc67fee2af333039013221b12fe3fc44a6f52dba551d774f0d8ba8d3",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202401/ETC-USDT-SWAP-fundingrates-2024-01.zip?v=1001"
+    },
+    "ETC-USDT-SWAP-fundingrates-2024-02.zip": {
+      "bytes": 1321,
+      "retrieved": "2026-12-26T17:40:30.228189+00:00",
+      "sha256": "4e0ef4ddc7bf36d4733ff02194e36051a867c45d5dece89fbb4fc9ce0216850b",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202402/ETC-USDT-SWAP-fundingrates-2024-02.zip?v=1001"
+    },
+    "ETC-USDT-SWAP-fundingrates-2024-03.zip": {
+      "bytes": 1381,
+      "retrieved": "2026-12-26T17:40:30.396993+00:00",
+      "sha256": "61b0fc9989d630ef981d3becf98d54d5d13a45ba7f00ba49852cac39bfa415d9",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202403/ETC-USDT-SWAP-fundingrates-2024-03.zip?v=1001"
+    },
+    "ETC-USDT-SWAP-fundingrates-2024-04.zip": {
+      "bytes": 1358,
+      "retrieved": "2026-12-26T17:40:30.652646+00:00",
+      "sha256": "79bf6f27f66bddbdf22801ae36e9808ee0af999dfb1297eda8974af8ae2509d0",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202404/ETC-USDT-SWAP-fundingrates-2024-04.zip?v=1001"
+    },
+    "ETC-USDT-SWAP-fundingrates-2024-05.zip": {
+      "bytes": 1395,
+      "retrieved": "2026-12-26T17:40:30.807217+00:00",
+      "sha256": "41b6edd6c86493ec964d6fde80495ba906fe390221d5a1dd341601d5c75c2a95",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202405/ETC-USDT-SWAP-fundingrates-2024-05.zip?v=1001"
+    },
+    "ETC-USDT-SWAP-fundingrates-2024-06.zip": {
+      "bytes": 1343,
+      "retrieved": "2026-12-26T17:40:31.016967+00:00",
+      "sha256": "f2c6956d8ecc92e15eb14855b1568a5940426d5af14983aed6639783b81adc8e",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202406/ETC-USDT-SWAP-fundingrates-2024-06.zip?v=1001"
+    },
+    "ETC-USDT-SWAP-fundingrates-2024-07.zip": {
+      "bytes": 1376,
+      "retrieved": "2026-12-26T17:40:31.234758+00:00",
+      "sha256": "d0edf74a21a80cbeb2b3450e37c1dae00e9d4945f6f0ae99fd95f2d9d4d4f7a6",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202407/ETC-USDT-SWAP-fundingrates-2024-07.zip?v=1001"
+    },
+    "ETC-USDT-SWAP-fundingrates-2024-08.zip": {
+      "bytes": 1394,
+      "retrieved": "2026-12-26T17:40:31.396043+00:00",
+      "sha256": "475d679ac0caa97dd07f651e5ae00b64f9af833a3babd0c6ea134eaa49d16b24",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202408/ETC-USDT-SWAP-fundingrates-2024-08.zip?v=1001"
+    },
+    "ETC-USDT-SWAP-fundingrates-2024-09.zip": {
+      "bytes": 1352,
+      "retrieved": "2026-12-26T17:40:31.654489+00:00",
+      "sha256": "fda2402218144cbc982519e00a7e27ed41414adb4bd738072cee8b6aedfc37fc",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202409/ETC-USDT-SWAP-fundingrates-2024-09.zip?v=1001"
+    },
+    "ETC-USDT-SWAP-fundingrates-2024-10.zip": {
+      "bytes": 1397,
+      "retrieved": "2026-12-26T17:40:31.864237+00:00",
+      "sha256": "adae039c758f5abae923003272a4eadffa2211da062b3bba75ad9daa93e2f32a",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202410/ETC-USDT-SWAP-fundingrates-2024-10.zip?v=1001"
+    },
+    "ETC-USDT-SWAP-fundingrates-2024-11.zip": {
+      "bytes": 1371,
+      "retrieved": "2026-12-26T17:40:32.024444+00:00",
+      "sha256": "31523cc3b59eccdf61f5fccdd085fb261062bead2c578189babbebcb2511c8f7",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202411/ETC-USDT-SWAP-fundingrates-2024-11.zip?v=1001"
+    },
+    "ETC-USDT-SWAP-fundingrates-2024-12.zip": {
+      "bytes": 1393,
+      "retrieved": "2026-12-26T17:40:32.217320+00:00",
+      "sha256": "953dcf6e1db2f345a5416cf406cebfea19fbf90eb2e959e71e665c739f47a5f0",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202412/ETC-USDT-SWAP-fundingrates-2024-12.zip?v=1001"
+    },
+    "ETH-USDT-SWAP-fundingrates-2024-01.zip": {
+      "bytes": 1417,
+      "retrieved": "2026-12-26T17:40:32.426058+00:00",
+      "sha256": "b1b448b2fea0009d3f17f13e2298fee1edee0982a8e4b92c3c06bf8cd43b72f4",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202401/ETH-USDT-SWAP-fundingrates-2024-01.zip?v=1001"
+    },
+    "ETH-USDT-SWAP-fundingrates-2024-02.zip": {
+      "bytes": 1314,
+      "retrieved": "2026-12-26T17:40:32.625848+00:00",
+      "sha256": "52ed786b0ab5e634a9167bf68f7b4f8bbf77fd8d57b989a547a7f523311a3258",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202402/ETH-USDT-SWAP-fundingrates-2024-02.zip?v=1001"
+    },
+    "ETH-USDT-SWAP-fundingrates-2024-03.zip": {
+      "bytes": 1367,
+      "retrieved": "2026-12-26T17:40:32.823233+00:00",
+      "sha256": "94639249daa276e942bc222383f5e33b58c40d04ea750dcbb34184d14b211620",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202403/ETH-USDT-SWAP-fundingrates-2024-03.zip?v=1001"
+    },
+    "ETH-USDT-SWAP-fundingrates-2024-04.zip": {
+      "bytes": 1347,
+      "retrieved": "2026-12-26T17:40:33.019572+00:00",
+      "sha256": "fa1f8edd2472cca6943128d150ec408e0121da2048635621522e75b3f9a2ba55",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202404/ETH-USDT-SWAP-fundingrates-2024-04.zip?v=1001"
+    },
+    "ETH-USDT-SWAP-fundingrates-2024-05.zip": {
+      "bytes": 1378,
+      "retrieved": "2026-12-26T17:40:33.216171+00:00",
+      "sha256": "5e478addf1499bf049d38b1394da63fdea1093e6c70a0fb716344015a5c54066",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202405/ETH-USDT-SWAP-fundingrates-2024-05.zip?v=1001"
+    },
+    "ETH-USDT-SWAP-fundingrates-2024-06.zip": {
+      "bytes": 1350,
+      "retrieved": "2026-12-26T17:40:33.419815+00:00",
+      "sha256": "377e42c1fe7973c14f8bbce0cbcf7cc218708b6becf9d7790849c32ecbf198bc",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202406/ETH-USDT-SWAP-fundingrates-2024-06.zip?v=1001"
+    },
+    "ETH-USDT-SWAP-fundingrates-2024-07.zip": {
+      "bytes": 1371,
+      "retrieved": "2026-12-26T17:40:33.635840+00:00",
+      "sha256": "a4a5e4741f3660861099ee105d3a8f26585d97b2e986f14479d2070821ba5461",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202407/ETH-USDT-SWAP-fundingrates-2024-07.zip?v=1001"
+    },
+    "ETH-USDT-SWAP-fundingrates-2024-08.zip": {
+      "bytes": 1383,
+      "retrieved": "2026-12-26T17:40:33.845344+00:00",
+      "sha256": "39d34504f13de39b2f5b09e00e3ba56e727e7bb0e6cab06e421f97dd3336dd56",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202408/ETH-USDT-SWAP-fundingrates-2024-08.zip?v=1001"
+    },
+    "ETH-USDT-SWAP-fundingrates-2024-09.zip": {
+      "bytes": 1322,
+      "retrieved": "2026-12-26T17:40:34.009060+00:00",
+      "sha256": "51c44da8366f13d64dd859ce15b379e0ffcd2656146b6f927a467e03be13a74c",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202409/ETH-USDT-SWAP-fundingrates-2024-09.zip?v=1001"
+    },
+    "ETH-USDT-SWAP-fundingrates-2024-10.zip": {
+      "bytes": 1367,
+      "retrieved": "2026-12-26T17:40:34.227687+00:00",
+      "sha256": "ddfb9af304c4060880500234e24c02e8ac924e78e7abfbd2dfb85349da944915",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202410/ETH-USDT-SWAP-fundingrates-2024-10.zip?v=1001"
+    },
+    "ETH-USDT-SWAP-fundingrates-2024-11.zip": {
+      "bytes": 1324,
+      "retrieved": "2026-12-26T17:40:34.441066+00:00",
+      "sha256": "89a5b4031181c3e794ef445e2be27c5d04957ecb85c6b88f34791755dc7eaf37",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202411/ETH-USDT-SWAP-fundingrates-2024-11.zip?v=1001"
+    },
+    "ETH-USDT-SWAP-fundingrates-2024-12.zip": {
+      "bytes": 1366,
+      "retrieved": "2026-12-26T17:40:34.649732+00:00",
+      "sha256": "5651cc9970d4d69bbdabdc2287ef9566dff094e740afb9fd351af7d8f44343e8",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202412/ETH-USDT-SWAP-fundingrates-2024-12.zip?v=1001"
+    },
+    "ETH-USDT-SWAP-fundingrates-2026-09.zip": {
+      "bytes": 1281,
+      "retrieved": "2026-12-26T17:40:34.836006+00:00",
+      "sha256": "ad47af2ea264612e4a5d9a559a0bb544a1f8129db435af175aecb86e338fe650",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202609/ETH-USDT-SWAP-fundingrates-2026-09.zip?v=1001"
+    },
+    "FARTCOIN-USDT-SWAP-fundingrates-2026-09.zip": {
+      "bytes": 1447,
+      "retrieved": "2026-12-26T17:40:35.308457+00:00",
+      "sha256": "f9cf9095ed3b65925571d983e346e23f3f3df881b023b6804dfe74031bf96671",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202609/FARTCOIN-USDT-SWAP-fundingrates-2026-09.zip?v=1001"
+    },
+    "FIL-USDT-SWAP-fundingrates-2024-01.zip": {
+      "bytes": 1419,
+      "retrieved": "2026-12-26T17:40:35.217418+00:00",
+      "sha256": "fd0c7b6be0cbee22c55a2c5db81c75e7224e902dedb74f2adbb75ec78d526045",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202401/FIL-USDT-SWAP-fundingrates-2024-01.zip?v=1001"
+    },
+    "FIL-USDT-SWAP-fundingrates-2024-02.zip": {
+      "bytes": 1294,
+      "retrieved": "2026-12-26T17:40:35.424003+00:00",
+      "sha256": "9501f5dbaaf821f223f7a18320ad911673d15a55cd839367c6e1e0de9e8f986d",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202402/FIL-USDT-SWAP-fundingrates-2024-02.zip?v=1001"
+    },
+    "FIL-USDT-SWAP-fundingrates-2024-03.zip": {
+      "bytes": 1395,
+      "retrieved": "2026-12-26T17:40:35.612647+00:00",
+      "sha256": "e9b8b7b474eaa7402e8abf46d3e4816910d6afd8a80a57dd9764666b36806f11",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202403/FIL-USDT-SWAP-fundingrates-2024-03.zip?v=1001"
+    },
+    "FIL-USDT-SWAP-fundingrates-2024-04.zip": {
+      "bytes": 1360,
+      "retrieved": "2026-12-26T17:40:35.883572+00:00",
+      "sha256": "3a894fea78f271f35dc465fea6f0814eeb219a8a937030cb8bca54cf732f93b4",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202404/FIL-USDT-SWAP-fundingrates-2024-04.zip?v=1001"
+    },
+    "FIL-USDT-SWAP-fundingrates-2024-05.zip": {
+      "bytes": 1393,
+      "retrieved": "2026-12-26T17:40:36.017739+00:00",
+      "sha256": "dbfd1b2cc7d8083acf42b32bcbe9648a001de8a279db5adf545145e216ac8057",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202405/FIL-USDT-SWAP-fundingrates-2024-05.zip?v=1001"
+    },
+    "FIL-USDT-SWAP-fundingrates-2024-06.zip": {
+      "bytes": 1342,
+      "retrieved": "2026-12-26T17:40:36.212660+00:00",
+      "sha256": "102f563c67f516e509f1ab27a3b2e1fab3f875f55c1e73a6727152c715fb0576",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202406/FIL-USDT-SWAP-fundingrates-2024-06.zip?v=1001"
+    },
+    "FIL-USDT-SWAP-fundingrates-2024-07.zip": {
+      "bytes": 1378,
+      "retrieved": "2026-12-26T17:40:36.411120+00:00",
+      "sha256": "b6e496a299f6a0108ee8213b31ef95be012f417e7fa1877c854a68c214963f60",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202407/FIL-USDT-SWAP-fundingrates-2024-07.zip?v=1001"
+    },
+    "FIL-USDT-SWAP-fundingrates-2024-08.zip": {
+      "bytes": 1388,
+      "retrieved": "2026-12-26T17:40:36.628094+00:00",
+      "sha256": "eb46d15cda11bf730511ae3023ca6303e600d4d89ffba7b685e67901906e76a5",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202408/FIL-USDT-SWAP-fundingrates-2024-08.zip?v=1001"
+    },
+    "FIL-USDT-SWAP-fundingrates-2024-09.zip": {
+      "bytes": 1348,
+      "retrieved": "2026-12-26T17:40:36.896040+00:00",
+      "sha256": "b84a10fefdb807811dd1d1c7a4495d66ed382d9eb1e1015753bab73a651e3416",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202409/FIL-USDT-SWAP-fundingrates-2024-09.zip?v=1001"
+    },
+    "FIL-USDT-SWAP-fundingrates-2024-10.zip": {
+      "bytes": 1383,
+      "retrieved": "2026-12-26T17:40:37.087764+00:00",
+      "sha256": "1cf1c9791bf4590ed75279296d0e4a7e27ae67497b5b06ad4fd068fad58305dd",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202410/FIL-USDT-SWAP-fundingrates-2024-10.zip?v=1001"
+    },
+    "FIL-USDT-SWAP-fundingrates-2024-11.zip": {
+      "bytes": 1348,
+      "retrieved": "2026-12-26T17:40:37.266530+00:00",
+      "sha256": "fb51f100d6f0794d852e5ed23668532a893558256c5ac9d6ef3c0210eb790653",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202411/FIL-USDT-SWAP-fundingrates-2024-11.zip?v=1001"
+    },
+    "FIL-USDT-SWAP-fundingrates-2024-12.zip": {
+      "bytes": 1378,
+      "retrieved": "2026-12-26T17:40:37.450812+00:00",
+      "sha256": "0d9a7257b4e3e7c63c1217fe3c4b507254347d37616f48376b2ca3e907bc12b8",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202412/FIL-USDT-SWAP-fundingrates-2024-12.zip?v=1001"
+    },
+    "GMT-USDT-SWAP-fundingrates-2026-09.zip": {
+      "bytes": 1388,
+      "retrieved": "2026-12-26T17:40:37.640585+00:00",
+      "sha256": "194b855bf51f91eb0ec10e9b9c894149e0760df698f1d3ec2c16485a76875eae",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202609/GMT-USDT-SWAP-fundingrates-2026-09.zip?v=1001"
+    },
+    "HBAR-USDT-SWAP-fundingrates-2026-09.zip": {
+      "bytes": 853,
+      "retrieved": "2026-12-26T17:40:37.838718+00:00",
+      "sha256": "a77388cdbd4feee013462604a6ecbf0a4c0d4cef5a9c8286484b01225ddeb6bb",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202609/HBAR-USDT-SWAP-fundingrates-2026-09.zip?v=1001"
+    },
+    "ICP-USDT-SWAP-fundingrates-2024-01.zip": {
+      "bytes": 1431,
+      "retrieved": "2026-12-26T17:40:38.065523+00:00",
+      "sha256": "4136cd6268c20017942255173ad23d53c4265de22ec62cf4d44a04d9efd267a1",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202401/ICP-USDT-SWAP-fundingrates-2024-01.zip?v=1001"
+    },
+    "ICP-USDT-SWAP-fundingrates-2024-02.zip": {
+      "bytes": 1314,
+      "retrieved": "2026-12-26T17:40:38.241296+00:00",
+      "sha256": "90398a8327304e2aa32e6e55cc068ef2ed53441e7a4639da1f650c1dbc7cb262",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202402/ICP-USDT-SWAP-fundingrates-2024-02.zip?v=1001"
+    },
+    "ICP-USDT-SWAP-fundingrates-2024-03.zip": {
+      "bytes": 1385,
+      "retrieved": "2026-12-26T17:40:38.515942+00:00",
+      "sha256": "962cc0a7eed6e631dc00c6fb99e0ef83610ddd3ecc87c5882453542864d019e2",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202403/ICP-USDT-SWAP-fundingrates-2024-03.zip?v=1001"
+    },
+    "ICP-USDT-SWAP-fundingrates-2024-04.zip": {
+      "bytes": 1376,
+      "retrieved": "2026-12-26T17:40:38.658247+00:00",
+      "sha256": "763767ac4932bb6d25b5f482bd490eb76e2c3eb0ac4d8de2ba6ba7398b57206a",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202404/ICP-USDT-SWAP-fundingrates-2024-04.zip?v=1001"
+    },
+    "ICP-USDT-SWAP-fundingrates-2024-05.zip": {
+      "bytes": 1410,
+      "retrieved": "2026-12-26T17:40:38.886131+00:00",
+      "sha256": "123f1b1fac806a0cc563815d7a8035cee5ec77f751f15fb240027d1cb4cb9412",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202405/ICP-USDT-SWAP-fundingrates-2024-05.zip?v=1001"
+    },
+    "ICP-USDT-SWAP-fundingrates-2024-06.zip": {
+      "bytes": 1361,
+      "retrieved": "2026-12-26T17:40:39.074021+00:00",
+      "sha256": "54fd4780ce6148f2c2e20e5c2ee3aac89b4a9ca467fb6a55a097e86c83b507de",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202406/ICP-USDT-SWAP-fundingrates-2024-06.zip?v=1001"
+    },
+    "ICP-USDT-SWAP-fundingrates-2024-07.zip": {
+      "bytes": 1375,
+      "retrieved": "2026-12-26T17:40:39.269835+00:00",
+      "sha256": "ef3be5eccbfe40f11851b1a2bae29ef29af962e888f6b902bc42a530e1692343",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202407/ICP-USDT-SWAP-fundingrates-2024-07.zip?v=1001"
+    },
+    "ICP-USDT-SWAP-fundingrates-2024-08.zip": {
+      "bytes": 1397,
+      "retrieved": "2026-12-26T17:40:39.473319+00:00",
+      "sha256": "9bebe037bfa452405ee929812aa45562fa4fc57ca7d1d0fa7dbff2a61f8e082a",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202408/ICP-USDT-SWAP-fundingrates-2024-08.zip?v=1001"
+    },
+    "ICP-USDT-SWAP-fundingrates-2024-09.zip": {
+      "bytes": 1350,
+      "retrieved": "2026-12-26T17:40:39.647451+00:00",
+      "sha256": "e836d0b3c8defccc60cca551444fd6a761791d04954e1a7fdcad50acfc171e9c",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202409/ICP-USDT-SWAP-fundingrates-2024-09.zip?v=1001"
+    },
+    "ICP-USDT-SWAP-fundingrates-2024-10.zip": {
+      "bytes": 1402,
+      "retrieved": "2026-12-26T17:40:39.871870+00:00",
+      "sha256": "c5fc91f0010b3efc6a1bd90f3ad4605782bb35a6ad55815cc86446e0b3b46d61",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202410/ICP-USDT-SWAP-fundingrates-2024-10.zip?v=1001"
+    },
+    "ICP-USDT-SWAP-fundingrates-2024-11.zip": {
+      "bytes": 1358,
+      "retrieved": "2026-12-26T17:40:40.103136+00:00",
+      "sha256": "f4bd05c3ef9a27f86191e910056992a872e286d212da37d0452bb7c135e52093",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202411/ICP-USDT-SWAP-fundingrates-2024-11.zip?v=1001"
+    },
+    "ICP-USDT-SWAP-fundingrates-2024-12.zip": {
+      "bytes": 1395,
+      "retrieved": "2026-12-26T17:40:40.254955+00:00",
+      "sha256": "eeabf25794a1280339319ed17d62fc28ece1c4ffa7cdb8991440107b7da117cd",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202412/ICP-USDT-SWAP-fundingrates-2024-12.zip?v=1001"
+    },
+    "INJ-USDT-SWAP-fundingrates-2024-01.zip": {
+      "bytes": 1436,
+      "retrieved": "2026-12-26T17:40:40.490875+00:00",
+      "sha256": "fb858a14549ff650a3a222ba41cafeb40c672bddb0048c38dc196fd6cc3135c5",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202401/INJ-USDT-SWAP-fundingrates-2024-01.zip?v=1001"
+    },
+    "INJ-USDT-SWAP-fundingrates-2024-02.zip": {
+      "bytes": 1302,
+      "retrieved": "2026-12-26T17:40:40.948884+00:00",
+      "sha256": "9f74c9b686199ff388cacd0727c77499bcd75cb8c6140e8103eaff8356f341c5",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202402/INJ-USDT-SWAP-fundingrates-2024-02.zip?v=1001"
+    },
+    "INJ-USDT-SWAP-fundingrates-2024-03.zip": {
+      "bytes": 1395,
+      "retrieved": "2026-12-26T17:40:41.777364+00:00",
+      "sha256": "6ab95c37b7ced65ace06d938c1bb0e01180c7aa41fbadfa0ce8806cf6e1218b7",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202403/INJ-USDT-SWAP-fundingrates-2024-03.zip?v=1001"
+    },
+    "INJ-USDT-SWAP-fundingrates-2024-04.zip": {
+      "bytes": 1368,
+      "retrieved": "2026-12-26T17:40:41.090683+00:00",
+      "sha256": "f13386ba671e64c6b36977fd4a846c2a05c1d11ddf296439ab73b026f0747fb8",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202404/INJ-USDT-SWAP-fundingrates-2024-04.zip?v=1001"
+    },
+    "INJ-USDT-SWAP-fundingrates-2024-05.zip": {
+      "bytes": 1392,
+      "retrieved": "2026-12-26T17:40:42.179577+00:00",
+      "sha256": "fabe8a900884e312b422fee6f6cff4bc0a1060af3e3e2d6d5c1dfe6a9beb071c",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202405/INJ-USDT-SWAP-fundingrates-2024-05.zip?v=1001"
+    },
+    "INJ-USDT-SWAP-fundingrates-2024-06.zip": {
+      "bytes": 1358,
+      "retrieved": "2026-12-26T17:40:41.928199+00:00",
+      "sha256": "20b97852824af6f77d52199dc8903ba21ca83993adead793b241a4fab1318be2",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202406/INJ-USDT-SWAP-fundingrates-2024-06.zip?v=1001"
+    },
+    "INJ-USDT-SWAP-fundingrates-2024-07.zip": {
+      "bytes": 1394,
+      "retrieved": "2026-12-26T17:40:41.683355+00:00",
+      "sha256": "85c5716d83a369b3cca9d068d0875a17eabb70c7e962f04e4cbf59785085d63f",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202407/INJ-USDT-SWAP-fundingrates-2024-07.zip?v=1001"
+    },
+    "INJ-USDT-SWAP-fundingrates-2024-08.zip": {
+      "bytes": 1386,
+      "retrieved": "2026-12-26T17:40:42.171499+00:00",
+      "sha256": "ec7175afea9181efe0e3f8a533844c3f525d8346ba98cb63c426dc2dbb86fcd6",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202408/INJ-USDT-SWAP-fundingrates-2024-08.zip?v=1001"
+    },
+    "INJ-USDT-SWAP-fundingrates-2024-09.zip": {
+      "bytes": 1357,
+      "retrieved": "2026-12-26T17:40:42.118805+00:00",
+      "sha256": "ba896eaf0e4647b28cf76cdeacdc6f4f02dabbcf54b8399670ae3e66d0e1ebeb",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202409/INJ-USDT-SWAP-fundingrates-2024-09.zip?v=1001"
+    },
+    "INJ-USDT-SWAP-fundingrates-2024-10.zip": {
+      "bytes": 1391,
+      "retrieved": "2026-12-26T17:40:42.581435+00:00",
+      "sha256": "cb42729df640223b5156a51acb8271f5b5f11cc2c8a963e684cac3d697006a24",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202410/INJ-USDT-SWAP-fundingrates-2024-10.zip?v=1001"
+    },
+    "INJ-USDT-SWAP-fundingrates-2024-11.zip": {
+      "bytes": 1355,
+      "retrieved": "2026-12-26T17:40:43.444457+00:00",
+      "sha256": "1a539fb1095be91c16dc5bde29ec5270e094602d4983a94bf6650610438889a3",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202411/INJ-USDT-SWAP-fundingrates-2024-11.zip?v=1001"
+    },
+    "INJ-USDT-SWAP-fundingrates-2024-12.zip": {
+      "bytes": 1386,
+      "retrieved": "2026-12-26T17:40:43.052532+00:00",
+      "sha256": "1399d93b9586328c0105324af3577430dc7d1d8135038bad55b971c7fabaf5fa",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202412/INJ-USDT-SWAP-fundingrates-2024-12.zip?v=1001"
+    },
+    "LINK-USDT-SWAP-fundingrates-2024-01.zip": {
+      "bytes": 1409,
+      "retrieved": "2026-12-26T17:40:42.827849+00:00",
+      "sha256": "59cc3619f8e6ebc38baba6e4a97e3c8e4166e2a22d99ebc3a6d855fadd9956d8",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202401/LINK-USDT-SWAP-fundingrates-2024-01.zip?v=1001"
+    },
+    "LINK-USDT-SWAP-fundingrates-2024-02.zip": {
+      "bytes": 1306,
+      "retrieved": "2026-12-26T17:40:43.127450+00:00",
+      "sha256": "9f379403592b76b3547568fe806686d559021727b040c7f036795fbe8227674b",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202402/LINK-USDT-SWAP-fundingrates-2024-02.zip?v=1001"
+    },
+    "LINK-USDT-SWAP-fundingrates-2024-03.zip": {
+      "bytes": 1391,
+      "retrieved": "2026-12-26T17:40:43.274693+00:00",
+      "sha256": "cfe93c80d75426860871cc84f82988b375c79a6d0bc15e6ba2af16cf1a78beb1",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202403/LINK-USDT-SWAP-fundingrates-2024-03.zip?v=1001"
+    },
+    "LINK-USDT-SWAP-fundingrates-2024-04.zip": {
+      "bytes": 1365,
+      "retrieved": "2026-12-26T17:40:43.473588+00:00",
+      "sha256": "d4e9b7165a5f32e0fad41ec45a97039360b57185adb28a16982da69e1d487160",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202404/LINK-USDT-SWAP-fundingrates-2024-04.zip?v=1001"
+    },
+    "LINK-USDT-SWAP-fundingrates-2024-05.zip": {
+      "bytes": 1390,
+      "retrieved": "2026-12-26T17:40:43.655280+00:00",
+      "sha256": "d8a9f2f9f28f2c952aaa7df4a7c3b1030a3cc93f9bab4077bdf969fb7c6a5e79",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202405/LINK-USDT-SWAP-fundingrates-2024-05.zip?v=1001"
+    },
+    "LINK-USDT-SWAP-fundingrates-2024-06.zip": {
+      "bytes": 1364,
+      "retrieved": "2026-12-26T17:40:43.928848+00:00",
+      "sha256": "3d93aeb88406327bb9620bc88470d01ca26c1458fee2c46a47c45fe9d2586adb",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202406/LINK-USDT-SWAP-fundingrates-2024-06.zip?v=1001"
+    },
+    "LINK-USDT-SWAP-fundingrates-2024-07.zip": {
+      "bytes": 1396,
+      "retrieved": "2026-12-26T17:40:44.043116+00:00",
+      "sha256": "35b20644842370144245a1ef084f1c1bae4a80e66a6ea973bec9d0fe40db8f0f",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202407/LINK-USDT-SWAP-fundingrates-2024-07.zip?v=1001"
+    },
+    "LINK-USDT-SWAP-fundingrates-2024-08.zip": {
+      "bytes": 1405,
+      "retrieved": "2026-12-26T17:40:44.252297+00:00",
+      "sha256": "d0a641163374e83b61549f9dfa31e9ea366abf9119a404245ada35fd7deb19d1",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202408/LINK-USDT-SWAP-fundingrates-2024-08.zip?v=1001"
+    },
+    "LINK-USDT-SWAP-fundingrates-2024-09.zip": {
+      "bytes": 1351,
+      "retrieved": "2026-12-26T17:40:44.448727+00:00",
+      "sha256": "12921a86fc9c1a899538f681c9027dc5ff20ed470b318b8e4bc00beccf5d7d36",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202409/LINK-USDT-SWAP-fundingrates-2024-09.zip?v=1001"
+    },
+    "LINK-USDT-SWAP-fundingrates-2024-10.zip": {
+      "bytes": 1383,
+      "retrieved": "2026-12-26T17:40:44.665909+00:00",
+      "sha256": "54b979d304a40a51236661b6dc76169160e07fac25f4ea4af37fcee302210d12",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202410/LINK-USDT-SWAP-fundingrates-2024-10.zip?v=1001"
+    },
+    "LINK-USDT-SWAP-fundingrates-2024-11.zip": {
+      "bytes": 1364,
+      "retrieved": "2026-12-26T17:40:44.866916+00:00",
+      "sha256": "a8cbb74cbe34829a07aacd3a397403412acbef3452626d03b37dd3e0110dca1d",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202411/LINK-USDT-SWAP-fundingrates-2024-11.zip?v=1001"
+    },
+    "LINK-USDT-SWAP-fundingrates-2024-12.zip": {
+      "bytes": 1398,
+      "retrieved": "2026-12-26T17:40:45.028738+00:00",
+      "sha256": "d56f69a340d4c9a50ba4f61f33a85ad117e6b1279172f192a7f766f23059713c",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202412/LINK-USDT-SWAP-fundingrates-2024-12.zip?v=1001"
+    },
+    "LINK-USDT-SWAP-fundingrates-2026-09.zip": {
+      "bytes": 1063,
+      "retrieved": "2026-12-26T17:40:45.259085+00:00",
+      "sha256": "27fe95e1a1944e3314c690f1bc0c9c2058de0a2978b3a49e1ff972947e17bc32",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202609/LINK-USDT-SWAP-fundingrates-2026-09.zip?v=1001"
+    },
+    "LTC-USDT-SWAP-fundingrates-2024-01.zip": {
+      "bytes": 1419,
+      "retrieved": "2026-12-26T17:40:45.437373+00:00",
+      "sha256": "b5dd5f99a6aed836e53108c58d6750dda552320950eac6ff3eb2f7b797ac6b43",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202401/LTC-USDT-SWAP-fundingrates-2024-01.zip?v=1001"
+    },
+    "LTC-USDT-SWAP-fundingrates-2024-02.zip": {
+      "bytes": 1299,
+      "retrieved": "2026-12-26T17:40:45.687624+00:00",
+      "sha256": "1847098ece344a21560ff7aa3c7b0e52dc890ed4490adacd03534bbffd6638cd",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202402/LTC-USDT-SWAP-fundingrates-2024-02.zip?v=1001"
+    },
+    "LTC-USDT-SWAP-fundingrates-2024-03.zip": {
+      "bytes": 1378,
+      "retrieved": "2026-12-26T17:40:45.877536+00:00",
+      "sha256": "d03aa1460ca1b51fbe28f114f4ec1e241866bb74f71e98fb802cf698426da5d8",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202403/LTC-USDT-SWAP-fundingrates-2024-03.zip?v=1001"
+    },
+    "LTC-USDT-SWAP-fundingrates-2024-04.zip": {
+      "bytes": 1361,
+      "retrieved": "2026-12-26T17:40:46.043482+00:00",
+      "sha256": "db3b85f9d4bfe34eeedc3bdb31abdd3b03b525be2546e34d8d28094e9041daa6",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202404/LTC-USDT-SWAP-fundingrates-2024-04.zip?v=1001"
+    },
+    "LTC-USDT-SWAP-fundingrates-2024-05.zip": {
+      "bytes": 1383,
+      "retrieved": "2026-12-26T17:40:46.285662+00:00",
+      "sha256": "55649441b9b5afadba007ac21727f62fc53d5498ae246052fc523ff21397a638",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202405/LTC-USDT-SWAP-fundingrates-2024-05.zip?v=1001"
+    },
+    "LTC-USDT-SWAP-fundingrates-2024-06.zip": {
+      "bytes": 1345,
+      "retrieved": "2026-12-26T17:40:46.455720+00:00",
+      "sha256": "05232595c78dfece1aabb418cc392c0408df07c558596cce86f4b0040f1c00d2",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202406/LTC-USDT-SWAP-fundingrates-2024-06.zip?v=1001"
+    },
+    "LTC-USDT-SWAP-fundingrates-2024-07.zip": {
+      "bytes": 1395,
+      "retrieved": "2026-12-26T17:40:46.673719+00:00",
+      "sha256": "33f323f60bb57e7988de2d070e7a3dc76f68aa8b5ec350b3eea640f0aba5f816",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202407/LTC-USDT-SWAP-fundingrates-2024-07.zip?v=1001"
+    },
+    "LTC-USDT-SWAP-fundingrates-2024-08.zip": {
+      "bytes": 1383,
+      "retrieved": "2026-12-26T17:40:46.858420+00:00",
+      "sha256": "ec147bd82d963734a55bf7b67b2e3a7f9332426f4a5d3c169687d49e239cf096",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202408/LTC-USDT-SWAP-fundingrates-2024-08.zip?v=1001"
+    },
+    "LTC-USDT-SWAP-fundingrates-2024-09.zip": {
+      "bytes": 1336,
+      "retrieved": "2026-12-26T17:40:47.108938+00:00",
+      "sha256": "a74c7025f075062b38b6513bf67f9886aa432b39a3c824d2d22f77e7f1b042e1",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202409/LTC-USDT-SWAP-fundingrates-2024-09.zip?v=1001"
+    },
+    "LTC-USDT-SWAP-fundingrates-2024-10.zip": {
+      "bytes": 1377,
+      "retrieved": "2026-12-26T17:40:47.363495+00:00",
+      "sha256": "bc6be41c32a9e13a22c294d13c68c8e94f837abf67b4b7f1b25289512706bde5",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202410/LTC-USDT-SWAP-fundingrates-2024-10.zip?v=1001"
+    },
+    "LTC-USDT-SWAP-fundingrates-2024-11.zip": {
+      "bytes": 1339,
+      "retrieved": "2026-12-26T17:40:47.474933+00:00",
+      "sha256": "a0a7222e32de94af6d81c8ef8b3b72a7f851936b93c4495fda49829495d05666",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202411/LTC-USDT-SWAP-fundingrates-2024-11.zip?v=1001"
+    },
+    "LTC-USDT-SWAP-fundingrates-2024-12.zip": {
+      "bytes": 1394,
+      "retrieved": "2026-12-26T17:40:47.653393+00:00",
+      "sha256": "3938b2cd65fc25de193a1cd877e1c17518c33123826b175abcac94fa8af1413e",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202412/LTC-USDT-SWAP-fundingrates-2024-12.zip?v=1001"
+    },
+    "LTC-USDT-SWAP-fundingrates-2026-09.zip": {
+      "bytes": 987,
+      "retrieved": "2026-12-26T17:40:47.904966+00:00",
+      "sha256": "5266e9836d575cf037fc837f83522a695819a1140e3ff68b5e1f4b1498f14fa2",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202609/LTC-USDT-SWAP-fundingrates-2026-09.zip?v=1001"
+    },
+    "MATIC-USDT-SWAP-fundingrates-2024-01.zip": {
+      "bytes": 1408,
+      "retrieved": "2026-12-26T17:40:48.447544+00:00",
+      "sha256": "7fbf5a32d03fd37ba817b29aaf5de2c9f7bddc2c145eaec62cceb1e6f5cc1ebf",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202401/MATIC-USDT-SWAP-fundingrates-2024-01.zip?v=1001"
+    },
+    "MATIC-USDT-SWAP-fundingrates-2024-02.zip": {
+      "bytes": 1305,
+      "retrieved": "2026-12-26T17:40:48.672515+00:00",
+      "sha256": "bd15ed8ecc6a9b60186de3e95a36f47b04299ba8620fa3329641f2cd76d1d5d3",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202402/MATIC-USDT-SWAP-fundingrates-2024-02.zip?v=1001"
+    },
+    "MATIC-USDT-SWAP-fundingrates-2024-03.zip": {
+      "bytes": 1395,
+      "retrieved": "2026-12-26T17:40:48.912625+00:00",
+      "sha256": "7daa281352c011adc750ad31372faf320eb8b909454cabd70b27041a49a8e235",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202403/MATIC-USDT-SWAP-fundingrates-2024-03.zip?v=1001"
+    },
+    "MATIC-USDT-SWAP-fundingrates-2024-04.zip": {
+      "bytes": 1372,
+      "retrieved": "2026-12-26T17:40:48.710095+00:00",
+      "sha256": "6cfad3f8437287c91b4ebee30e528b33342a13214abaf9c14d7971c720d00e6a",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202404/MATIC-USDT-SWAP-fundingrates-2024-04.zip?v=1001"
+    },
+    "MATIC-USDT-SWAP-fundingrates-2024-05.zip": {
+      "bytes": 1390,
+      "retrieved": "2026-12-26T17:40:48.993392+00:00",
+      "sha256": "af0f6fa4ba3232be3fedbc049a4d5d9d90b9e31a85a0978b3ec4ff10f4476c37",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202405/MATIC-USDT-SWAP-fundingrates-2024-05.zip?v=1001"
+    },
+    "MATIC-USDT-SWAP-fundingrates-2024-06.zip": {
+      "bytes": 1373,
+      "retrieved": "2026-12-26T17:40:49.145631+00:00",
+      "sha256": "19778eba67fd33689c2b618b43b4f9825f1abe6c24ad9ff340f8069358d6c370",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202406/MATIC-USDT-SWAP-fundingrates-2024-06.zip?v=1001"
+    },
+    "MATIC-USDT-SWAP-fundingrates-2024-07.zip": {
+      "bytes": 1393,
+      "retrieved": "2026-12-26T17:40:49.291362+00:00",
+      "sha256": "a526eb9f5691303fe278308d8cfae4086ffcb56a3f6d29571366f20fbef7d402",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202407/MATIC-USDT-SWAP-fundingrates-2024-07.zip?v=1001"
+    },
+    "MATIC-USDT-SWAP-fundingrates-2024-08.zip": {
+      "bytes": 1391,
+      "retrieved": "2026-12-26T17:40:49.560443+00:00",
+      "sha256": "61128f77bb7b6db8a04829cde4db3a150d5a486e1b0c1578fbc34cefa2ba22cc",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202408/MATIC-USDT-SWAP-fundingrates-2024-08.zip?v=1001"
+    },
+    "MATIC-USDT-SWAP-fundingrates-2024-09.zip": {
+      "bytes": 411,
+      "retrieved": "2026-12-26T17:40:50.548555+00:00",
+      "sha256": "c0f0b44db73c3f71885f440ba3ce4f03bcc568a3afd51aefab2614513c34fe34",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202409/MATIC-USDT-SWAP-fundingrates-2024-09.zip?v=1001"
+    },
+    "ME-USDT-SWAP-fundingrates-2026-09.zip": {
+      "bytes": 1049,
+      "retrieved": "2026-12-26T17:40:49.923811+00:00",
+      "sha256": "4d0c4f77faa1e0e6bd220a45e26f12951d9e815b6f8c6fbbb20017594695aeb4",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202609/ME-USDT-SWAP-fundingrates-2026-09.zip?v=1001"
+    },
+    "MINA-USDT-SWAP-fundingrates-2024-01.zip": {
+      "bytes": 1441,
+      "retrieved": "2026-12-26T17:40:50.129207+00:00",
+      "sha256": "0e5f61c3b4a4548450612aeceef73246da75f301296c79a6866a0484b9d1f5df",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202401/MINA-USDT-SWAP-fundingrates-2024-01.zip?v=1001"
+    },
+    "MINA-USDT-SWAP-fundingrates-2024-02.zip": {
+      "bytes": 1323,
+      "retrieved": "2026-12-26T17:40:51.184226+00:00",
+      "sha256": "5bd73517a8bd4a342ac7f358b6fc51d9ccce0659d023e8237947d2c8246621a8",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202402/MINA-USDT-SWAP-fundingrates-2024-02.zip?v=1001"
+    },
+    "MINA-USDT-SWAP-fundingrates-2024-03.zip": {
+      "bytes": 1392,
+      "retrieved": "2026-12-26T17:40:50.757739+00:00",
+      "sha256": "4dba264a807630431a4bb9e0b771cf76ea1f88fb3cdaeb6637e374c65c2bb0d1",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202403/MINA-USDT-SWAP-fundingrates-2024-03.zip?v=1001"
+    },
+    "MINA-USDT-SWAP-fundingrates-2024-04.zip": {
+      "bytes": 1367,
+      "retrieved": "2026-12-26T17:40:50.721701+00:00",
+      "sha256": "37bd958ce2bf37e86b06e6dcffb6bf2287581b6b4dacb739ef5db7b5f0ba12c6",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202404/MINA-USDT-SWAP-fundingrates-2024-04.zip?v=1001"
+    },
+    "MINA-USDT-SWAP-fundingrates-2024-05.zip": {
+      "bytes": 1386,
+      "retrieved": "2026-12-26T17:40:51.186299+00:00",
+      "sha256": "524011a81b3a6876c0477b21b20895e9040dc3a1fa7e2873cbe2cec4e2e284b3",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202405/MINA-USDT-SWAP-fundingrates-2024-05.zip?v=1001"
+    },
+    "MINA-USDT-SWAP-fundingrates-2024-06.zip": {
+      "bytes": 1376,
+      "retrieved": "2026-12-26T17:40:51.402654+00:00",
+      "sha256": "95c2e2448f1d6b929ae914791b9cb497d0f2206eba6849355310dd59bdc62078",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202406/MINA-USDT-SWAP-fundingrates-2024-06.zip?v=1001"
+    },
+    "MINA-USDT-SWAP-fundingrates-2024-07.zip": {
+      "bytes": 1623,
+      "retrieved": "2026-12-26T17:40:51.599918+00:00",
+      "sha256": "9afabed6fe72f44d9272ae2d289100e952359d869ef0dff001f71ca4c66b1397",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202407/MINA-USDT-SWAP-fundingrates-2024-07.zip?v=1001"
+    },
+    "MINA-USDT-SWAP-fundingrates-2024-08.zip": {
+      "bytes": 2530,
+      "retrieved": "2026-12-26T17:40:51.985350+00:00",
+      "sha256": "d6dbe2c39d6efb5a36ddf5135b2d133e102856a781d7d17e7a5d8544ecb468f0",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202408/MINA-USDT-SWAP-fundingrates-2024-08.zip?v=1001"
+    },
+    "MINA-USDT-SWAP-fundingrates-2024-09.zip": {
+      "bytes": 2448,
+      "retrieved": "2026-12-26T17:40:52.425258+00:00",
+      "sha256": "455ac320730bafd65a638eb7248c8c57a48f671a07617f9c04bb9cd009e25fc1",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202409/MINA-USDT-SWAP-fundingrates-2024-09.zip?v=1001"
+    },
+    "MINA-USDT-SWAP-fundingrates-2024-10.zip": {
+      "bytes": 2541,
+      "retrieved": "2026-12-26T17:40:52.167279+00:00",
+      "sha256": "2d4892e80b3bf54199d17e53a2c54658006b27f1300930287791005b46616c87",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202410/MINA-USDT-SWAP-fundingrates-2024-10.zip?v=1001"
+    },
+    "MINA-USDT-SWAP-fundingrates-2024-11.zip": {
+      "bytes": 2442,
+      "retrieved": "2026-12-26T17:40:52.365499+00:00",
+      "sha256": "8e6a341effde72a61304d4b3a0ce20ef39a52b31f07c57bf2664b88b7b403eee",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202411/MINA-USDT-SWAP-fundingrates-2024-11.zip?v=1001"
+    },
+    "MINA-USDT-SWAP-fundingrates-2024-12.zip": {
+      "bytes": 2527,
+      "retrieved": "2026-12-26T17:40:52.273118+00:00",
+      "sha256": "4673f8d3bdeb39bf31325822d7d770e8bc70e6537b1e980f776e4a819c0bd02e",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202412/MINA-USDT-SWAP-fundingrates-2024-12.zip?v=1001"
+    },
+    "MORPHO-USDT-SWAP-fundingrates-2026-09.zip": {
+      "bytes": 1268,
+      "retrieved": "2026-12-26T17:40:52.485469+00:00",
+      "sha256": "7ec89e97ea4509e5d4cf88aa631598a8d8ce2ee1b5f0fe0c2453992541bc3d81",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202609/MORPHO-USDT-SWAP-fundingrates-2026-09.zip?v=1001"
+    },
+    "MOVE-USDT-SWAP-fundingrates-2026-09.zip": {
+      "bytes": 1448,
+      "retrieved": "2026-12-26T17:40:52.704206+00:00",
+      "sha256": "ecaa7feedd8ca93c0400b73e347ce7d3d90b5973e9de8c07781b36f9e22e7abc",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202609/MOVE-USDT-SWAP-fundingrates-2026-09.zip?v=1001"
+    },
+    "NEAR-USDT-SWAP-fundingrates-2024-01.zip": {
+      "bytes": 1435,
+      "retrieved": "2026-12-26T17:40:52.873413+00:00",
+      "sha256": "9f6bc3a478e94037ee1abf88e6aab721aa83b3791040462b45b1714685350f67",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202401/NEAR-USDT-SWAP-fundingrates-2024-01.zip?v=1001"
+    },
+    "NEAR-USDT-SWAP-fundingrates-2024-02.zip": {
+      "bytes": 1300,
+      "retrieved": "2026-12-26T17:40:53.040900+00:00",
+      "sha256": "8239cb6296130a7d7195496d018c4c998c12f5991ee00d2d66da9de62e17983b",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202402/NEAR-USDT-SWAP-fundingrates-2024-02.zip?v=1001"
+    },
+    "NEAR-USDT-SWAP-fundingrates-2024-03.zip": {
+      "bytes": 1390,
+      "retrieved": "2026-12-26T17:40:53.286968+00:00",
+      "sha256": "3e167a7572a3a5fb7974cfc8cd6eac55d3b24af5284094508e78c1fd47f4cfba",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202403/NEAR-USDT-SWAP-fundingrates-2024-03.zip?v=1001"
+    },
+    "NEAR-USDT-SWAP-fundingrates-2024-04.zip": {
+      "bytes": 1359,
+      "retrieved": "2026-12-26T17:40:53.464081+00:00",
+      "sha256": "86bf631d14075bca56bde1214c1ed7b542ba0dadcaebee3fe0b3f7c7f69d1ec1",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202404/NEAR-USDT-SWAP-fundingrates-2024-04.zip?v=1001"
+    },
+    "NEAR-USDT-SWAP-fundingrates-2024-05.zip": {
+      "bytes": 1392,
+      "retrieved": "2026-12-26T17:40:53.683058+00:00",
+      "sha256": "7f8378c3fcabadf9bb4ccf69119d15ac5c161e4ebaff212df8639762a27d8774",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202405/NEAR-USDT-SWAP-fundingrates-2024-05.zip?v=1001"
+    },
+    "NEAR-USDT-SWAP-fundingrates-2024-06.zip": {
+      "bytes": 1369,
+      "retrieved": "2026-12-26T17:40:53.858605+00:00",
+      "sha256": "1e1c91c86640cbf0b6e0f1b1dc88316506d0bfdd031192e1361daaa555730be9",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202406/NEAR-USDT-SWAP-fundingrates-2024-06.zip?v=1001"
+    },
+    "NEAR-USDT-SWAP-fundingrates-2024-07.zip": {
+      "bytes": 1388,
+      "retrieved": "2026-12-26T17:40:54.058038+00:00",
+      "sha256": "181d9ac5fcd9e5c02fe88d01bc024d667e9d87ce17abd9b4b9136f912e38c04b",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202407/NEAR-USDT-SWAP-fundingrates-2024-07.zip?v=1001"
+    },
+    "NEAR-USDT-SWAP-fundingrates-2024-08.zip": {
+      "bytes": 1396,
+      "retrieved": "2026-12-26T17:40:54.279242+00:00",
+      "sha256": "6ea482e09f3fdb920ba53cee2aa86d7742086d1baff7922c0eaa400cd51b2803",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202408/NEAR-USDT-SWAP-fundingrates-2024-08.zip?v=1001"
+    },
+    "NEAR-USDT-SWAP-fundingrates-2024-09.zip": {
+      "bytes": 1363,
+      "retrieved": "2026-12-26T17:40:54.544879+00:00",
+      "sha256": "e6508e95115ba102b8d465ed39935a8b774ff42a4afb6e9ded462646acf17b3a",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202409/NEAR-USDT-SWAP-fundingrates-2024-09.zip?v=1001"
+    },
+    "NEAR-USDT-SWAP-fundingrates-2024-10.zip": {
+      "bytes": 1403,
+      "retrieved": "2026-12-26T17:40:54.735262+00:00",
+      "sha256": "cf5e321b3b209c8c481f9f934b0330a326e9143e795798ff23dd63aaadd38a66",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202410/NEAR-USDT-SWAP-fundingrates-2024-10.zip?v=1001"
+    },
+    "NEAR-USDT-SWAP-fundingrates-2024-11.zip": {
+      "bytes": 1352,
+      "retrieved": "2026-12-26T17:40:54.870239+00:00",
+      "sha256": "7cab13a37b0547a1baf78a8039ff57546e573386b38df0be3a9c9d8cfa62ced3",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202411/NEAR-USDT-SWAP-fundingrates-2024-11.zip?v=1001"
+    },
+    "NEAR-USDT-SWAP-fundingrates-2024-12.zip": {
+      "bytes": 1396,
+      "retrieved": "2026-12-26T17:40:55.036956+00:00",
+      "sha256": "cfbf7d7dfe371674e6e0390d6b85bc1d81472e03b3e4d32cbc9a8702e665ab81",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202412/NEAR-USDT-SWAP-fundingrates-2024-12.zip?v=1001"
+    },
+    "OL-USDT-SWAP-fundingrates-2026-09.zip": {
+      "bytes": 938,
+      "retrieved": "2026-12-26T17:40:56.236715+00:00",
+      "sha256": "fe775dece6b176d229b38ee80fff531a5152aa4e315bff32194bfaa7b37ff08e",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202609/OL-USDT-SWAP-fundingrates-2026-09.zip?v=1001"
+    },
+    "OP-USDT-SWAP-fundingrates-2024-01.zip": {
+      "bytes": 1425,
+      "retrieved": "2026-12-26T17:40:55.490299+00:00",
+      "sha256": "7fdd6952d5538515ed92ce61cb276f66dadd7d977386320cae9969f639ec537c",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202401/OP-USDT-SWAP-fundingrates-2024-01.zip?v=1001"
+    },
+    "OP-USDT-SWAP-fundingrates-2024-02.zip": {
+      "bytes": 1295,
+      "retrieved": "2026-12-26T17:40:55.684484+00:00",
+      "sha256": "683dc7e2397ac0c303bc9978479a828010ba9ae83eb4ef8a5837080cc92c6c6d",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202402/OP-USDT-SWAP-fundingrates-2024-02.zip?v=1001"
+    },
+    "OP-USDT-SWAP-fundingrates-2024-03.zip": {
+      "bytes": 1370,
+      "retrieved": "2026-12-26T17:40:55.868161+00:00",
+      "sha256": "2f3fe9fbd83743b7c7495d0587733fd4f9a2ff43aeec62e64e98e08a5eeb34a5",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202403/OP-USDT-SWAP-fundingrates-2024-03.zip?v=1001"
+    },
+    "OP-USDT-SWAP-fundingrates-2024-04.zip": {
+      "bytes": 1356,
+      "retrieved": "2026-12-26T17:40:56.126426+00:00",
+      "sha256": "2640b5dbf5a69058cff5b7175740fa9339efb7e20d6d3b51f842be0c4c65dbe7",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202404/OP-USDT-SWAP-fundingrates-2024-04.zip?v=1001"
+    },
+    "OP-USDT-SWAP-fundingrates-2024-05.zip": {
+      "bytes": 1369,
+      "retrieved": "2026-12-26T17:40:56.238745+00:00",
+      "sha256": "95f79bcc1d03e63795017856eba9fa94f0e26a179a45423f09a9bfe0948cef95",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202405/OP-USDT-SWAP-fundingrates-2024-05.zip?v=1001"
+    },
+    "OP-USDT-SWAP-fundingrates-2024-06.zip": {
+      "bytes": 1348,
+      "retrieved": "2026-12-26T17:40:56.444180+00:00",
+      "sha256": "131f3c313baede04469520d8bc6c5e28070993a5f1c656cb024e3d979b4dcefd",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202406/OP-USDT-SWAP-fundingrates-2024-06.zip?v=1001"
+    },
+    "OP-USDT-SWAP-fundingrates-2024-07.zip": {
+      "bytes": 1354,
+      "retrieved": "2026-12-26T17:40:56.665604+00:00",
+      "sha256": "9c8b1f59525e93a77278fa2f6da09ded5cc48a09ed383ce0c1fac4d7372b53e6",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202407/OP-USDT-SWAP-fundingrates-2024-07.zip?v=1001"
+    },
+    "OP-USDT-SWAP-fundingrates-2024-08.zip": {
+      "bytes": 1389,
+      "retrieved": "2026-12-26T17:40:56.893698+00:00",
+      "sha256": "2bff758d1edd9740b2886702d22f15780addac160d987179fd1c919bd684463d",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202408/OP-USDT-SWAP-fundingrates-2024-08.zip?v=1001"
+    },
+    "OP-USDT-SWAP-fundingrates-2024-09.zip": {
+      "bytes": 1337,
+      "retrieved": "2026-12-26T17:40:57.075230+00:00",
+      "sha256": "2c6631c586db76fa5e757ae3ab1180e04a28f670cd600e0db398586f954e617d",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202409/OP-USDT-SWAP-fundingrates-2024-09.zip?v=1001"
+    },
+    "OP-USDT-SWAP-fundingrates-2024-10.zip": {
+      "bytes": 1381,
+      "retrieved": "2026-12-26T17:40:57.251561+00:00",
+      "sha256": "8579976987b5d23ff564b34a40d87def623700b93a7577b15d591eb02d77f0a6",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202410/OP-USDT-SWAP-fundingrates-2024-10.zip?v=1001"
+    },
+    "OP-USDT-SWAP-fundingrates-2024-11.zip": {
+      "bytes": 1348,
+      "retrieved": "2026-12-26T17:40:57.515917+00:00",
+      "sha256": "6dc58a9f6b4c500a4545e4ee5a528e4ece43e6cdbdfeebef38e3ac5527343f72",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202411/OP-USDT-SWAP-fundingrates-2024-11.zip?v=1001"
+    },
+    "OP-USDT-SWAP-fundingrates-2024-12.zip": {
+      "bytes": 1394,
+      "retrieved": "2026-12-26T17:40:57.677085+00:00",
+      "sha256": "573d8ea918bc09c84b65e4f1ad9786114e7dde3991356aef80a6693282a7238d",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202412/OP-USDT-SWAP-fundingrates-2024-12.zip?v=1001"
+    },
+    "ORDI-USDT-SWAP-fundingrates-2024-01.zip": {
+      "bytes": 1436,
+      "retrieved": "2026-12-26T17:40:58.164582+00:00",
+      "sha256": "ea0a882581d9e909094d5501a7d1f8a67b49331a59815d21aa7887323716467f",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202401/ORDI-USDT-SWAP-fundingrates-2024-01.zip?v=1001"
+    },
+    "ORDI-USDT-SWAP-fundingrates-2024-02.zip": {
+      "bytes": 1312,
+      "retrieved": "2026-12-26T17:40:59.077660+00:00",
+      "sha256": "5a654b1812a4475fe4ebe7f0da6a97ad6d5ed42f59e1d37e26ae106384dae7c4",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202402/ORDI-USDT-SWAP-fundingrates-2024-02.zip?v=1001"
+    },
+    "ORDI-USDT-SWAP-fundingrates-2024-03.zip": {
+      "bytes": 1385,
+      "retrieved": "2026-12-26T17:40:58.274518+00:00",
+      "sha256": "a4c53ec06ece710860659e97f40e2f04da088e20ef14468e9d223052e25cfcab",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202403/ORDI-USDT-SWAP-fundingrates-2024-03.zip?v=1001"
+    },
+    "ORDI-USDT-SWAP-fundingrates-2024-04.zip": {
+      "bytes": 1367,
+      "retrieved": "2026-12-26T17:40:58.475138+00:00",
+      "sha256": "43b1e724c6504b7bc7cbeea64bd99773b154c864d9259c95191e6f5aac8003b9",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202404/ORDI-USDT-SWAP-fundingrates-2024-04.zip?v=1001"
+    },
+    "ORDI-USDT-SWAP-fundingrates-2024-05.zip": {
+      "bytes": 1395,
+      "retrieved": "2026-12-26T17:40:58.961738+00:00",
+      "sha256": "52a78e435022c1923456ad11262e5eb285ba3ce722fc907928a3b6469fcb192a",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202405/ORDI-USDT-SWAP-fundingrates-2024-05.zip?v=1001"
+    },
+    "ORDI-USDT-SWAP-fundingrates-2024-06.zip": {
+      "bytes": 1357,
+      "retrieved": "2026-12-26T17:40:59.225718+00:00",
+      "sha256": "ca8c67732b7d8bba0c3de9f80d188885bd4492628fa19fef301d602a054f788b",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202406/ORDI-USDT-SWAP-fundingrates-2024-06.zip?v=1001"
+    },
+    "ORDI-USDT-SWAP-fundingrates-2024-07.zip": {
+      "bytes": 1395,
+      "retrieved": "2026-12-26T17:40:59.151919+00:00",
+      "sha256": "9b4768eb85baef6b82181eda0728a0ff26e7a5f4447d29f012635d908fe68df1",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202407/ORDI-USDT-SWAP-fundingrates-2024-07.zip?v=1001"
+    },
+    "ORDI-USDT-SWAP-fundingrates-2024-08.zip": {
+      "bytes": 1394,
+      "retrieved": "2026-12-26T17:40:59.716806+00:00",
+      "sha256": "7ff58634d96e739b939735271c650963693138704171020099f13735b6ce1954",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202408/ORDI-USDT-SWAP-fundingrates-2024-08.zip?v=1001"
+    },
+    "ORDI-USDT-SWAP-fundingrates-2024-09.zip": {
+      "bytes": 1353,
+      "retrieved": "2026-12-26T17:40:59.896185+00:00",
+      "sha256": "c9325a32e6f6b146a801a21c0334768459246c7ebb0b834878fd7c78b548ef59",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202409/ORDI-USDT-SWAP-fundingrates-2024-09.zip?v=1001"
+    },
+    "ORDI-USDT-SWAP-fundingrates-2024-10.zip": {
+      "bytes": 1362,
+      "retrieved": "2026-12-26T17:41:00.806198+00:00",
+      "sha256": "af40c41ec8b044fd84f6d969176a5c43049105b5775078702011b74dd904512e",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202410/ORDI-USDT-SWAP-fundingrates-2024-10.zip?v=1001"
+    },
+    "ORDI-USDT-SWAP-fundingrates-2024-11.zip": {
+      "bytes": 1349,
+      "retrieved": "2026-12-26T17:41:00.903016+00:00",
+      "sha256": "97085d0e5b5cc69f33a64d62df17b215e05493e62977729d0d808b0605a7f9ea",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202411/ORDI-USDT-SWAP-fundingrates-2024-11.zip?v=1001"
+    },
+    "ORDI-USDT-SWAP-fundingrates-2024-12.zip": {
+      "bytes": 1399,
+      "retrieved": "2026-12-26T17:41:00.195320+00:00",
+      "sha256": "f42081944526c96bd241ab83da355e5ba9ad823610b12d09aabeb8eefd1953c2",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202412/ORDI-USDT-SWAP-fundingrates-2024-12.zip?v=1001"
+    },
+    "ORDI-USDT-SWAP-fundingrates-2026-09.zip": {
+      "bytes": 1139,
+      "retrieved": "2026-12-26T17:41:00.305996+00:00",
+      "sha256": "3d22280695395ce09b05ec2b912492152acc16d9ea51c7407b512b0faeaf9610",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202609/ORDI-USDT-SWAP-fundingrates-2026-09.zip?v=1001"
+    },
+    "PENGU-USDT-SWAP-fundingrates-2026-09.zip": {
+      "bytes": 1512,
+      "retrieved": "2026-12-26T17:41:00.867208+00:00",
+      "sha256": "ab60228cd47fa6c42459a0352993daa5531e0f14aeebfe80437daf957c1f902f",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202609/PENGU-USDT-SWAP-fundingrates-2026-09.zip?v=1001"
+    },
+    "PEPE-USDT-SWAP-fundingrates-2026-09.zip": {
+      "bytes": 996,
+      "retrieved": "2026-12-26T17:41:00.690670+00:00",
+      "sha256": "c7b398841ac76db35628cbcfdfcdda8c9aa4855f4343476c03281c1b2b8fe5cb",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202609/PEPE-USDT-SWAP-fundingrates-2026-09.zip?v=1001"
+    },
+    "PNUT-USDT-SWAP-fundingrates-2026-09.zip": {
+      "bytes": 1237,
+      "retrieved": "2026-12-26T17:41:01.270791+00:00",
+      "sha256": "665aac57b1138914b0068295c8da22e06fbf36998b5b33bd68128f7a5f6f7634",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202609/PNUT-USDT-SWAP-fundingrates-2026-09.zip?v=1001"
+    },
+    "SATS-USDT-SWAP-fundingrates-2024-01.zip": {
+      "bytes": 1431,
+      "retrieved": "2026-12-26T17:41:02.138774+00:00",
+      "sha256": "6e054f480d8a6e0365fb5d624092ef18ed41c0d5216701e62e02a2183651f238",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202401/SATS-USDT-SWAP-fundingrates-2024-01.zip?v=1001"
+    },
+    "SATS-USDT-SWAP-fundingrates-2024-02.zip": {
+      "bytes": 1294,
+      "retrieved": "2026-12-26T17:41:01.621253+00:00",
+      "sha256": "b9351412ce9db6f642c27a1a54397e08e939c29e8e5aa2e0425cc5e3f804d994",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202402/SATS-USDT-SWAP-fundingrates-2024-02.zip?v=1001"
+    },
+    "SATS-USDT-SWAP-fundingrates-2024-03.zip": {
+      "bytes": 1388,
+      "retrieved": "2026-12-26T17:41:01.598523+00:00",
+      "sha256": "6dea655987b76b6d287ec6538f6953fc91259b7dd7336763b44d49c382b663ed",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202403/SATS-USDT-SWAP-fundingrates-2024-03.zip?v=1001"
+    },
+    "SATS-USDT-SWAP-fundingrates-2024-04.zip": {
+      "bytes": 1361,
+      "retrieved": "2026-12-26T17:41:01.843657+00:00",
+      "sha256": "5784ef6bdda433f8ef4b573b1ba9390ddbe05e0cdcbaf96f25f309356c30c4e6",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202404/SATS-USDT-SWAP-fundingrates-2024-04.zip?v=1001"
+    },
+    "SATS-USDT-SWAP-fundingrates-2024-05.zip": {
+      "bytes": 1381,
+      "retrieved": "2026-12-26T17:41:01.945641+00:00",
+      "sha256": "8037d651009b1178f49bb01ce627dcd041b913043654f7ffa2530a01ce03e489",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202405/SATS-USDT-SWAP-fundingrates-2024-05.zip?v=1001"
+    },
+    "SATS-USDT-SWAP-fundingrates-2024-06.zip": {
+      "bytes": 1352,
+      "retrieved": "2026-12-26T17:41:02.172834+00:00",
+      "sha256": "657f518256b45973a25e7527554a150a3f83c539a7a255b8e753d438c17d86d8",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202406/SATS-USDT-SWAP-fundingrates-2024-06.zip?v=1001"
+    },
+    "SATS-USDT-SWAP-fundingrates-2024-07.zip": {
+      "bytes": 1407,
+      "retrieved": "2026-12-26T17:41:02.291528+00:00",
+      "sha256": "4883b25c605b12e8a92208393e74b4dee091bb3ab6167148925dfe402d80accb",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202407/SATS-USDT-SWAP-fundingrates-2024-07.zip?v=1001"
+    },
+    "SATS-USDT-SWAP-fundingrates-2024-08.zip": {
+      "bytes": 1399,
+      "retrieved": "2026-12-26T17:41:02.537854+00:00",
+      "sha256": "56a409d47c875b110ab94b245ee1f57923626bb2764c550459f8b8656de222f7",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202408/SATS-USDT-SWAP-fundingrates-2024-08.zip?v=1001"
+    },
+    "SATS-USDT-SWAP-fundingrates-2024-09.zip": {
+      "bytes": 1362,
+      "retrieved": "2026-12-26T17:41:02.758155+00:00",
+      "sha256": "e43ca48e06a64c7e427b289efa1d227667693ddb00cdfec59532d4616a7f4944",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202409/SATS-USDT-SWAP-fundingrates-2024-09.zip?v=1001"
+    },
+    "SATS-USDT-SWAP-fundingrates-2024-10.zip": {
+      "bytes": 1405,
+      "retrieved": "2026-12-26T17:41:03.220346+00:00",
+      "sha256": "6265f02cb763940013380010430ae0c8c9812c8069896a89c20ed51f185e218e",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202410/SATS-USDT-SWAP-fundingrates-2024-10.zip?v=1001"
+    },
+    "SATS-USDT-SWAP-fundingrates-2024-11.zip": {
+      "bytes": 1356,
+      "retrieved": "2026-12-26T17:41:03.156527+00:00",
+      "sha256": "13a21cb8728b8ec228d7e19b43e6b925730eea940c2be97116b5805447d56dd0",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202411/SATS-USDT-SWAP-fundingrates-2024-11.zip?v=1001"
+    },
+    "SATS-USDT-SWAP-fundingrates-2024-12.zip": {
+      "bytes": 1388,
+      "retrieved": "2026-12-26T17:41:03.358180+00:00",
+      "sha256": "37c9af3285c17ae973c4fb2a16076f96bb75ed8e37905143733d41de3dbaa589",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202412/SATS-USDT-SWAP-fundingrates-2024-12.zip?v=1001"
+    },
+    "SHIB-USDT-SWAP-fundingrates-2026-09.zip": {
+      "bytes": 858,
+      "retrieved": "2026-12-26T17:41:03.539354+00:00",
+      "sha256": "c0cb1360ab81651329dc0ea2ccf56bfce4b27534abdaf8473c499f9d69278429",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202609/SHIB-USDT-SWAP-fundingrates-2026-09.zip?v=1001"
+    },
+    "SOL-USDT-SWAP-fundingrates-2024-01.zip": {
+      "bytes": 1429,
+      "retrieved": "2026-12-26T17:41:03.721253+00:00",
+      "sha256": "e96e1dbe68ca1b7f400ea6923a33d5799bd757dcd2b846ace5b2e1721d4c4c81",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202401/SOL-USDT-SWAP-fundingrates-2024-01.zip?v=1001"
+    },
+    "SOL-USDT-SWAP-fundingrates-2024-02.zip": {
+      "bytes": 1287,
+      "retrieved": "2026-12-26T17:41:03.898639+00:00",
+      "sha256": "7bd6e8867fbbddde58e1be2074a0892e8838719987aafbc2224db5df85251882",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202402/SOL-USDT-SWAP-fundingrates-2024-02.zip?v=1001"
+    },
+    "SOL-USDT-SWAP-fundingrates-2024-03.zip": {
+      "bytes": 1378,
+      "retrieved": "2026-12-26T17:41:04.116221+00:00",
+      "sha256": "42d174d2f1c24fe9058195d4ca96b92978da867ebc45265b96f1795d63449887",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202403/SOL-USDT-SWAP-fundingrates-2024-03.zip?v=1001"
+    },
+    "SOL-USDT-SWAP-fundingrates-2024-04.zip": {
+      "bytes": 1360,
+      "retrieved": "2026-12-26T17:41:04.347745+00:00",
+      "sha256": "29287ef6c77233a2d3cc2e7296516aea1aabb67571b1a7ce49cafd70b62b05c1",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202404/SOL-USDT-SWAP-fundingrates-2024-04.zip?v=1001"
+    },
+    "SOL-USDT-SWAP-fundingrates-2024-05.zip": {
+      "bytes": 1386,
+      "retrieved": "2026-12-26T17:41:04.524292+00:00",
+      "sha256": "ee56a8ecf828c5ff29cf65a0ef3a837e6e250cb337f4c6451aba77aa11c9b2b5",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202405/SOL-USDT-SWAP-fundingrates-2024-05.zip?v=1001"
+    },
+    "SOL-USDT-SWAP-fundingrates-2024-06.zip": {
+      "bytes": 1353,
+      "retrieved": "2026-12-26T17:41:04.700228+00:00",
+      "sha256": "f36c25ac2ea3377a0cd7c3dd389f457e1b5ca940295a1c4528d08bb3398d4f41",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202406/SOL-USDT-SWAP-fundingrates-2024-06.zip?v=1001"
+    },
+    "SOL-USDT-SWAP-fundingrates-2024-07.zip": {
+      "bytes": 1387,
+      "retrieved": "2026-12-26T17:41:04.945136+00:00",
+      "sha256": "a6d752f6c478305eecd5ea78c35a816e449f608d687a8ffc48f16579ebd91f94",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202407/SOL-USDT-SWAP-fundingrates-2024-07.zip?v=1001"
+    },
+    "SOL-USDT-SWAP-fundingrates-2024-08.zip": {
+      "bytes": 1388,
+      "retrieved": "2026-12-26T17:41:05.101592+00:00",
+      "sha256": "d6b7eae2614692ffc18b20f2318f0eb99037fc1a153b261109a617dde2e6df9b",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202408/SOL-USDT-SWAP-fundingrates-2024-08.zip?v=1001"
+    },
+    "SOL-USDT-SWAP-fundingrates-2024-09.zip": {
+      "bytes": 1331,
+      "retrieved": "2026-12-26T17:41:05.325418+00:00",
+      "sha256": "8a92b966c3cf35b3b0383a69ff6abe0de28d6b9bb28f8fe32c26da8940eab33b",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202409/SOL-USDT-SWAP-fundingrates-2024-09.zip?v=1001"
+    },
+    "SOL-USDT-SWAP-fundingrates-2024-10.zip": {
+      "bytes": 1380,
+      "retrieved": "2026-12-26T17:41:05.528578+00:00",
+      "sha256": "b79a19972f1f2cc291af9a5af4dd149e10656cc6b7e696ad2b0d246953cb0164",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202410/SOL-USDT-SWAP-fundingrates-2024-10.zip?v=1001"
+    },
+    "SOL-USDT-SWAP-fundingrates-2024-11.zip": {
+      "bytes": 1331,
+      "retrieved": "2026-12-26T17:41:05.739461+00:00",
+      "sha256": "0f7901fda170b0c34607ab17439b9a1a8246c2500f1c3f888559ae5b804aaa40",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202411/SOL-USDT-SWAP-fundingrates-2024-11.zip?v=1001"
+    },
+    "SOL-USDT-SWAP-fundingrates-2024-12.zip": {
+      "bytes": 1401,
+      "retrieved": "2026-12-26T17:41:05.988616+00:00",
+      "sha256": "0113c17a2a1b28bc763ccd17496d03ed77e80ce3a4c3685f2059efaac13ae098",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202412/SOL-USDT-SWAP-fundingrates-2024-12.zip?v=1001"
+    },
+    "SOL-USDT-SWAP-fundingrates-2026-09.zip": {
+      "bytes": 1239,
+      "retrieved": "2026-12-26T17:41:06.189836+00:00",
+      "sha256": "30b4324ee4409a3ef14b6f9e9cc39b7384d0e8b8d5f7a6ea77d7e2430fc5f1d3",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202609/SOL-USDT-SWAP-fundingrates-2026-09.zip?v=1001"
+    },
+    "SUI-USDT-SWAP-fundingrates-2024-01.zip": {
+      "bytes": 1436,
+      "retrieved": "2026-12-26T17:41:06.513483+00:00",
+      "sha256": "092403a2e11c4aed8f67c657a60c001a8d1d4a6eb898c6b886d95e3b4c40d34c",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202401/SUI-USDT-SWAP-fundingrates-2024-01.zip?v=1001"
+    },
+    "SUI-USDT-SWAP-fundingrates-2024-02.zip": {
+      "bytes": 1314,
+      "retrieved": "2026-12-26T17:41:06.588458+00:00",
+      "sha256": "44da9035cce3e8e9e6f7b99374c38ce24e8fd0818cb607a3cf078bdae87dec8f",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202402/SUI-USDT-SWAP-fundingrates-2024-02.zip?v=1001"
+    },
+    "SUI-USDT-SWAP-fundingrates-2024-03.zip": {
+      "bytes": 1376,
+      "retrieved": "2026-12-26T17:41:06.782998+00:00",
+      "sha256": "51db5a75cd8f9fa6a7d772cc9716cf7c98a58e791d054711e88c433dc5f28ec4",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202403/SUI-USDT-SWAP-fundingrates-2024-03.zip?v=1001"
+    },
+    "SUI-USDT-SWAP-fundingrates-2024-04.zip": {
+      "bytes": 1368,
+      "retrieved": "2026-12-26T17:41:07.283035+00:00",
+      "sha256": "6ce9e553f78e041fd8a653e66b956df3a47b7ed5a9935d7adc4940699ee3714a",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202404/SUI-USDT-SWAP-fundingrates-2024-04.zip?v=1001"
+    },
+    "SUI-USDT-SWAP-fundingrates-2024-05.zip": {
+      "bytes": 1401,
+      "retrieved": "2026-12-26T17:41:07.186344+00:00",
+      "sha256": "8524af78f947359c959a3c75eef4132aaab2794be835a7c69923df05addb50e2",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202405/SUI-USDT-SWAP-fundingrates-2024-05.zip?v=1001"
+    },
+    "SUI-USDT-SWAP-fundingrates-2024-06.zip": {
+      "bytes": 1361,
+      "retrieved": "2026-12-26T17:41:07.315330+00:00",
+      "sha256": "c3694510bf9a81539ddadf99951f43ef32912554af6fa86ec67923038887864b",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202406/SUI-USDT-SWAP-fundingrates-2024-06.zip?v=1001"
+    },
+    "SUI-USDT-SWAP-fundingrates-2024-07.zip": {
+      "bytes": 1391,
+      "retrieved": "2026-12-26T17:41:07.530244+00:00",
+      "sha256": "a8b320bff331db898210e2401c886e0aa7b99e304c198bc7cdd9981a79dacaba",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202407/SUI-USDT-SWAP-fundingrates-2024-07.zip?v=1001"
+    },
+    "SUI-USDT-SWAP-fundingrates-2024-08.zip": {
+      "bytes": 1390,
+      "retrieved": "2026-12-26T17:41:08.041582+00:00",
+      "sha256": "895c4577dbf8f7644cde209b55dbca783cac745e643b3f4eaa1a997fff16ee35",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202408/SUI-USDT-SWAP-fundingrates-2024-08.zip?v=1001"
+    },
+    "SUI-USDT-SWAP-fundingrates-2024-09.zip": {
+      "bytes": 1368,
+      "retrieved": "2026-12-26T17:41:07.914581+00:00",
+      "sha256": "c741874aea9126148b70a9de2bd080e3599f0c005ecf89ce4466137dc9199c48",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202409/SUI-USDT-SWAP-fundingrates-2024-09.zip?v=1001"
+    },
+    "SUI-USDT-SWAP-fundingrates-2024-10.zip": {
+      "bytes": 1393,
+      "retrieved": "2026-12-26T17:41:08.151574+00:00",
+      "sha256": "716997fda9c8bd43646a512eefa71b64fd55e3a6272224a3e7228a1ab3807948",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202410/SUI-USDT-SWAP-fundingrates-2024-10.zip?v=1001"
+    },
+    "SUI-USDT-SWAP-fundingrates-2024-11.zip": {
+      "bytes": 1368,
+      "retrieved": "2026-12-26T17:41:08.339084+00:00",
+      "sha256": "0ed730a4afc90e177da66c3d4ca5e31170b6a328ba4e1dc37ca3d2e81cb3c569",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202411/SUI-USDT-SWAP-fundingrates-2024-11.zip?v=1001"
+    },
+    "SUI-USDT-SWAP-fundingrates-2024-12.zip": {
+      "bytes": 1401,
+      "retrieved": "2026-12-26T17:41:08.531425+00:00",
+      "sha256": "a524946cbef29cead1b5b25df13efb41ba162323e383fea4442f0c17549ab2e4",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202412/SUI-USDT-SWAP-fundingrates-2024-12.zip?v=1001"
+    },
+    "SUI-USDT-SWAP-fundingrates-2026-09.zip": {
+      "bytes": 930,
+      "retrieved": "2026-12-26T17:41:08.758886+00:00",
+      "sha256": "82005efb7dc1e6de2ad66e03f36f38078752f53b22336322ba6e9fdc83d1ecef",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202609/SUI-USDT-SWAP-fundingrates-2026-09.zip?v=1001"
+    },
+    "TIA-USDT-SWAP-fundingrates-2024-01.zip": {
+      "bytes": 1446,
+      "retrieved": "2026-12-26T17:41:08.973098+00:00",
+      "sha256": "2ca7f7917fa9b63628a52b34ff1b66567771ab5d490e54d965b1385d782db186",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202401/TIA-USDT-SWAP-fundingrates-2024-01.zip?v=1001"
+    },
+    "TIA-USDT-SWAP-fundingrates-2024-02.zip": {
+      "bytes": 1352,
+      "retrieved": "2026-12-26T17:41:09.443787+00:00",
+      "sha256": "62c1fcc3d8e4573063d9152f782ddfa0765e0cb745f31909f545097c12e7efac",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202402/TIA-USDT-SWAP-fundingrates-2024-02.zip?v=1001"
+    },
+    "TIA-USDT-SWAP-fundingrates-2024-03.zip": {
+      "bytes": 1407,
+      "retrieved": "2026-12-26T17:41:09.710785+00:00",
+      "sha256": "d24fd9d3ebaa587ac483c4e16ba7769e1a4a2334fe6786ab7edd4c6edb8410aa",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202403/TIA-USDT-SWAP-fundingrates-2024-03.zip?v=1001"
+    },
+    "TIA-USDT-SWAP-fundingrates-2024-04.zip": {
+      "bytes": 1372,
+      "retrieved": "2026-12-26T17:41:09.544396+00:00",
+      "sha256": "bd0979743871ab628c09b099293219abdac0025fe5b12cd0a89ad8446525a689",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202404/TIA-USDT-SWAP-fundingrates-2024-04.zip?v=1001"
+    },
+    "TIA-USDT-SWAP-fundingrates-2024-05.zip": {
+      "bytes": 1392,
+      "retrieved": "2026-12-26T17:41:09.710086+00:00",
+      "sha256": "64a0e783e4954e312ba6c3a995649c8b35ef4b9438f61a7fd02d0d64b7490d7d",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202405/TIA-USDT-SWAP-fundingrates-2024-05.zip?v=1001"
+    },
+    "TIA-USDT-SWAP-fundingrates-2024-06.zip": {
+      "bytes": 1370,
+      "retrieved": "2026-12-26T17:41:09.916702+00:00",
+      "sha256": "8d69ddc34d89e7972b5403a3db90dc162766f9d1c119209f498fe962e527b6ff",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202406/TIA-USDT-SWAP-fundingrates-2024-06.zip?v=1001"
+    },
+    "TIA-USDT-SWAP-fundingrates-2024-07.zip": {
+      "bytes": 1399,
+      "retrieved": "2026-12-26T17:41:10.173057+00:00",
+      "sha256": "f3ed7afeca6ffce247551396a8cb769bb366522f1f0c4016ff97b9d0c5206308",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202407/TIA-USDT-SWAP-fundingrates-2024-07.zip?v=1001"
+    },
+    "TIA-USDT-SWAP-fundingrates-2024-08.zip": {
+      "bytes": 1398,
+      "retrieved": "2026-12-26T17:41:10.380617+00:00",
+      "sha256": "9dc7f34f3ea3dbe983359cc04a0d64edc697c44fb178aeb200e07bf9567fc528",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202408/TIA-USDT-SWAP-fundingrates-2024-08.zip?v=1001"
+    },
+    "TIA-USDT-SWAP-fundingrates-2024-09.zip": {
+      "bytes": 1361,
+      "retrieved": "2026-12-26T17:41:10.553966+00:00",
+      "sha256": "ef9ab6ce327feb227143b66b87127136e68267de9ed7bcb50e4f4caee6c2fa8b",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202409/TIA-USDT-SWAP-fundingrates-2024-09.zip?v=1001"
+    },
+    "TIA-USDT-SWAP-fundingrates-2024-10.zip": {
+      "bytes": 1403,
+      "retrieved": "2026-12-26T17:41:10.769335+00:00",
+      "sha256": "2dd5a4f8306d2ca304c4cc3894bbe906b14734214077299418aacb8cc5af7d15",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202410/TIA-USDT-SWAP-fundingrates-2024-10.zip?v=1001"
+    },
+    "TIA-USDT-SWAP-fundingrates-2024-11.zip": {
+      "bytes": 1336,
+      "retrieved": "2026-12-26T17:41:10.946533+00:00",
+      "sha256": "a271cf711d43968c99f6087fdaf7232859494f25d9ea7386281c0eae10899f31",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202411/TIA-USDT-SWAP-fundingrates-2024-11.zip?v=1001"
+    },
+    "TIA-USDT-SWAP-fundingrates-2024-12.zip": {
+      "bytes": 1390,
+      "retrieved": "2026-12-26T17:41:11.180218+00:00",
+      "sha256": "bddbfe5a0fa37df0101110dc0e593b75cccceee615fe44b16e3b87f9f96116f3",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202412/TIA-USDT-SWAP-fundingrates-2024-12.zip?v=1001"
+    },
+    "TRB-USDT-SWAP-fundingrates-2024-01.zip": {
+      "bytes": 1432,
+      "retrieved": "2026-12-26T17:41:11.669403+00:00",
+      "sha256": "b0a9f0a535a8475607c742573193dbfadcbdb8a49cf985373618f8c46fa5827c",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202401/TRB-USDT-SWAP-fundingrates-2024-01.zip?v=1001"
+    },
+    "TRB-USDT-SWAP-fundingrates-2024-02.zip": {
+      "bytes": 1286,
+      "retrieved": "2026-12-26T17:41:11.505871+00:00",
+      "sha256": "af1c61d55325509a71b71e97bce6c0e6f9b8f7d03d76952544a7d14065d2ad5e",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202402/TRB-USDT-SWAP-fundingrates-2024-02.zip?v=1001"
+    },
+    "TRB-USDT-SWAP-fundingrates-2024-03.zip": {
+      "bytes": 1387,
+      "retrieved": "2026-12-26T17:41:11.695745+00:00",
+      "sha256": "cb0892f6722c3a266e8083260d865b2aafb5d8fd2d1a471e6799293d959307fe",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202403/TRB-USDT-SWAP-fundingrates-2024-03.zip?v=1001"
+    },
+    "TRB-USDT-SWAP-fundingrates-2024-04.zip": {
+      "bytes": 1362,
+      "retrieved": "2026-12-26T17:41:11.946056+00:00",
+      "sha256": "8dcd98f7d270fba4bd8179b391da98dc6423d21dcb4ba694100338381a44c9d7",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202404/TRB-USDT-SWAP-fundingrates-2024-04.zip?v=1001"
+    },
+    "TRB-USDT-SWAP-fundingrates-2024-05.zip": {
+      "bytes": 1391,
+      "retrieved": "2026-12-26T17:41:12.086788+00:00",
+      "sha256": "e650169db072596fddf6492be0b8fc4c1e49572ccda2d8e498e6623ccbc9801e",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202405/TRB-USDT-SWAP-fundingrates-2024-05.zip?v=1001"
+    },
+    "TRB-USDT-SWAP-fundingrates-2024-06.zip": {
+      "bytes": 1343,
+      "retrieved": "2026-12-26T17:41:12.677892+00:00",
+      "sha256": "7663cc7e6c7b2520198c3feeffbad2f084c2b89004c5af3e5e37ba6f623d014e",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202406/TRB-USDT-SWAP-fundingrates-2024-06.zip?v=1001"
+    },
+    "TRB-USDT-SWAP-fundingrates-2024-07.zip": {
+      "bytes": 1880,
+      "retrieved": "2026-12-26T17:41:12.849106+00:00",
+      "sha256": "a5197b8d4fa16da3bbe70d4ead497846d2e9f3f64933bb55434e85592514cd13",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202407/TRB-USDT-SWAP-fundingrates-2024-07.zip?v=1001"
+    },
+    "TRB-USDT-SWAP-fundingrates-2024-08.zip": {
+      "bytes": 2513,
+      "retrieved": "2026-12-26T17:41:13.009714+00:00",
+      "sha256": "f7e676a31da9047a6b29c07cfc821d956115ddc3d60c446a5cf4352649790ed3",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202408/TRB-USDT-SWAP-fundingrates-2024-08.zip?v=1001"
+    },
+    "TRB-USDT-SWAP-fundingrates-2024-09.zip": {
+      "bytes": 2430,
+      "retrieved": "2026-12-26T17:41:12.926680+00:00",
+      "sha256": "1d0ba6caf4047c5ac227c931a7b92e97c0099b315e843f6e7ee629a38c9cb191",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202409/TRB-USDT-SWAP-fundingrates-2024-09.zip?v=1001"
+    },
+    "TRB-USDT-SWAP-fundingrates-2024-10.zip": {
+      "bytes": 2519,
+      "retrieved": "2026-12-26T17:41:13.137313+00:00",
+      "sha256": "59f882033b7fbe0534bf16ba581cb0aafa26cdee3782672d3357459e7da088de",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202410/TRB-USDT-SWAP-fundingrates-2024-10.zip?v=1001"
+    },
+    "TRB-USDT-SWAP-fundingrates-2024-11.zip": {
+      "bytes": 2435,
+      "retrieved": "2026-12-26T17:41:13.351132+00:00",
+      "sha256": "3b06527b8109c9c709d77218ed4524aeaa9a2e9a7b74d676e80479b1e9123023",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202411/TRB-USDT-SWAP-fundingrates-2024-11.zip?v=1001"
+    },
+    "TRB-USDT-SWAP-fundingrates-2024-12.zip": {
+      "bytes": 2506,
+      "retrieved": "2026-12-26T17:41:13.562331+00:00",
+      "sha256": "2bc28b06f6b0e9a473c286a5075c7994b4eb8608cc7d2a55f135b61eb4f2b79f",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202412/TRB-USDT-SWAP-fundingrates-2024-12.zip?v=1001"
+    },
+    "UNI-USDT-SWAP-fundingrates-2024-01.zip": {
+      "bytes": 1408,
+      "retrieved": "2026-12-26T17:41:13.763013+00:00",
+      "sha256": "f6445033b32dab80b5067d4b62ec0db2f9c4a80d286dc6be17075b13cb2bfd51",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202401/UNI-USDT-SWAP-fundingrates-2024-01.zip?v=1001"
+    },
+    "UNI-USDT-SWAP-fundingrates-2024-02.zip": {
+      "bytes": 1312,
+      "retrieved": "2026-12-26T17:41:13.952129+00:00",
+      "sha256": "4dd2264acb25100e351ea2195c06e8fff1f264c76c06ea32fd768480eaa7b833",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202402/UNI-USDT-SWAP-fundingrates-2024-02.zip?v=1001"
+    },
+    "UNI-USDT-SWAP-fundingrates-2024-03.zip": {
+      "bytes": 1382,
+      "retrieved": "2026-12-26T17:41:14.156118+00:00",
+      "sha256": "cbf28a4f758eccff430c6b0373194adcdd2d0030b2cdd6f532d9a236d78afd5a",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202403/UNI-USDT-SWAP-fundingrates-2024-03.zip?v=1001"
+    },
+    "UNI-USDT-SWAP-fundingrates-2024-04.zip": {
+      "bytes": 1347,
+      "retrieved": "2026-12-26T17:41:14.354847+00:00",
+      "sha256": "8c193eb919114e8b8b79535201b4f4703d69e592112b09c61083a8e7b600d7ae",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202404/UNI-USDT-SWAP-fundingrates-2024-04.zip?v=1001"
+    },
+    "UNI-USDT-SWAP-fundingrates-2024-05.zip": {
+      "bytes": 1354,
+      "retrieved": "2026-12-26T17:41:14.554958+00:00",
+      "sha256": "5d6d27429f57db4453d9a6db061c9b141fb73fec895cd2af617044057424ee05",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202405/UNI-USDT-SWAP-fundingrates-2024-05.zip?v=1001"
+    },
+    "UNI-USDT-SWAP-fundingrates-2024-06.zip": {
+      "bytes": 1368,
+      "retrieved": "2026-12-26T17:41:14.778005+00:00",
+      "sha256": "77a62a2fa0b1d9d5e0ad401ad2fa0ee2e852af379452f0cfba05b6a08df96a67",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202406/UNI-USDT-SWAP-fundingrates-2024-06.zip?v=1001"
+    },
+    "UNI-USDT-SWAP-fundingrates-2024-07.zip": {
+      "bytes": 1379,
+      "retrieved": "2026-12-26T17:41:14.944807+00:00",
+      "sha256": "20b61f0db711c6414b0068e1d5dd2025685c2118853e3b8dd8560868ebeb2750",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202407/UNI-USDT-SWAP-fundingrates-2024-07.zip?v=1001"
+    },
+    "UNI-USDT-SWAP-fundingrates-2024-08.zip": {
+      "bytes": 1384,
+      "retrieved": "2026-12-26T17:41:15.116020+00:00",
+      "sha256": "c1fa41eb43ab0278299d35244615853cc0e4a9731ec875e7521066c01ca2a340",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202408/UNI-USDT-SWAP-fundingrates-2024-08.zip?v=1001"
+    },
+    "UNI-USDT-SWAP-fundingrates-2024-09.zip": {
+      "bytes": 1350,
+      "retrieved": "2026-12-26T17:41:15.360147+00:00",
+      "sha256": "4a944bf0a0f263490cce3e74486128d363af71267329823cf2fccb07e6713dc3",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202409/UNI-USDT-SWAP-fundingrates-2024-09.zip?v=1001"
+    },
+    "UNI-USDT-SWAP-fundingrates-2024-10.zip": {
+      "bytes": 1389,
+      "retrieved": "2026-12-26T17:41:15.585882+00:00",
+      "sha256": "75221174180b11af023137b6c20f1319b5a1a54525a8e38e4a961d4a35c17b90",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202410/UNI-USDT-SWAP-fundingrates-2024-10.zip?v=1001"
+    },
+    "UNI-USDT-SWAP-fundingrates-2024-11.zip": {
+      "bytes": 1353,
+      "retrieved": "2026-12-26T17:41:15.772963+00:00",
+      "sha256": "bcf1b32a9ec9080e8caf2d34c8888a4aa8e71357417172ef37bfb95788172c82",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202411/UNI-USDT-SWAP-fundingrates-2024-11.zip?v=1001"
+    },
+    "UNI-USDT-SWAP-fundingrates-2024-12.zip": {
+      "bytes": 1384,
+      "retrieved": "2026-12-26T17:41:15.928819+00:00",
+      "sha256": "35153a689cb2f78cc0dd8af2e223be5e9f869844e62f4ae280defa5261e85484",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202412/UNI-USDT-SWAP-fundingrates-2024-12.zip?v=1001"
+    },
+    "VIRTUAL-USDT-SWAP-fundingrates-2026-09.zip": {
+      "bytes": 1517,
+      "retrieved": "2026-12-26T17:41:17.087483+00:00",
+      "sha256": "acf42d5a805a98381974398828eac19d60503d298792ecce99097e75214c3a2f",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202609/VIRTUAL-USDT-SWAP-fundingrates-2026-09.zip?v=1001"
+    },
+    "WLD-USDT-SWAP-fundingrates-2024-01.zip": {
+      "bytes": 1424,
+      "retrieved": "2026-12-26T17:41:16.320008+00:00",
+      "sha256": "7c90a1d8a9258de178c596d7b9047980a4ef210e91de87b4599dced6d63ee223",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202401/WLD-USDT-SWAP-fundingrates-2024-01.zip?v=1001"
+    },
+    "WLD-USDT-SWAP-fundingrates-2024-02.zip": {
+      "bytes": 1314,
+      "retrieved": "2026-12-26T17:41:16.543031+00:00",
+      "sha256": "462e0ef71b022493fba1469798c10c994c3a5d04679597e7ea06dd43e3e2d6fd",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202402/WLD-USDT-SWAP-fundingrates-2024-02.zip?v=1001"
+    },
+    "WLD-USDT-SWAP-fundingrates-2024-03.zip": {
+      "bytes": 1385,
+      "retrieved": "2026-12-26T17:41:16.761209+00:00",
+      "sha256": "84b4034d80bf9f43d1e44dd48c50eb58cfc474ba72b4b2aa8f537ffba9f18eea",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202403/WLD-USDT-SWAP-fundingrates-2024-03.zip?v=1001"
+    },
+    "WLD-USDT-SWAP-fundingrates-2024-04.zip": {
+      "bytes": 1356,
+      "retrieved": "2026-12-26T17:41:16.983031+00:00",
+      "sha256": "86310ce3091ce845457dd1cec83d391931dcd84a2e07ebe0423c2841984cf341",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202404/WLD-USDT-SWAP-fundingrates-2024-04.zip?v=1001"
+    },
+    "WLD-USDT-SWAP-fundingrates-2024-05.zip": {
+      "bytes": 1384,
+      "retrieved": "2026-12-26T17:41:17.154080+00:00",
+      "sha256": "08e37fb98a4e6984c7437b7b3da3b0938cbb288d6d16a4ecf252c3c39c7f5939",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202405/WLD-USDT-SWAP-fundingrates-2024-05.zip?v=1001"
+    },
+    "WLD-USDT-SWAP-fundingrates-2024-06.zip": {
+      "bytes": 1347,
+      "retrieved": "2026-12-26T17:41:17.625085+00:00",
+      "sha256": "1742d2d75a2a4bdb96502ae8283cc03961bc2ad58341abf2dc5f05c9a69ae75c",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202406/WLD-USDT-SWAP-fundingrates-2024-06.zip?v=1001"
+    },
+    "WLD-USDT-SWAP-fundingrates-2024-07.zip": {
+      "bytes": 1414,
+      "retrieved": "2026-12-26T17:41:17.528458+00:00",
+      "sha256": "983c766744f7ed20893e774081821aa544df1ca8eb38d779aa850d0fcb0b4bb8",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202407/WLD-USDT-SWAP-fundingrates-2024-07.zip?v=1001"
+    },
+    "WLD-USDT-SWAP-fundingrates-2024-08.zip": {
+      "bytes": 1404,
+      "retrieved": "2026-12-26T17:41:17.761975+00:00",
+      "sha256": "0ae5a80b1e606e3858d6aae57a9818c0a90d7e9b5186b66230b090485a2d9b5b",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202408/WLD-USDT-SWAP-fundingrates-2024-08.zip?v=1001"
+    },
+    "WLD-USDT-SWAP-fundingrates-2024-09.zip": {
+      "bytes": 1365,
+      "retrieved": "2026-12-26T17:41:17.945766+00:00",
+      "sha256": "8d0eaaee85fbbf90d81d0c00753b04f65e97c3edfd463e8e838659a7009a92a8",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202409/WLD-USDT-SWAP-fundingrates-2024-09.zip?v=1001"
+    },
+    "WLD-USDT-SWAP-fundingrates-2024-10.zip": {
+      "bytes": 1394,
+      "retrieved": "2026-12-26T17:41:18.165934+00:00",
+      "sha256": "107cf232bd82f306684a09476868df5e6ee5bb969cb36d75544310c883d3c5c4",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202410/WLD-USDT-SWAP-fundingrates-2024-10.zip?v=1001"
+    },
+    "WLD-USDT-SWAP-fundingrates-2024-11.zip": {
+      "bytes": 1346,
+      "retrieved": "2026-12-26T17:41:18.446036+00:00",
+      "sha256": "0e7202259fed59b46203774028b75f4588decc5998d15e66e903273a8aa97b3c",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202411/WLD-USDT-SWAP-fundingrates-2024-11.zip?v=1001"
+    },
+    "WLD-USDT-SWAP-fundingrates-2024-12.zip": {
+      "bytes": 1396,
+      "retrieved": "2026-12-26T17:41:18.545136+00:00",
+      "sha256": "58e2701ba21afbafc5aff11658927df13e4d9c9ccede36443fad010d83666046",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202412/WLD-USDT-SWAP-fundingrates-2024-12.zip?v=1001"
+    },
+    "WLD-USDT-SWAP-fundingrates-2026-09.zip": {
+      "bytes": 962,
+      "retrieved": "2026-12-26T17:41:18.832818+00:00",
+      "sha256": "bb5554d4897fb4dd0c10702ca03d1135be55525cb8adfa5ef1fb13dda8ed5f14",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202609/WLD-USDT-SWAP-fundingrates-2026-09.zip?v=1001"
+    },
+    "XRP-USDT-SWAP-fundingrates-2024-01.zip": {
+      "bytes": 1421,
+      "retrieved": "2026-12-26T17:41:18.952948+00:00",
+      "sha256": "62b05b55ffae2aed1cc58e5fe4a66a7b0a925381222791e2beb3a8e41a89d334",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202401/XRP-USDT-SWAP-fundingrates-2024-01.zip?v=1001"
+    },
+    "XRP-USDT-SWAP-fundingrates-2024-02.zip": {
+      "bytes": 1303,
+      "retrieved": "2026-12-26T17:41:19.296346+00:00",
+      "sha256": "948de9d6cf62ab7f483206c727ec982450fd749726d517a54f4001882bb69a46",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202402/XRP-USDT-SWAP-fundingrates-2024-02.zip?v=1001"
+    },
+    "XRP-USDT-SWAP-fundingrates-2024-03.zip": {
+      "bytes": 1366,
+      "retrieved": "2026-12-26T17:41:19.443317+00:00",
+      "sha256": "f376666fb4fb33d2b36fd8b92dd78441d6359e8d14db2db0817bd1d5b53ef2dc",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202403/XRP-USDT-SWAP-fundingrates-2024-03.zip?v=1001"
+    },
+    "XRP-USDT-SWAP-fundingrates-2024-04.zip": {
+      "bytes": 1356,
+      "retrieved": "2026-12-26T17:41:19.545258+00:00",
+      "sha256": "48001bc37be5c8515b49a82ebfcaf3df61008d15705a72b3349ff767505cbd26",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202404/XRP-USDT-SWAP-fundingrates-2024-04.zip?v=1001"
+    },
+    "XRP-USDT-SWAP-fundingrates-2024-05.zip": {
+      "bytes": 1391,
+      "retrieved": "2026-12-26T17:41:19.720712+00:00",
+      "sha256": "cf7d59faa50068b3180e3bc7a7aa25eb06b8ff62db617f8397d937c10624b56b",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202405/XRP-USDT-SWAP-fundingrates-2024-05.zip?v=1001"
+    },
+    "XRP-USDT-SWAP-fundingrates-2024-06.zip": {
+      "bytes": 1350,
+      "retrieved": "2026-12-26T17:41:19.959668+00:00",
+      "sha256": "94ddb4482ee748aba6447d76e28045c0b352fa358ceb61496c0f9721c9289499",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202406/XRP-USDT-SWAP-fundingrates-2024-06.zip?v=1001"
+    },
+    "XRP-USDT-SWAP-fundingrates-2024-07.zip": {
+      "bytes": 1389,
+      "retrieved": "2026-12-26T17:41:20.581563+00:00",
+      "sha256": "65fce5bd7328d233d7ea99376c869a86a0893183062b1d392dd996ab62808413",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202407/XRP-USDT-SWAP-fundingrates-2024-07.zip?v=1001"
+    },
+    "XRP-USDT-SWAP-fundingrates-2024-08.zip": {
+      "bytes": 1372,
+      "retrieved": "2026-12-26T17:41:20.678869+00:00",
+      "sha256": "af89e84881cbb351106c68b79b288172c0a3e3bef3ef70e4d3b79a34795e9625",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202408/XRP-USDT-SWAP-fundingrates-2024-08.zip?v=1001"
+    },
+    "XRP-USDT-SWAP-fundingrates-2024-09.zip": {
+      "bytes": 1351,
+      "retrieved": "2026-12-26T17:41:20.714990+00:00",
+      "sha256": "5be93890af18fca051337bd835bc2d1174dacc7aaf8bca454165bb879810827f",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202409/XRP-USDT-SWAP-fundingrates-2024-09.zip?v=1001"
+    },
+    "XRP-USDT-SWAP-fundingrates-2024-10.zip": {
+      "bytes": 1400,
+      "retrieved": "2026-12-26T17:41:20.776162+00:00",
+      "sha256": "b48f5ccce049333da9d2bc616455367c356007a75428497a62815f53b7f68b2d",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202410/XRP-USDT-SWAP-fundingrates-2024-10.zip?v=1001"
+    },
+    "XRP-USDT-SWAP-fundingrates-2024-11.zip": {
+      "bytes": 1355,
+      "retrieved": "2026-12-26T17:41:20.957004+00:00",
+      "sha256": "e050ff11ab83275c031145419df4548f07896c3c9d69bb3d5e79b48aa3a648df",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202411/XRP-USDT-SWAP-fundingrates-2024-11.zip?v=1001"
+    },
+    "XRP-USDT-SWAP-fundingrates-2024-12.zip": {
+      "bytes": 1408,
+      "retrieved": "2026-12-26T17:41:21.165647+00:00",
+      "sha256": "61968dc9e773d2246aba20a8aecf949c68e43988995061fc90f0af95199b5ada",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202412/XRP-USDT-SWAP-fundingrates-2024-12.zip?v=1001"
+    },
+    "XRP-USDT-SWAP-fundingrates-2026-09.zip": {
+      "bytes": 1099,
+      "retrieved": "2026-12-26T17:41:21.378357+00:00",
+      "sha256": "387e39deffba25b76fbb9e623c80d0a0b2217e64494eedb7338f7a78323483a3",
+      "url": "https://static.okx.com/cdn/okex/traderecords/swaprates/monthly/202609/XRP-USDT-SWAP-fundingrates-2026-09.zip?v=1001"
+    }
+  }
+}
