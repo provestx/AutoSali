@@ -1,0 +1,65 @@
+# AutoOKX
+
+面向 OKX 全球站独立模拟子账户的 USDT 本位永续合约研究系统。Python 后台负责只读接入、行情和离线账本，PostgreSQL 保存可回放记录，SwiftUI 管理端单独运行。
+
+**当前为 0.2.0 研究开发版。第一阶段尚缺真实模拟专户验收。** 网络适配器只发往模拟环境的只读接口。仓库不包含交易所写入客户端，不会在后台发送订单、改杠杆、取消保护、切换到实盘或自动启用研究参数。
+
+[开发进度](DEVELOPMENT.md) · [系统架构](ARCHITECTURE.md) · [验收与故障处置](docs/运行与验收.md) · [研究结果](docs/组合研究.md) · [Mac 验收](macos/README.md) · [版本记录](CHANGELOG.md)
+
+## 最短验证路径
+
+若只在自己的 Mac 上检查原生客户端，可先在 `macos` 或解压后的 `AutoOKX-Mac-v2` 下执行 `/bin/bash verify.command`。脚本使用本机开发工具、临时套接字和冻结快照，结果保存在同目录的 `AutoOKX-report-*.zip`。无需配置 XCTest、交易所或数据库。具体范围见 [Mac 实机验收](macos/README.md)。
+
+需要 Python 3.12 和 uv。以下命令在仓库根目录执行，离线回放不用密钥、不依赖数据库。第一次安装依赖需要网络。探针只读取交易所公开时间和合约。
+
+```bash
+uv sync --locked --extra research
+uv run --locked --extra research ruff check src tests scripts
+uv run --locked --extra research pytest -q
+uv run --locked autookx replay
+uv run --locked autookx probe
+```
+
+未设置专用测试库时，pytest 会跳过 PostgreSQL 集成用例。完整测试、日包下载和回测建议保留 `--extra research`。CLI 的 `--help` 列出全部命令。退出码 0 表示本次命令完成，1 表示运行失败或存在待核实项，2 表示参数或环境被拒绝。退出码不能授权交易。
+
+## 数据库与后台
+
+使用 PostgreSQL 16 或兼容版本。以下示例假设当前用户有可用的本机 PostgreSQL 实例和建库权限。若库已存在，跳过对应的建库命令。业务表由版本化迁移创建，研究、管理与测试库须隔离。
+
+```bash
+createdb autookx_demo
+createdb autookx_research
+createdb autookx_test
+export AUTOOKX_DSN=postgresql:///autookx_demo
+export AUTOOKX_RESEARCH_DSN=postgresql:///autookx_research
+export AUTOOKX_TEST_DSN=postgresql:///autookx_test
+uv run autookx init-db
+uv run --locked --extra research pytest -q
+uv run autookx survey
+uv run autookx watch BTC-USDT-SWAP ETH-USDT-SWAP SOL-USDT-SWAP --seconds 110
+```
+
+- `survey` 核对公告线索、过去七日成交额和五档盘口，保留排除原因。公开观察名单不能当作账户币池。
+- `watch` 订阅四类模拟行情，校验收盘、补缺、去重并写入心跳。传 `--seconds 0` 持续运行，按 Control-C 停止。最多支持同时观察 36 个合约，容纳 30 币、BTC 和池外余仓时应按实际去重数量分配订阅。
+- `audit` 汇总当次只读证据。未配置专户时执行 `uv run autookx audit` 应返回待核实和退出码 1。真实模拟只读核查步骤见[运行说明](docs/运行与验收.md)。
+- 另开终端，在同样的数据库环境中执行 `uv run --extra research autookx manage`。默认只使用本机 Unix 套接字，管理进程不托管行情进程。使用 `uv run autookx guard --once --market` 核查两者心跳，邮件默认关闭。
+- Mac 原生入口为 [Swift 包](macos/Package.swift)。无后台时可查看脱敏研究快照。连接后台后以当前服务数据为准。应用不接收交易所凭证。
+
+## 复跑历史研究
+
+普通模拟站历史接口与全市场官方日包使用独立数据源。以下第一条只补模拟行情库，后四条复现本轮日包回放。区间以 UTC 毫秒表示，日包按 UTC+8 日界左闭右开。建议预留至少 5 GB 可用空间。默认归档位于 `data/history`，结果位于 `reports/study`，两者均已从版本库排除。
+
+```bash
+uv run autookx archive BTC-USDT-SWAP --bar all --mark --days 7
+uv run --extra research autookx history --start 1791993600000 --end 1798041600000
+uv run --extra research autookx prepare
+uv run --extra research autookx study train
+uv run --extra research autookx study holdout
+uv run --extra research python scripts/verify_study.py
+```
+
+可用 `AUTOOKX_ARCHIVE`、`AUTOOKX_REPORTS`、`AUTOOKX_AUDIT` 指向各自独立的目录。要浏览随交接包提供的冻结研究结果，把 `AUTOOKX_REPORTS` 指向解压后包含 `前段.json` 和 `保留期.json` 的目录，再启动管理服务。重复调用保留期命令读取已有结果，不能据此迭代调参。数据或规则发生变化须另留未用样本。
+
+## 验收边界
+
+[系统定稿](01-OKX动态币池全天候自动交易系统.md)与[候选参数和验收矩阵](02-OKX模拟盘候选参数与验收矩阵.md)是业务依据。回放采用有限历史样本与撮合代理。九组保留期均为负，真实保护连续性、账户资格、交易成本和秒级执行均缺证据。现有结果不足以启用任何候选参数。没有执行模拟盘下单、实盘操作或生产部署。

@@ -1,0 +1,42 @@
+[project]
+name = "autookx"
+version = "0.2.0"
+description = "OKX 全球站模拟环境只读接入、离线风控与组合研究"
+requires-python = ">=3.12"
+dependencies = [
+    "httpx>=0.28.1,<0.29",
+    "psycopg[binary]>=3.2.6,<4",
+    "msgspec>=0.19,<1",
+    "websockets>=15.0.1,<17",
+]
+
+[project.optional-dependencies]
+research = ["polars>=1.33,<2", "numpy>=2.2,<3"]
+
+[project.scripts]
+autookx = "autookx.cli:main"
+
+[build-system]
+requires = ["hatchling>=1.26,<2"]
+build-backend = "hatchling.build"
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3,<10",
+    "pytest-asyncio>=0.25,<2",
+    "pytest-cov>=6,<8",
+    "ruff>=0.11,<1",
+]
+
+[tool.pytest.ini_options]
+addopts = "-ra --strict-markers"
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
+markers = ["postgres: 需要显式指定独立 PostgreSQL 测试库"]
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+extend-select = ["I"]

@@ -1,0 +1,178 @@
+"""公开数据质量巡检。公告标题仅作排查线索，不把未命中当成交易许可。"""
+
+import re
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
+from decimal import Decimal
+
+import httpx
+
+from .collector import DownloadReader, Pacer, backfill, capture_catalog
+from .market import DAY, HOUR, order_book
+from .okx.account import preflight
+from .okx.reviews import lookup, quarantined
+from .okx.wire import DemoKeys, Endpoint, Reader, Rejected, objects, single, timestamp
+from .store import MarketStore, database
+from .universe import Liquidity, Pool, turnover7
+
+
+def notices(reader: Reader, as_of: int, pages: int = 12) -> list[dict]:
+    collected = {}
+    last_page = None
+    for idx in range(1, pages + 1):
+        page = single(
+            reader.get(Endpoint.ANNOUNCEMENTS, annType="announcements-delistings", page=str(idx))
+        )
+        count = int(page["totalPage"])
+        if not 1 <= count <= pages or last_page is not None and count != last_page:
+            raise Rejected("公告页数变化或超过巡检范围")
+        last_page = count
+        entries = objects(page.get("details"))
+        if not entries:
+            raise Rejected("缺少公告页内容")
+        for row in entries:
+            at = timestamp(row.get("pTime"))
+            if (
+                row.get("annType") != "announcements-delistings"
+                or not isinstance(row.get("title"), str)
+                or not row["title"]
+                or not isinstance(row.get("url"), str)
+                or not row["url"].startswith("https://www.okx.com/help/")
+            ):
+                raise Rejected("公告字段不符，需复核")
+            if row["url"] in collected or at > as_of:
+                raise Rejected("公告分页重叠或内容已更新，请重新巡检")
+            collected[row["url"]] = {"标题": row["title"], "公布时间": at, "链接": row["url"]}
+        if idx >= int(page["totalPage"]):
+            break
+    return sorted(collected.values(), key=lambda r: r["公布时间"], reverse=True)
+
+
+def notice_review(records: list[dict], symbols: list[str]) -> tuple[set[str], list[str]]:
+    blocked = set()
+    ambiguous = []
+    for entry in records:
+        review = lookup(entry)
+        if review:
+            blocked.update(set(review["涉及合约"]).intersection(symbols))
+            continue
+        title = entry["标题"]
+        tokens = set(re.findall(r"(?<![A-Za-z0-9])[A-Z0-9]+(?![A-Za-z0-9])", title))
+        derivative = bool(
+            re.search(r"perpetual|swap|futures|migration|rebrand", title, re.IGNORECASE)
+        )
+        hits = set()
+        for s in symbols:
+            base = s.split("-")[0]
+            if s in title or base + "USDT" in tokens or (derivative and base in tokens):
+                hits.add(s)
+        ambiguous.append(entry["链接"])
+        blocked.update(hits)
+    return blocked, ambiguous
+
+
+def survey(dsn: str, *, keys: DemoKeys | None = None) -> dict:
+    with database(dsn) as conn, httpx.Client(timeout=12) as http:
+        store = MarketStore(conn)
+        api = DownloadReader(http, Pacer())
+        at, public = capture_catalog(api, store)
+        entries = notices(api, at)
+        blocked, unknown = notice_review(entries, list(public.products))
+        blocked.update(quarantined(at).intersection(public.products))
+        if not entries:
+            raise Rejected("未收到公告清单")
+        store.snapshot(
+            at, "下架公告线索", {"公告": entries, "待复核": sorted(blocked), "未匹配": unknown}
+        )
+        account = None
+        if keys is not None:
+            with httpx.Client(timeout=10) as private:
+                account = preflight(Reader(private, keys), banned=frozenset(blocked))
+        end = at // HOUR * HOUR
+        start = end - 7 * DAY
+        rejected = public.excluded.copy()
+        eligible = {}
+        for symbol, item in sorted(public.products.items()):
+            if symbol in blocked:
+                rejected[symbol] = "公告待复核"
+                continue
+            if account and symbol not in account.catalog.products:
+                rejected[symbol] = account.catalog.excluded.get(symbol, "不在逐仓账户交集内")
+                continue
+            if account:
+                other = account.catalog.products[symbol]
+                if (other.contract_value, other.tick, other.lot, other.minimum) != (
+                    item.contract_value,
+                    item.tick,
+                    item.lot,
+                    item.minimum,
+                ):
+                    rejected[symbol] = "采集期间规格发生变化"
+                    continue
+            if item.listed_ms > start:
+                rejected[symbol] = "上市不足七日"
+                continue
+            result = backfill(api, store, symbol, "1H", start, end)
+            if result.outcome != "完整":
+                rejected[symbol] = result.outcome
+                continue
+            eligible[symbol] = turnover7(store.read(symbol, "trade", HOUR, start, end), end)
+
+        def observe(symbol):
+            try:
+                return order_book(api, symbol)
+            except (httpx.HTTPError, ValueError, ArithmeticError):
+                return None
+
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            books = list(pool.map(observe, eligible))
+        event = api.sync()
+        raw = {}
+        candidates = []
+        for symbol, book in zip(eligible, books, strict=True):
+            if not book or not at - 30000 <= book.at_ms <= event or eligible[symbol] <= 0:
+                rejected[symbol] = "未能核实盘口、时间或成交额"
+                continue
+            row = Liquidity(
+                symbol,
+                book.at_ms,
+                eligible[symbol],
+                book.spread,
+                book.depth(public.products[symbol].contract_value),
+                Decimal(1),
+            )
+            candidates.append(row)
+            raw[symbol] = {
+                "盘口时间": book.at_ms,
+                "中位日成交额": str(row.turnover),
+                "相对价差": str(row.spread),
+                "五档深度": str(row.depth),
+                "买盘": [[str(p), str(q)] for p, q in book.bids],
+                "卖盘": [[str(p), str(q)] for p, q in book.asks],
+            }
+        members = list(Pool(0, ()).refresh(event, candidates, confirmations=1).members)
+        summary = {
+            "观察时刻": event,
+            "小时线截至": end,
+            "公开初筛": len(public.products),
+            "公告条数": len(entries),
+            "待复核公告": len(unknown),
+            "隔离合约": sorted(blocked),
+            "公开数据齐备": len(candidates),
+            "排除汇总": dict(Counter(rejected.values())),
+            "公开观察名单": members,
+            "空位": 30 - len(members),
+            "账户验证": "未执行",
+            "下单": "禁止",
+        }
+        if account:
+            summary["模拟专户观察名单"] = summary.pop("公开观察名单")
+            summary["账户交集数据齐备"] = summary.pop("公开数据齐备")
+            summary["账户验证"] = "只读身份已核实"
+            summary["持仓或挂单待核对"] = account.pending_review
+        store.snapshot(
+            event,
+            "专户巡检" if account else "公开巡检",
+            {"摘要": summary, "入围数据": raw, "排除": rejected},
+        )
+        return summary
