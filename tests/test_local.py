@@ -7,8 +7,8 @@ import psycopg
 import pytest
 from psycopg.conninfo import make_conninfo
 
-from autookx import local
-from autookx.okx.wire import Rejected
+from autosali import local
+from autosali.okx.wire import Rejected
 
 
 def test_service_lock_and_directory(tmp_path):
@@ -63,14 +63,14 @@ def test_private_postgres_backup_upgrade_and_control(monkeypatch, tmp_path):
             recovered = make_conninfo(dsn, dbname="restore_test")
             local.pg("pg_restore", "--exit-on-error", "--dbname", recovered, archive)
             with psycopg.connect(recovered) as conn:
-                assert conn.execute("SELECT COUNT(*) FROM autookx.offline_intents").fetchone() == (
+                assert conn.execute("SELECT COUNT(*) FROM autosali.offline_intents").fetchone() == (
                     4,
                 )
         assert not (home / "pg16/postmaster.pid").exists()
         marker = home / "release"
         marker.write_text("0.2.0")
         with local.cluster(home) as dsn, psycopg.connect(dsn) as conn:
-            assert conn.execute("SELECT COUNT(*) FROM autookx.offline_intents").fetchone() == (4,)
+            assert conn.execute("SELECT COUNT(*) FROM autosali.offline_intents").fetchone() == (4,)
             assert marker.read_text().strip() == local.VERSION
             assert len(list(archive.parent.glob("*.dump"))) == 2
         monkeypatch.setattr(local, "VERSION", "0.1.0")

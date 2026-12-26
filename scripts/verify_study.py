@@ -3,15 +3,15 @@
 import csv
 import gzip
 import json
-import os
 from collections import Counter
 from decimal import Decimal as D
 from hashlib import sha256
 from pathlib import Path
 
-from autookx.market import HOUR
-from autookx.okx.reviews import quarantined
-from autookx.research.limits import GROUPS
+from autosali.market import HOUR
+from autosali.okx.reviews import quarantined
+from autosali.research.limits import GROUPS
+from autosali.settings import setting
 
 
 def require(test, reason):
@@ -28,7 +28,7 @@ def settlements(root, start, end, names):
     """若提供日包缓存，按结算前净仓与当分钟开盘价重算资金费。"""
     import polars as pl
 
-    from autookx.market import DAY
+    from autosali.market import DAY
 
     events = []
     for t in range(start, end, DAY):
@@ -140,7 +140,7 @@ def verify(folder: Path, destination: Path):
         rows = summary["九组连续"]
         require(tuple(row["组别"] for row in rows) == GROUPS, "九组不完整")
         count = 0
-        cache = Path(os.getenv("AUTOOKX_ARCHIVE", "data/history")) / "parquet"
+        cache = Path(setting("AUTOSALI_ARCHIVE", "data/history")) / "parquet"
         events = None
         if (cache / "summary.json").exists():
             symbols = sorted({s for s, _ in signals})
@@ -185,8 +185,8 @@ if __name__ == "__main__":
     print(
         json.dumps(
             verify(
-                Path(os.getenv("AUTOOKX_REPORTS", "reports/study")),
-                Path(os.getenv("AUTOOKX_AUDIT", "reports/audit")),
+                Path(setting("AUTOSALI_REPORTS", "reports/study")),
+                Path(setting("AUTOSALI_AUDIT", "reports/audit")),
             ),
             ensure_ascii=False,
         )

@@ -5,10 +5,10 @@ from unittest.mock import Mock
 
 import pytest
 
-from autookx.feed import Feed, consume
-from autookx.market import HOUR
-from autookx.okx.wire import DemoKeys, Rejected
-from autookx.okx.ws import DirectConnection, login, receive, subscribed, subscriptions
+from autosali.feed import Feed, consume
+from autosali.market import HOUR
+from autosali.okx.wire import DemoKeys, Rejected
+from autosali.okx.ws import DirectConnection, login, receive, subscribed, subscriptions
 
 BTC = "BTC-USDT-SWAP"
 ARGS = subscriptions("business", (BTC,))
@@ -94,7 +94,7 @@ async def test_disconnect_resubscribe_and_no_early_write(monkeypatch):
     async def delay(_):
         pause.set()
 
-    monkeypatch.setattr("autookx.feed.asyncio.sleep", delay)
+    monkeypatch.setattr("autosali.feed.asyncio.sleep", delay)
     sessions = iter(
         [
             Stream(ack(ARGS[1]), ack(ARGS[0]), push(), OSError()),
@@ -136,9 +136,9 @@ async def test_mark_stagnation_different_from_quiet_candles(monkeypatch):
         }
 
     await feed.handle(price(now), now)
-    monkeypatch.setattr("autookx.feed.now_ms", lambda: now + 10000)
+    monkeypatch.setattr("autosali.feed.now_ms", lambda: now + 10000)
     assert feed.summary()["行情检查"] == "已收到全部频道"
-    monkeypatch.setattr("autookx.feed.now_ms", lambda: now + 30001)
+    monkeypatch.setattr("autosali.feed.now_ms", lambda: now + 30001)
     assert feed.summary()["标记价停更"] == [BTC]
     await feed.handle(price(now - 1), now + 30002)
     assert feed.summary()["行情检查"] == "待核实"

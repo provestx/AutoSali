@@ -1,18 +1,19 @@
 """对还原库执行只读一致性核对。禁止在此处调用自动迁移、恢复执行权或填补状态。"""
 
 import json
-import os
 
 import psycopg
 
-from autookx.ledger.repository import load
-from autookx.okx.wire import Rejected
+from autosali.ledger.repository import load
+from autosali.okx.wire import Rejected
+from autosali.settings import setting
+from autosali.store import select_path
 
 
 def verify(dsn: str) -> dict:
     with psycopg.connect(dsn, connect_timeout=5) as conn:
         conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
-        conn.execute("SET LOCAL search_path TO autookx, pg_temp")
+        select_path(conn)
         count = conn.execute("SELECT count(*) FROM bars").fetchone()[0]
         pending = position_count = 0
         accounts = conn.execute("SELECT account,state,revision FROM offline_accounts").fetchall()
@@ -46,4 +47,4 @@ def verify(dsn: str) -> dict:
 
 
 if __name__ == "__main__":
-    print(json.dumps(verify(os.environ["AUTOOKX_RESTORE_DSN"]), ensure_ascii=False, indent=2))
+    print(json.dumps(verify(setting("AUTOSALI_RESTORE_DSN", "")), ensure_ascii=False, indent=2))

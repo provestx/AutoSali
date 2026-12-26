@@ -3,8 +3,8 @@ from decimal import Decimal as D
 
 import pytest
 
-from autookx.models import Instrument, Side
-from autookx.risk.portfolio import Denied, Exposure, StudyLimits, Terms, allocate, ioc_price
+from autosali.models import Instrument, Side
+from autosali.risk.portfolio import Denied, Exposure, StudyLimits, Terms, allocate, ioc_price
 
 BTC = Instrument("BTC-USDT-SWAP", D(1), D(1), D(1), D(".1"), D(125), 1)
 TERMS = Terms(D(10000), D(10000), D(100), D(0), D(0), D(1), {1: D(0), 2: D(50)})

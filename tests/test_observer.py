@@ -3,11 +3,11 @@ from unittest.mock import Mock
 
 import pytest
 
-from autookx.control.readiness import live_ranks, readiness
-from autookx.market import HOUR
-from autookx.models import Candle
-from autookx.observer import HISTORY, rank_closed, targets
-from autookx.okx.wire import Rejected
+from autosali.control.readiness import live_ranks, readiness
+from autosali.market import HOUR
+from autosali.models import Candle
+from autosali.observer import HISTORY, rank_closed, targets
+from autosali.okx.wire import Rejected
 
 NAMES = [f"M{i}-USDT-SWAP" for i in range(30)]
 END = 300 * HOUR
@@ -92,7 +92,7 @@ def test_public_data_cannot_approve_trading():
 def test_illiquid_contract_cannot_block_scoring_pool():
     from dataclasses import replace
 
-    from autookx.survey import scoreable
+    from autosali.survey import scoreable
 
     candles = rows(NAMES[0])
     assert scoreable(NAMES[0], candles)

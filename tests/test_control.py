@@ -4,10 +4,10 @@ import stat
 
 import pytest
 
-from autookx.control.practice import SCOPE
-from autookx.control.server import Control, directory, serve
-from autookx.okx.wire import Rejected
-from autookx.ops import Lease
+from autosali.control.practice import SCOPE
+from autosali.control.server import Control, directory, serve
+from autosali.okx.wire import Rejected
+from autosali.ops import Lease
 
 PARAMS = {
     "group": "B2",
@@ -82,7 +82,7 @@ def test_one_time_and_expiry(pg_db, tmp_path, monkeypatch):
 
 
 def test_control_home(monkeypatch, tmp_path):
-    monkeypatch.setenv("AUTOOKX_HOME", str(tmp_path))
+    monkeypatch.setenv("AUTOSALI_HOME", str(tmp_path))
     tmp_path.chmod(0o755)
     with pytest.raises(Rejected):
         directory()
@@ -93,10 +93,12 @@ def test_control_home(monkeypatch, tmp_path):
 @pytest.mark.postgres
 async def test_unix_socket(pg_db, tmp_path, monkeypatch):
     _, dsn, schema = pg_db
-    from autookx.store import database
+    from autosali.store import database
 
-    monkeypatch.setattr("autookx.control.server.database", lambda dsn: database(dsn, schema=schema))
-    monkeypatch.setenv("AUTOOKX_HOME", str(tmp_path))
+    monkeypatch.setattr(
+        "autosali.control.server.database", lambda dsn: database(dsn, schema=schema)
+    )
+    monkeypatch.setenv("AUTOSALI_HOME", str(tmp_path))
     path = tmp_path / "control.sock"
     service = asyncio.create_task(serve(dsn, tmp_path, tmp_path))
     try:

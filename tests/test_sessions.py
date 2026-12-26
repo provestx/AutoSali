@@ -6,10 +6,10 @@ from unittest.mock import Mock
 import httpx
 import pytest
 
-from autookx.okx.account import ALGO_TYPES
-from autookx.okx.reconcile import reconcile
-from autookx.okx.wire import DemoKeys, Endpoint, Reader, Rejected, now_ms
-from autookx.okx.ws import subscriptions
+from autosali.okx.account import ALGO_TYPES
+from autosali.okx.reconcile import reconcile
+from autosali.okx.wire import DemoKeys, Endpoint, Reader, Rejected, now_ms
+from autosali.okx.ws import subscriptions
 
 
 class PrivateStream:
@@ -51,7 +51,7 @@ async def test_authenticated_read_only_sequence(monkeypatch, case):
         assert name == "private"
         yield ws
 
-    monkeypatch.setattr("autookx.okx.reconcile.socket", connection)
+    monkeypatch.setattr("autosali.okx.reconcile.socket", connection)
     checked = []
 
     def reply(req):
@@ -119,7 +119,7 @@ async def test_authenticated_read_only_sequence(monkeypatch, case):
 
 async def test_private_does_not_proceed_after_identity_failure(monkeypatch):
     socket = Mock(side_effect=AssertionError)
-    monkeypatch.setattr("autookx.okx.reconcile.socket", socket)
+    monkeypatch.setattr("autosali.okx.reconcile.socket", socket)
 
     def send(req):
         if req.url.path.endswith("/time"):

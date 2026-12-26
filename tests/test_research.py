@@ -3,9 +3,9 @@ from decimal import Decimal as D
 
 import pytest
 
-from autookx.models import Side
-from autookx.research.execution import Config, match
-from autookx.research.limits import GROUPS, Holding, limits
+from autosali.models import Side
+from autosali.research.execution import Config, match
+from autosali.research.limits import GROUPS, Holding, limits
 
 
 def test_nominal_and_severity():
@@ -34,11 +34,11 @@ def test_entry_impact_liquidity_and_limit():
 def test_immutable_tape_and_no_automatic_recovery():
     np = pytest.importorskip("numpy")
     pytest.importorskip("polars")
-    from autookx.market import DAY, FIVE, HOUR
-    from autookx.models import Candle, Instrument
-    from autookx.research.dataset import PRICE_SCALE, VOL_SCALE, Tape
-    from autookx.research.run import Trial
-    from autookx.strategy import Score
+    from autosali.market import DAY, FIVE, HOUR
+    from autosali.models import Candle, Instrument
+    from autosali.research.dataset import PRICE_SCALE, VOL_SCALE, Tape
+    from autosali.research.run import Trial
+    from autosali.strategy import Score
 
     start = 32 * DAY
     end = start + HOUR
@@ -71,7 +71,7 @@ def test_immutable_tape_and_no_automatic_recovery():
 
 
 def test_confirmed_delisting_visible_only_after_publication():
-    from autookx.okx.notices import DELISTINGS, banned_at
+    from autosali.okx.notices import DELISTINGS, banned_at
 
     for n in DELISTINGS:
         assert n.symbol not in banned_at(n.published - 1)

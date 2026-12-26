@@ -35,6 +35,7 @@ dist/
 xcuserdata/
 DerivedData/
 .tools/
+.autosali/
 .autookx/
 *.pending
 *.zip

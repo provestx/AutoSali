@@ -28,7 +28,7 @@ def read_version(root):
 
 def update(root):
     current = read_version(root)
-    with tempfile.TemporaryDirectory(prefix=".AutoOKX-", dir=root.parent) as temp:
+    with tempfile.TemporaryDirectory(prefix=".AutoSali-", dir=root.parent) as temp:
         fresh = Path(temp) / "source"
         subprocess.run(
             [
@@ -43,13 +43,17 @@ def update(root):
                 str(fresh),
             ],
             check=True,
-            env={key: val for key, val in os.environ.items() if not key.startswith("AUTOOKX_")},
+            env={
+                key: val
+                for key, val in os.environ.items()
+                if not key.startswith(("AUTOSALI_", "AUTOOKX_"))
+            },
         )
         incoming = read_version(fresh)
         if incoming <= current:
             print("分支上没有更高版本，已保留当前文件。")
             return None
-        target = root.parent / ("AutoOKX-" + ".".join(map(str, incoming)))
+        target = root.parent / ("AutoSali-" + ".".join(map(str, incoming)))
         if os.path.lexists(target):
             raise FileExistsError
         revision = subprocess.check_output(

@@ -2,17 +2,17 @@
 
 import asyncio
 import json
-import os
 import sys
 from contextlib import asynccontextmanager
 
 import psycopg
 
-from autookx.feed import Feed, consume, maintain
-from autookx.market import FIVE
-from autookx.okx.wire import Rejected, check_environment, now_ms
-from autookx.okx.ws import socket
-from autookx.store import MarketStore, database
+from autosali.feed import Feed, consume, maintain
+from autosali.market import FIVE
+from autosali.okx.wire import Rejected, check_environment, now_ms
+from autosali.okx.ws import socket
+from autosali.settings import setting
+from autosali.store import MarketStore, database
 
 SYMBOLS = ("BTC-USDT-SWAP", "ETH-USDT-SWAP", "SOL-USDT-SWAP")
 
@@ -106,4 +106,4 @@ async def exercise(dsn: str):
 
 
 if __name__ == "__main__":
-    print(json.dumps(asyncio.run(exercise(os.environ["AUTOOKX_TEST_DSN"])), ensure_ascii=False))
+    print(json.dumps(asyncio.run(exercise(setting("AUTOSALI_TEST_DSN", ""))), ensure_ascii=False))

@@ -3,11 +3,11 @@ from decimal import Decimal as D
 
 import pytest
 
-from autookx.market import FIVE, HOUR
-from autookx.models import Candle, Side
-from autookx.okx.wire import Rejected
-from autookx.risk.monitor import BTC, HISTORY, Monitor, decision
-from autookx.strategy import (
+from autosali.market import FIVE, HOUR
+from autosali.models import Candle, Side
+from autosali.okx.wire import Rejected
+from autosali.risk.monitor import BTC, HISTORY, Monitor, decision
+from autosali.strategy import (
     Candidate,
     Distribution,
     Hourly,

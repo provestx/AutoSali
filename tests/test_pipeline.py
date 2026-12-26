@@ -5,9 +5,9 @@ from unittest.mock import Mock
 
 import pytest
 
-from autookx.market import DAY, HOUR
-from autookx.okx.wire import Rejected
-from autookx.research.files import Daily, download
+from autosali.market import DAY, HOUR
+from autosali.okx.wire import Rejected
+from autosali.research.files import Daily, download
 
 
 def day_item(module):
@@ -24,7 +24,7 @@ def day_item(module):
 
 def test_fetch_preparation_and_tamper(tmp_path, monkeypatch):
     pytest.importorskip("polars")
-    from autookx.research.prepare import prepare
+    from autosali.research.prepare import prepare
 
     c, f = day_item("2"), day_item("3")
 
@@ -41,7 +41,7 @@ def test_fetch_preparation_and_tamper(tmp_path, monkeypatch):
         ),
     )
     write(f, f"instrument_name,funding_rate,funding_time\nBTC-USDT-SWAP,0.0001,{c.start}\n")
-    monkeypatch.setattr("autookx.research.files.inventory", lambda *a: [c, f])
+    monkeypatch.setattr("autosali.research.files.inventory", lambda *a: [c, f])
     manifest = download(tmp_path, c.start, c.start + DAY)
     assert not manifest["missing"]
     rows = prepare(tmp_path)
@@ -53,9 +53,9 @@ def test_fetch_preparation_and_tamper(tmp_path, monkeypatch):
 
 def test_end_to_end_small_freeze(tmp_path, monkeypatch):
     pl = pytest.importorskip("polars")
-    from autookx.control.views import research
-    from autookx.control.worker import run
-    from autookx.research import dataset, suite
+    from autosali.control.views import research
+    from autosali.control.worker import run
+    from autosali.research import dataset, suite
 
     root = tmp_path / "history"
     folder = root / "parquet"
@@ -126,11 +126,11 @@ def test_end_to_end_small_freeze(tmp_path, monkeypatch):
 
 @pytest.mark.postgres
 def test_survey_records_before_strategy(pg_db, monkeypatch):
-    from autookx.store import database
-    from autookx.survey import survey
+    from autosali.store import database
+    from autosali.survey import survey
 
     conn, dsn, schema = pg_db
-    monkeypatch.setattr("autookx.survey.database", lambda dsn: database(dsn, schema=schema))
+    monkeypatch.setattr("autosali.survey.database", lambda dsn: database(dsn, schema=schema))
     now = 1795536000000
     symbol = "BTC-USDT-SWAP"
     reader = Mock()
@@ -176,7 +176,7 @@ def test_survey_records_before_strategy(pg_db, monkeypatch):
         ],
         [{"ts": str(now), "asks": [["101", "2", "0", "2"]], "bids": [["99", "1", "0", "1"]]}],
     ]
-    monkeypatch.setattr("autookx.survey.DownloadReader", lambda *args: reader)
+    monkeypatch.setattr("autosali.survey.DownloadReader", lambda *args: reader)
     result = survey(dsn)
     assert result["公开观察名单"] == [symbol] and result["空位"] == 29
     assert conn.execute("select count(*) from snapshots").fetchone()[0] == 3

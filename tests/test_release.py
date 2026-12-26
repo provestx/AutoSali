@@ -28,7 +28,7 @@ def test_excludes_local_files():
         "/src/main.py",
     ):
         assert not release.allowed(name)
-    assert release.allowed("start.command") and release.allowed("src/autookx/sql/001_market.sql")
+    assert release.allowed("start.command") and release.allowed("src/autosali/sql/001_market.sql")
 
 
 def test_reproducible_archive(tmp_path):

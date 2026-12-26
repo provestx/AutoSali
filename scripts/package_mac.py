@@ -7,7 +7,7 @@ from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 ROOT = Path(__file__).resolve().parents[1]
-RESOURCE = "Sources/AutoOKXCore/Resources/review.json"
+RESOURCE = "Sources/AutoSaliCore/Resources/review.json"
 
 
 def package(mac: Path, destination: Path) -> str:
@@ -19,9 +19,9 @@ def package(mac: Path, destination: Path) -> str:
     if (
         not {
             "Scripts/ProbeSocket.swift",
-            "Sources/AutoOKX/MacCheck.swift",
-            "Sources/AutoOKXContracts/ContractCheck.swift",
-            "Sources/AutoOKXCheck/Runner.swift",
+            "Sources/AutoSali/MacCheck.swift",
+            "Sources/AutoSaliContracts/ContractCheck.swift",
+            "Sources/AutoSaliCheck/Runner.swift",
         }
         <= include
     ):
@@ -48,7 +48,7 @@ def package(mac: Path, destination: Path) -> str:
     with ZipFile(destination, "x") as archive:
         for name, data in payload.items():
             # 固定包内时间，避免两次打包的差异来自机器时钟。
-            info = ZipInfo(f"AutoOKX-Mac-v3/{name}", date_time=(2026, 12, 26, 16, 46, 0))
+            info = ZipInfo(f"AutoSali-Mac-0.4.0/{name}", date_time=(2026, 12, 26, 16, 46, 0))
             info.create_system = 3
             mode = 0o755 if name.endswith((".sh", ".command")) else 0o644
             info.external_attr = (stat.S_IFREG | mode) << 16
@@ -57,5 +57,5 @@ def package(mac: Path, destination: Path) -> str:
 
 
 if __name__ == "__main__":
-    output = ROOT / "dist" / "AutoOKX-Mac-v3.zip"
+    output = ROOT / "dist" / "AutoSali-Mac-0.4.0.zip"
     print(package(ROOT / "macos", output), output.name)

@@ -2,18 +2,18 @@
 import PackageDescription
 
 let package = Package(
-  name: "AutoOKX",
+  name: "AutoSali",
   platforms: [.macOS(.v14)],
   products: [
-    .executable(name: "AutoOKX", targets: ["AutoOKX"]),
-    .executable(name: "AutoOKXCheck", targets: ["AutoOKXCheck"]),
+    .executable(name: "AutoSali", targets: ["AutoSali"]),
+    .executable(name: "AutoSaliCheck", targets: ["AutoSaliCheck"]),
   ],
   targets: [
-    .target(name: "AutoOKXCore", resources: [.process("Resources")]),
-    .executableTarget(name: "AutoOKX", dependencies: ["AutoOKXCore"]),
-    .target(name: "AutoOKXContracts", dependencies: ["AutoOKXCore"]),
-    .executableTarget(name: "AutoOKXCheck", dependencies: ["AutoOKXContracts"]),
-    .executableTarget(name: "AutoOKXLinkCheck", dependencies: ["AutoOKXCore"]),
-    .testTarget(name: "AutoOKXCoreTests", dependencies: ["AutoOKXContracts", "AutoOKXCore"]),
+    .target(name: "AutoSaliCore", resources: [.process("Resources")]),
+    .executableTarget(name: "AutoSali", dependencies: ["AutoSaliCore"]),
+    .target(name: "AutoSaliContracts", dependencies: ["AutoSaliCore"]),
+    .executableTarget(name: "AutoSaliCheck", dependencies: ["AutoSaliContracts"]),
+    .executableTarget(name: "AutoSaliLinkCheck", dependencies: ["AutoSaliCore"]),
+    .testTarget(name: "AutoSaliCoreTests", dependencies: ["AutoSaliContracts", "AutoSaliCore"]),
   ]
 )

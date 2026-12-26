@@ -1,5 +1,5 @@
 #!/bin/bash
-# AutoOKX · 在 Mac 上构建、临时签名、启动和留证。只在本机生成报告，不上传。
+# AutoSali · 在 Mac 上构建、临时签名、启动和留证。只在本机生成报告，不上传。
 set -eu
 set -o pipefail
 umask 077

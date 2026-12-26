@@ -1,6 +1,6 @@
 [project]
-name = "autookx"
-version = "0.3.0"
+name = "autosali"
+version = "0.4.0"
 description = "OKX 全球站模拟环境只读接入、离线风控与组合研究"
 requires-python = ">=3.12"
 dependencies = [
@@ -18,7 +18,8 @@ local = [
 ]
 
 [project.scripts]
-autookx = "autookx.cli:main"
+autosali = "autosali.cli:main"
+autookx = "autosali.cli:main"  # 兼容已安装的命令行工作流
 
 [build-system]
 requires = ["hatchling>=1.26,<2"]

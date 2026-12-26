@@ -2,9 +2,9 @@ from decimal import Decimal as D
 
 import pytest
 
-from autookx.models import Side
-from autookx.risk import Breaker, add_limit, covered, level_for, risk_units
-from autookx.risk.breaker import HOUR, PERIOD
+from autosali.models import Side
+from autosali.risk import Breaker, add_limit, covered, level_for, risk_units
+from autosali.risk.breaker import HOUR, PERIOD
 
 
 def test_budget_and_add_limit():

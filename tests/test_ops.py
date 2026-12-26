@@ -1,8 +1,8 @@
 import pytest
 
-from autookx.okx.wire import Rejected, now_ms
-from autookx.ops import Lease, observe
-from autookx.store import database
+from autosali.okx.wire import Rejected, now_ms
+from autosali.ops import Lease, observe
+from autosali.store import database
 
 
 @pytest.mark.postgres

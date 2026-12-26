@@ -6,9 +6,9 @@ cd "$(dirname "$0")/.."
 root="$PWD"
 export TMPDIR="${TMPDIR:-/tmp}"
 if [[ -z "${DEVELOPER_DIR:-}" ]]; then unset DEVELOPER_DIR; fi
-work="$(mktemp -d "${TMPDIR%/}/ao-verify.XXXXXXXX")"
+work="$(mktemp -d "${TMPDIR%/}/sali-verify.XXXXXXXX")"
 report="$work/report"
-bundle="$root/AutoOKX-report-$(date -u +%Y%m%d-%H%M%S)-${work##*.}.zip"
+bundle="$root/AutoSali-report-$(date -u +%Y%m%d-%H%M%S)-${work##*.}.zip"
 mkdir -p "$report" "$work/src" "$work/test" "$work/light/views" "$work/dark/views"
 log_status() {
     printf '%s\n' "$*" | tee -a "$report/result.txt"
@@ -47,7 +47,7 @@ set +eu
     trap 'set +eu; stop_child "${app_pid:-}"; stop_child "${socket_pid:-}"' EXIT
     trap 'exit 130' INT
     trap 'exit 143' TERM
-    log_status "AutoOKX 0.3.0 · 本机离线验收 v3 · $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    log_status "AutoSali 0.4.0 · 本机离线验收 · $(date -u +%Y-%m-%dT%H:%M:%SZ)"
     log_status "只读取内置历史快照与本机临时服务。不会连接交易所或上传文件。"
     if [[ "$(uname -s)" != Darwin ]]; then
         log_status "当前系统不是 macOS，未运行原生验收。"
@@ -86,7 +86,7 @@ set +eu
     fi
     cp -R Package.swift Sources Tests Scripts "$work/src/"
     cd "$work/src"
-    resource="$PWD/Sources/AutoOKXCore/Resources/review.json"
+    resource="$PWD/Sources/AutoSaliCore/Resources/review.json"
     failed=0
     start_socket() {
         local dir="$1" i
@@ -131,26 +131,26 @@ set +eu
     fi
     log_status "2/4  运行独立 Swift 检查和本机通信测试（与 XCTest 共用五项检查）"
     if start_socket "$work/test"; then
-        export AUTOOKX_HOME="$work/test"
+        export AUTOSALI_HOME="$work/test"
     else
-        unset AUTOOKX_HOME
+        unset AUTOSALI_HOME
         failed=1
     fi
-    if swift run AutoOKXCheck > "$work/tests.log" 2>&1 && grep -q '^AUTOOKX_CHECKS_OK$' "$work/tests.log"; then
+    if swift run AutoSaliCheck > "$work/tests.log" 2>&1 && grep -q '^AUTOSALI_CHECKS_OK$' "$work/tests.log"; then
         log_status "通过 · 独立 Swift 检查 5 项，本次未调用 XCTest。"
     else
         log_status "Swift 独立检查未完成，将继续尝试构建应用。"
         failed=1
     fi
     finish_socket "$work/test" || failed=1
-    unset AUTOOKX_HOME
+    unset AUTOSALI_HOME
     log_status "3/4  构建原生应用、生成图标并校验本机临时签名"
     if ! bash Scripts/build-mac.sh --verify > "$work/build.log" 2>&1; then
         log_status "构建或签名失败，详细诊断见 build.txt。"
         exit 1
     fi
-    apps=("$PWD"/.build/pack.*/AutoOKX.app)
-    if [[ "${#apps[@]}" != 1 || ! -x "${apps[0]}/Contents/MacOS/AutoOKX" ]]; then
+    apps=("$PWD"/.build/pack.*/AutoSali.app)
+    if [[ "${#apps[@]}" != 1 || ! -x "${apps[0]}/Contents/MacOS/AutoSali" ]]; then
         log_status "本次构建未生成唯一的原生应用。"
         exit 1
     fi
@@ -168,8 +168,8 @@ set +eu
         touch "$dir/verify.marker" || return 1
         if ! start_socket "$dir"; then bad=1; fi
         deadline=$((SECONDS + 90))
-        AUTOOKX_HOME="$dir" AUTOOKX_CHECK_THEME="$theme" \
-            "${apps[0]}/Contents/MacOS/AutoOKX" > "$log" 2>&1 &
+        AUTOSALI_HOME="$dir" AUTOSALI_CHECK_THEME="$theme" \
+            "${apps[0]}/Contents/MacOS/AutoSali" > "$log" 2>&1 &
         app_pid=$!
         while kill -0 "$app_pid" 2>/dev/null && (( SECONDS < deadline )); do sleep 0.2; done
         if kill -0 "$app_pid" 2>/dev/null; then
@@ -253,7 +253,7 @@ else
     exit 1
 fi
 # 仅清理本次 mktemp 创建的独立目录，不接触用户的应用或既有构建。
-if [[ "$work" == "${TMPDIR%/}"/ao-verify.???????? && -d "$work" && ! -L "$work" ]]; then
+if [[ "$work" == "${TMPDIR%/}"/sali-verify.???????? && -d "$work" && ! -L "$work" ]]; then
     rm -rf -- "$work"
 fi
 exit "$code"

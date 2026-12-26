@@ -3,7 +3,6 @@
 import csv
 import io
 import json
-import os
 import tarfile
 import time
 import zipfile
@@ -15,10 +14,11 @@ from pathlib import Path
 import httpx
 import msgspec
 
-from autookx.market import DAY, HOUR
-from autookx.models import Side
-from autookx.okx.depth import Depth
-from autookx.okx.wire import Endpoint, Reader, Rejected, number, single
+from autosali.market import DAY, HOUR
+from autosali.models import Side
+from autosali.okx.depth import Depth
+from autosali.okx.wire import Endpoint, Reader, Rejected, number, single
+from autosali.settings import setting
 
 SYMBOL = "PNUT-USDT-SWAP"
 START = 1795564800000
@@ -176,6 +176,6 @@ def evaluate(folder: Path):
 if __name__ == "__main__":
     print(
         json.dumps(
-            evaluate(Path(os.getenv("AUTOOKX_SAMPLE", "data/sample"))), indent=2, ensure_ascii=False
+            evaluate(Path(setting("AUTOSALI_SAMPLE", "data/sample"))), indent=2, ensure_ascii=False
         )
     )

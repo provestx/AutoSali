@@ -2,10 +2,10 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from autookx.control.practice import SCOPE
-from autookx.guard import Mailer, check, pending
-from autookx.okx.wire import Rejected, now_ms
-from autookx.ops import Lease, alarm
+from autosali.control.practice import SCOPE
+from autosali.guard import Mailer, check, pending
+from autosali.okx.wire import Rejected, now_ms
+from autosali.ops import Lease, alarm
 
 
 @pytest.mark.postgres

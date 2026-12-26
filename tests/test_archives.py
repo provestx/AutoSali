@@ -3,9 +3,9 @@ import zipfile
 import httpx
 import pytest
 
-from autookx.market import DAY, FIVE, HOUR
-from autookx.okx.wire import Reader, Rejected
-from autookx.research.files import Daily, fetch, inventory
+from autosali.market import DAY, FIVE, HOUR
+from autosali.okx.wire import Reader, Rejected
+from autosali.research.files import Daily, fetch, inventory
 
 START = 1795536000000
 
@@ -63,7 +63,7 @@ def test_official_only_and_daily_window(tmp_path):
 
 def test_archive_precision_and_missing():
     pl = pytest.importorskip("polars")
-    from autookx.research.prepare import COLUMNS, aggregate, normalize
+    from autosali.research.prepare import COLUMNS, aggregate, normalize
 
     rows = {
         "instrument_name": ["PNUT-USDT-SWAP"] * 6,

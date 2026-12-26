@@ -3,10 +3,10 @@ from unittest.mock import Mock
 
 import pytest
 
-from autookx.cli import parse
-from autookx.okx.account import Funds
-from autookx.okx.reconcile import Events, Observation, all_pages, positions, snapshot
-from autookx.okx.wire import Endpoint, Rejected
+from autosali.cli import parse
+from autosali.okx.account import Funds
+from autosali.okx.reconcile import Events, Observation, all_pages, positions, snapshot
+from autosali.okx.wire import Endpoint, Rejected
 
 BTC = "BTC-USDT-SWAP"
 

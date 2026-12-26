@@ -6,10 +6,10 @@ from decimal import Decimal as D
 import httpx
 import pytest
 
-from autookx.cli import main
-from autookx.okx.account import funds, preflight, verify_config
-from autookx.okx.products import catalog, intersection
-from autookx.okx.wire import DemoKeys, Endpoint, Reader, Rejected, iso_utc, now_ms
+from autosali.cli import main
+from autosali.okx.account import funds, preflight, verify_config
+from autosali.okx.products import catalog, intersection
+from autosali.okx.wire import DemoKeys, Endpoint, Reader, Rejected, iso_utc, now_ms
 
 CONFIG = {
     "type": "1",
@@ -163,10 +163,10 @@ def test_wrong_time_or_endpoint_no_signature():
 
 
 def test_no_secrets_output(monkeypatch, capsys):
-    monkeypatch.setattr("sys.argv", ["autookx", "preflight"])
-    monkeypatch.setenv("AUTOOKX_ENV", "demo")
-    monkeypatch.setenv("AUTOOKX_DEMO_KEY", "sensitive")
-    monkeypatch.delenv("AUTOOKX_DEMO_SECRET", raising=False)
+    monkeypatch.setattr("sys.argv", ["autosali", "preflight"])
+    monkeypatch.setenv("AUTOSALI_ENV", "demo")
+    monkeypatch.setenv("AUTOSALI_DEMO_KEY", "sensitive")
+    monkeypatch.delenv("AUTOSALI_DEMO_SECRET", raising=False)
     assert main() == 2
     assert "sensitive" not in capsys.readouterr().err
 

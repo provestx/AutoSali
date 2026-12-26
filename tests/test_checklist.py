@@ -2,9 +2,9 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from autookx.checklist import audit
-from autookx.okx.wire import DemoKeys
-from autookx.store import database
+from autosali.checklist import audit
+from autosali.okx.wire import DemoKeys
+from autosali.store import database
 
 
 @pytest.mark.postgres
@@ -38,10 +38,10 @@ def test_read_only_checklist(pg_db, case, monkeypatch):
         }
 
     check = AsyncMock(return_value={"待核实": case == "discrepancy"})
-    monkeypatch.setattr("autookx.checklist.watch", watch)
-    monkeypatch.setattr("autookx.checklist.survey", survey)
-    monkeypatch.setattr("autookx.checklist.reconcile", check)
-    monkeypatch.setattr("autookx.checklist.database", lambda dsn: database(dsn, schema=schema))
+    monkeypatch.setattr("autosali.checklist.watch", watch)
+    monkeypatch.setattr("autosali.checklist.survey", survey)
+    monkeypatch.setattr("autosali.checklist.reconcile", check)
+    monkeypatch.setattr("autosali.checklist.database", lambda dsn: database(dsn, schema=schema))
     result = audit(dsn, keys=keys, seconds=5)
     assert bool(result["未解决"]) == (case != "verified")
     assert check.called == (keys is not None)

@@ -33,14 +33,14 @@ def build(mac):
 
 
 def test_only_expected_payload_and_no_overwrite(source):
-    (source / "AutoOKX-report-local.zip").write_bytes(b"local")
+    (source / "AutoSali-report-local.zip").write_bytes(b"local")
     (source / "Scripts" / ".env").write_bytes(b"local")
     (source / "Sources" / "report.json").write_bytes(b"local")
     assert build(source).returncode == 0
-    path = source.parent / "dist" / "AutoOKX-Mac-v3.zip"
+    path = source.parent / "dist" / "AutoSali-Mac-0.4.0.zip"
     original = path.read_bytes()
     with ZipFile(path) as files:
-        prefix = "AutoOKX-Mac-v3/"
+        prefix = "AutoSali-Mac-0.4.0/"
         assert files.testzip() is None
         manifest = files.read(prefix + "SHA256SUMS").decode().splitlines()
         assert len(manifest) + 1 == len(files.namelist())
@@ -59,10 +59,10 @@ def test_only_expected_payload_and_no_overwrite(source):
     [{"mode": "live"}, {"orderAccess": True}, {"accountVerified": True}, {"account": {}}],
 )
 def test_no_account_in_review(source, change):
-    review = source / "Sources" / "AutoOKXCore" / "Resources" / "review.json"
+    review = source / "Sources" / "AutoSaliCore" / "Resources" / "review.json"
     review.write_text(json.dumps(json.loads(review.read_text()) | change))
     assert build(source).returncode != 0
-    assert not (source.parent / "dist" / "AutoOKX-Mac-v3.zip").exists()
+    assert not (source.parent / "dist" / "AutoSali-Mac-0.4.0.zip").exists()
 
 
 def test_no_links_to_external_swift_files(source):
@@ -70,4 +70,4 @@ def test_no_links_to_external_swift_files(source):
     example.write_text("outside")
     (source / "Scripts" / "link.swift").symlink_to(example)
     assert build(source).returncode != 0
-    assert not (source.parent / "dist" / "AutoOKX-Mac-v3.zip").exists()
+    assert not (source.parent / "dist" / "AutoSali-Mac-0.4.0.zip").exists()

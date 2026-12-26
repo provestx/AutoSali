@@ -28,16 +28,16 @@ if path.parent.name != os.environ["FAULT"] or os.environ["MODE"] != "socket":
 CLIENT = """
 import base64, os, socket, sys
 from pathlib import Path
-home = Path(os.environ["AUTOOKX_HOME"])
+home = Path(os.environ["AUTOSALI_HOME"])
 with socket.socket(socket.AF_UNIX) as client:
     client.connect(str(home / "control.sock"))
     client.sendall(b"snapshot")
     assert client.recv(64) == b"read-only"
-if sys.argv[1:] == ["run", "AutoOKXCheck"]:
+if sys.argv[1:] == ["run", "AutoSaliCheck"]:
     assert home.name == "test"
-    print("AUTOOKX_CHECKS_OK")
+    print("AUTOSALI_CHECKS_OK")
     sys.exit(0)
-theme = os.environ["AUTOOKX_CHECK_THEME"]
+theme = os.environ["AUTOSALI_CHECK_THEME"]
 assert home.name == theme and (home / "verify.marker").exists()
 print("started", theme)
 mode = os.environ["MODE"] if os.environ["FAULT"] == theme else ""
@@ -81,8 +81,8 @@ def test_two_independent_appearances(tmp_path, fault, mode):
     (tmp_path / "Scripts/build-mac.sh").write_text(
         """
 set -eu
-mkdir -p .build/pack.test/AutoOKX.app/Contents/MacOS
-cp "$TOOLS/swift" .build/pack.test/AutoOKX.app/Contents/MacOS/AutoOKX
+mkdir -p .build/pack.test/AutoSali.app/Contents/MacOS
+cp "$TOOLS/swift" .build/pack.test/AutoSali.app/Contents/MacOS/AutoSali
 echo build >> "$TOOLS/count"
 """
     )
@@ -101,7 +101,7 @@ echo build >> "$TOOLS/count"
         path.write_text(f"#!{program}\n{body}\n")
         path.chmod(0o700)
     # 保持 Unix 套接字路径较短，即使 pytest 的用例目录名很长。
-    with tempfile.TemporaryDirectory(dir="/tmp", prefix="ao-test.") as short:
+    with tempfile.TemporaryDirectory(dir="/tmp", prefix="sali-test.") as short:
         result = subprocess.run(
             ["bash", "Scripts/verify.sh"],
             cwd=tmp_path,
@@ -119,15 +119,15 @@ echo build >> "$TOOLS/count"
             check=False,
             timeout=25,
         )
-        assert not list(Path(short).glob("ao-verify.*"))
+        assert not list(Path(short).glob("sali-verify.*"))
     assert result.returncode == int(bool(mode)), result.stdout + result.stderr
     assert (helpers / "count").read_text() == "build\n"
-    (report,) = tmp_path.glob("AutoOKX-report-*.zip")
+    (report,) = tmp_path.glob("AutoSali-report-*.zip")
     with ZipFile(report) as files:
         assert files.testzip() is None
         log = files.read("window.txt").decode()
         assert log.index("started light") < log.index("started dark")
-        assert "0.3.0 · 本机离线验收 v3" in files.read("result.txt").decode()
+        assert "0.4.0 · 本机离线验收" in files.read("result.txt").decode()
         photos = [p for p in files.namelist() if p.endswith(".png")]
         assert len(photos) == (27 if mode == "missing" else 28)
         assert "views/dark-920x640-1.png" in photos

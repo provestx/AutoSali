@@ -4,7 +4,7 @@ import subprocess
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from autookx.local import cluster, connected, services
+from autosali.local import cluster, connected, services
 
 ROOT = Path(__file__).resolve().parents[1]
 MAC = ROOT / "macos"
@@ -12,7 +12,7 @@ MAC = ROOT / "macos"
 
 def main():
     subprocess.run(
-        ["swift", "build", "--product", "AutoOKXLinkCheck", "-j", "3"], cwd=MAC, check=True
+        ["swift", "build", "--product", "AutoSaliLinkCheck", "-j", "3"], cwd=MAC, check=True
     )
     build = Path(
         subprocess.check_output(["swift", "build", "--show-bin-path"], cwd=MAC, text=True).strip()
@@ -20,7 +20,7 @@ def main():
     with TemporaryDirectory(prefix="link-", dir=ROOT) as temp:
         home = Path(temp)
         (home / "test-only").touch()
-        binary = build / "AutoOKXLinkCheck"
+        binary = build / "AutoSaliLinkCheck"
         with cluster(home) as dsn, services(home, dsn, "public", market=False):
             subprocess.run([binary, home], check=True, timeout=40)
         if connected(home) or (home / "pg16/postmaster.pid").exists():

@@ -1,7 +1,7 @@
 import httpx
 import pytest
 
-from autookx.cli import main, probe
+from autosali.cli import main, probe
 
 
 def test_public_only():
@@ -66,6 +66,6 @@ def test_reject_invalid_response(code, payload):
 
 
 def test_live_rejected(monkeypatch):
-    monkeypatch.setenv("AUTOOKX_ENV", "live")
-    monkeypatch.setattr("sys.argv", ["autookx", "probe"])
+    monkeypatch.setenv("AUTOSALI_ENV", "live")
+    monkeypatch.setattr("sys.argv", ["autosali", "probe"])
     assert main() == 2

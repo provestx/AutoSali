@@ -3,11 +3,11 @@ from decimal import Decimal as D
 
 import pytest
 
-from autookx.market import HOUR
-from autookx.models import Candle
-from autookx.okx.wire import Rejected
-from autookx.survey import notice_review
-from autookx.universe import Liquidity, Pool, liquidity_order, turnover7
+from autosali.market import HOUR
+from autosali.models import Candle
+from autosali.okx.wire import Rejected
+from autosali.survey import notice_review
+from autosali.universe import Liquidity, Pool, liquidity_order, turnover7
 
 BTC = "BTC-USDT-SWAP"
 
@@ -59,7 +59,7 @@ def test_notices_are_hints():
 
 
 def test_confirmed_batch_title_change_and_short_symbol():
-    from autookx.okx.reviews import lookup, quarantined, reviewed
+    from autosali.okx.reviews import lookup, quarantined, reviewed
 
     url = "https://www.okx.com/help/okx-to-delist-several-perpetual-futures-20260224"
     review = reviewed()[url]
@@ -79,7 +79,7 @@ def test_confirmed_batch_title_change_and_short_symbol():
 def test_notice_pagination_incomplete_or_changed():
     from unittest.mock import Mock
 
-    from autookx.survey import notices
+    from autosali.survey import notices
 
     reader = Mock()
     item = {

@@ -4,9 +4,9 @@ from unittest.mock import Mock
 import pytest
 from test_account import CONFIG, KEYS
 
-from autookx import vault
-from autookx.okx.account import verify_config
-from autookx.okx.wire import Rejected
+from autosali import vault
+from autosali.okx.account import verify_config
+from autosali.okx.wire import Rejected
 
 
 def test_only_read_key():
@@ -54,6 +54,6 @@ def test_fail_closed_vault_and_private_check(monkeypatch):
     monkeypatch.setattr(vault, "reconcile", mismatch)
     with pytest.raises(Rejected):
         vault.verify(KEYS)
-    monkeypatch.setenv("AUTOOKX_ENV", "live")
+    monkeypatch.setenv("AUTOSALI_ENV", "live")
     with pytest.raises(Rejected):
         vault.configure(Mock())

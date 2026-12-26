@@ -34,19 +34,19 @@ def test_side_by_side_git_update(tmp_path, monkeypatch):
     git("-c", "user.name=fixture", "-c", "user.email=test@example.invalid", "commit", "-m", "test")
     monkeypatch.setattr(updater, "REMOTE", repo.as_uri())
     dest = updater.update(root)
-    assert dest == tmp_path / "AutoOKX-0.3.10"
+    assert dest == tmp_path / "AutoSali-0.3.10"
     assert updater.read_version(root) == (0, 3, 9)
     assert updater.read_version(dest) == (0, 3, 10)
     assert updater.update(dest) is None
     with pytest.raises(FileExistsError):
         updater.update(root)
-    assert not list(tmp_path.glob(".AutoOKX-*"))
+    assert not list(tmp_path.glob(".AutoSali-*"))
     (dest / "pyproject.toml").write_text('version = "1.0.0"')
     with pytest.raises(ValueError):
         updater.read_version(dest)
 
 
 def test_repository_versions_agree():
-    from autookx.local import VERSION
+    from autosali.local import VERSION
 
     assert updater.read_version(SCRIPT.parents[1]) == tuple(map(int, VERSION.split(".")))

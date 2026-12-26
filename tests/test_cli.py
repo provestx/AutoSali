@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-from autookx.cli import main
+from autosali.cli import main
 
 
 @pytest.mark.parametrize(
@@ -23,16 +23,16 @@ from autookx.cli import main
 )
 def test_cli_no_configuration(command, monkeypatch, tmp_path, capsys):
     for key in (
-        "AUTOOKX_ENV",
-        "AUTOOKX_DSN",
-        "AUTOOKX_RESEARCH_DSN",
-        "AUTOOKX_DEMO_UID",
-        "AUTOOKX_LIVE_KEY",
+        "AUTOSALI_ENV",
+        "AUTOSALI_DSN",
+        "AUTOSALI_RESEARCH_DSN",
+        "AUTOSALI_DEMO_UID",
+        "AUTOSALI_LIVE_KEY",
     ):
         monkeypatch.delenv(key, raising=False)
-    monkeypatch.setenv("AUTOOKX_ARCHIVE", str(tmp_path))
-    monkeypatch.setenv("AUTOOKX_DEMO_KEY", "never-print")
-    monkeypatch.setattr("sys.argv", ["autookx", *command.split()])
+    monkeypatch.setenv("AUTOSALI_ARCHIVE", str(tmp_path))
+    monkeypatch.setenv("AUTOSALI_DEMO_KEY", "never-print")
+    monkeypatch.setattr("sys.argv", ["autosali", *command.split()])
     code = main()
     output = capsys.readouterr()
     assert code == (
@@ -49,6 +49,6 @@ def test_cli_no_configuration(command, monkeypatch, tmp_path, capsys):
 
 @pytest.mark.parametrize("mode", ["live", "Demo", "0", "1", "simulation", ""])
 def test_cli_rejects_non_demo(mode, monkeypatch):
-    monkeypatch.setenv("AUTOOKX_ENV", mode)
-    monkeypatch.setattr("sys.argv", ["autookx", "watch", "BTC-USDT-SWAP"])
+    monkeypatch.setenv("AUTOSALI_ENV", mode)
+    monkeypatch.setattr("sys.argv", ["autosali", "watch", "BTC-USDT-SWAP"])
     assert main() == 2

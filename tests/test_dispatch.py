@@ -2,17 +2,17 @@ from decimal import Decimal as D
 
 import pytest
 
-from autookx.control.drill import fixture, rehearse, reserve_case
-from autookx.control.practice import DEMO_SYMBOL
-from autookx.ledger.dispatch import Dispatch
-from autookx.ledger.repository import Journal
-from autookx.ledger.types import Status
-from autookx.market import FIVE, HOUR
-from autookx.models import Side
-from autookx.okx.wire import Rejected
-from autookx.ops import Lease
-from autookx.risk.portfolio import Denied
-from autookx.store import database
+from autosali.control.drill import fixture, rehearse, reserve_case
+from autosali.control.practice import DEMO_SYMBOL
+from autosali.ledger.dispatch import Dispatch
+from autosali.ledger.repository import Journal
+from autosali.ledger.types import Status
+from autosali.market import FIVE, HOUR
+from autosali.models import Side
+from autosali.okx.wire import Rejected
+from autosali.ops import Lease
+from autosali.risk.portfolio import Denied
+from autosali.store import database
 
 pytestmark = pytest.mark.postgres
 SCOPE = "offline-wire"

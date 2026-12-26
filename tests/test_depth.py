@@ -2,9 +2,9 @@ from decimal import Decimal as D
 
 import pytest
 
-from autookx.models import Side
-from autookx.okx.depth import Depth
-from autookx.okx.wire import Rejected
+from autosali.models import Side
+from autosali.okx.depth import Depth
+from autosali.okx.wire import Rejected
 
 
 def test_walk_and_remove():

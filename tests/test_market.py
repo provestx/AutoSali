@@ -4,10 +4,10 @@ from decimal import Decimal as D
 import httpx
 import pytest
 
-from autookx.collector import DownloadReader, Pacer, backfill
-from autookx.market import FIVE, HOUR, candle, decode_book, funding, gaps, mark, pages
-from autookx.okx.wire import Endpoint, Reader, Rejected
-from autookx.store import MarketStore, database
+from autosali.collector import DownloadReader, Pacer, backfill
+from autosali.market import FIVE, HOUR, candle, decode_book, funding, gaps, mark, pages
+from autosali.okx.wire import Endpoint, Reader, Rejected
+from autosali.store import MarketStore, database
 
 BTC = "BTC-USDT-SWAP"
 

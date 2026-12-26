@@ -2,11 +2,11 @@ from decimal import Decimal as D
 
 import pytest
 
-from autookx.ledger.types import Entry, Order, Status
-from autookx.models import Instrument, Side
-from autookx.okx.contracts import order_shape, order_update, receipt_id, stop_evidence
-from autookx.okx.wire import Rejected
-from autookx.risk.portfolio import Terms
+from autosali.ledger.types import Entry, Order, Status
+from autosali.models import Instrument, Side
+from autosali.okx.contracts import order_shape, order_update, receipt_id, stop_evidence
+from autosali.okx.wire import Rejected
+from autosali.risk.portfolio import Terms
 
 BTC = "BTC-USDT-SWAP"
 OID = "88"

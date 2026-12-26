@@ -6,11 +6,11 @@ from dataclasses import replace
 from decimal import Decimal as D
 from itertools import product
 
-from autookx.control.practice import DEMO_SYMBOL, initial, scenario
-from autookx.market import HOUR
-from autookx.models import Instrument, Side
-from autookx.research.limits import GROUPS, Holding, limits
-from autookx.risk.portfolio import Denied, Exposure, StudyLimits, Terms, allocate
+from autosali.control.practice import DEMO_SYMBOL, initial, scenario
+from autosali.market import HOUR
+from autosali.models import Instrument, Side
+from autosali.research.limits import GROUPS, Holding, limits
+from autosali.risk.portfolio import Denied, Exposure, StudyLimits, Terms, allocate
 
 
 def stress():

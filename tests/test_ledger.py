@@ -5,13 +5,13 @@ from threading import Barrier
 
 import pytest
 
-from autookx.ledger.book import Book
-from autookx.ledger.repository import Journal, data, load
-from autookx.ledger.types import Entry, Fill, Protection, Reason, Status
-from autookx.market import FIVE, HOUR
-from autookx.models import Instrument, Side
-from autookx.risk.portfolio import Denied, StudyLimits, Terms
-from autookx.store import database
+from autosali.ledger.book import Book
+from autosali.ledger.repository import Journal, data, load
+from autosali.ledger.types import Entry, Fill, Protection, Reason, Status
+from autosali.market import FIVE, HOUR
+from autosali.models import Instrument, Side
+from autosali.risk.portfolio import Denied, StudyLimits, Terms
+from autosali.store import database
 
 LIMITS = StudyLimits("B", D(".1"), D(".01"), 2, 2000)
 COINS = [f"X{i}-USDT-SWAP" for i in range(6)]
@@ -339,7 +339,7 @@ def test_local_global_fault_and_stale_signal():
 
 
 def test_replay_deterministic():
-    from autookx.ledger.replay import report
+    from autosali.ledger.replay import report
 
     first = report()
     assert first == report()

@@ -8,7 +8,8 @@ case "${1:-}" in
   public|account|api|backup|history) mode="$1" ;;
   *) printf '请使用版本目录中的命令文件。\n' >&2; exit 2 ;;
 esac
-if [[ "${AUTOOKX_ENV-demo}" != demo || -n "${AUTOOKX_LIVE_KEY+x}${AUTOOKX_BASE_URL+x}${AUTOOKX_WS_URL+x}" ]]; then
+if [[ "${AUTOOKX_ENV-demo}" != demo || -n "${AUTOOKX_LIVE_KEY+x}${AUTOOKX_BASE_URL+x}${AUTOOKX_WS_URL+x}" ||
+      "${AUTOSALI_ENV-demo}" != demo || -n "${AUTOSALI_LIVE_KEY+x}${AUTOSALI_BASE_URL+x}${AUTOSALI_WS_URL+x}" ]]; then
   printf '检测到环境或站点覆盖。请在干净终端启动，仅支持全球站模拟环境。\n' >&2
   exit 2
 fi
@@ -54,7 +55,7 @@ chmod 700 "$stage/uv"
 mv "$stage/uv" .tools/uv
 rmdir "$stage"
 clean=(/usr/bin/env -i HOME="$HOME" USER="$(id -un)" LOGNAME="$(id -un)" LANG=en_US.UTF-8
-  PATH="$PATH" TMPDIR="${TMPDIR:-/tmp}" AUTOOKX_ENV=demo)
+  PATH="$PATH" TMPDIR="${TMPDIR:-/tmp}" AUTOSALI_ENV=demo)
 "${clean[@]}" "$PWD/.tools/uv" sync --locked --python 3.12 --managed-python --no-dev \
   --no-config --extra local --extra research
-exec "${clean[@]}" "$PWD/.venv/bin/python" -I -m autookx.local "$mode"
+exec "${clean[@]}" "$PWD/.venv/bin/python" -I -m autosali.local "$mode"

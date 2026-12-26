@@ -24,9 +24,9 @@ STANDALONE = {
     "backup.command",
 }
 DATA = {
-    "macos/Sources/AutoOKXCore/Resources/review.json",
+    "macos/Sources/AutoSaliCore/Resources/review.json",
     "macos/Scripts/Info.plist",
-    "src/autookx/okx/reviewed_notices.json",
+    "src/autosali/okx/reviewed_notices.json",
 }
 
 
@@ -70,7 +70,7 @@ def committed():
             items[entry.name] = files.extractfile(entry).read()
     if not STANDALONE | DATA <= items.keys():
         raise ValueError("发布文件不完整")
-    review = json.loads(items["macos/Sources/AutoOKXCore/Resources/review.json"])
+    review = json.loads(items["macos/Sources/AutoSaliCore/Resources/review.json"])
     if (
         review.get("mode") != "offline"
         or review.get("orderAccess") is not False
@@ -82,7 +82,7 @@ def committed():
     if version != plistlib.loads(items["macos/Scripts/Info.plist"])["CFBundleShortVersionString"]:
         raise ValueError("前后端版本不同")
     items["SOURCE_COMMIT.txt"] = (revision + "\n").encode()
-    return f"AutoOKX-{version}", items
+    return f"AutoSali-{version}", items
 
 
 def write(folder, name, items):
