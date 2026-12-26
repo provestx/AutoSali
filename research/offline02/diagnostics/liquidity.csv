@@ -1,0 +1,9 @@
+part,method,lag,fills,missing,no_trades,over_all,above_one_pct,price_conflict
+validation,median,2,2384,0,0,0,315,0
+validation,median,3,2390,0,0,0,410,0
+validation,sign,2,2874,0,0,0,411,0
+validation,sign,3,2894,0,0,0,515,0
+holdout,median,2,1769,0,0,0,315,0
+holdout,median,3,1768,0,0,0,363,0
+holdout,sign,2,2512,0,0,0,447,0
+holdout,sign,3,2503,0,0,2,483,0
