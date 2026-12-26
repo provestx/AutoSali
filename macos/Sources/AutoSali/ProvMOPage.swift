@@ -79,7 +79,7 @@
       }
       Panel(
         "区间误差与基准",
-        "Brier 分数是预测概率与实际结果之差的平方均值，越低越好。固定基准始终预测 " + Style.percent(train.baseRate) + " 的上涨概率。"
+        "Brier 衡量概率预测误差，越低越好。基准对每个样本都预测 " + Style.percent(train.baseRate) + " 的上涨概率。"
       ) {
         Chart {
           ForEach(ProvMO.sections, id: \.0) { item in
@@ -102,7 +102,7 @@
             HStack {
               Text(key == "holdout24" ? "2024 保留期" : "2026 外推期").fontWeight(.medium)
               Spacer()
-              Text(decimal(sample.brier) + "  /  " + decimal(sample.referenceBrier))
+              Text("模型 " + decimal(sample.brier) + "  ·  基准 " + decimal(sample.referenceBrier))
                 .monospacedDigit()
               Tag(
                 name: signed(sample.delta)
@@ -110,6 +110,14 @@
                 tint: sample.delta > 0 ? Style.amber : Style.teal)
             }
           }
+        }
+        DisclosureGroup("如何理解 Brier 分数？") {
+          VStack(alignment: .leading, spacing: 8) {
+            Text("上涨记为 1，未上涨记为 0。每次用预测概率减去实际结果再平方，最后取平均。")
+            Text("例如，预测上涨概率为 70%。如果上涨，误差为 0.09。如果没有上涨，误差为 0.49。预测越自信，判断错时惩罚越大。")
+            Text("基准来自训练样本中的上涨比例。保留期检验同年未参与训练的后续样本，外推期检验更晚的市场数据。差值为模型分数减去基准分数。")
+          }.fixedSize(horizontal: false, vertical: true).foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 6)
         }
       }
       Panel("来源与兼容性", "训练窗口、实际训练日期和模型冻结时间分别记录。") {

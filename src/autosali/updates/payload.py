@@ -23,7 +23,7 @@ MODEL_FILES = {"model.json", "inputs.json", "targets.json", "evaluation.json"}
 READER = (1, 0, 0)
 
 
-def require(ok, msg="文件损坏或签名格式不兼容"):
+def require(ok, msg="文件损坏或字段格式不兼容"):
     if not ok:
         raise Rejected(msg)
 

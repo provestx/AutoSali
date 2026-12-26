@@ -1,34 +1,40 @@
-# AutoOKX
+# AutoSali
 
 面向 OKX 全球站独立模拟子账户的 USDT 本位永续合约研究系统。Python 后台负责只读接入、行情和离线账本，PostgreSQL 保存可回放记录，SwiftUI 管理端单独运行。
 
-**当前为 0.3.0 本机联调版。第一阶段尚缺真实模拟专户验收。** 网络适配器只发往模拟环境的只读接口。仓库不包含交易所写入客户端，不会在后台发送订单、改杠杆、取消保护、切换到实盘或自动启用研究参数。
+**当前为 AutoSali 0.4.0 原生管理与离线研究版。第一阶段尚缺真实模拟专户验收。** 网络适配器只发往模拟环境的只读接口。仓库不包含交易所写入客户端，不会在后台发送订单、改杠杆、取消保护、切换到实盘或自动启用研究参数。
 
 [开发进度](DEVELOPMENT.md) · [系统架构](ARCHITECTURE.md) · [验收与故障处置](docs/运行与验收.md) · [研究结果](docs/组合研究.md) · [Mac 验收](macos/README.md) · [版本记录](CHANGELOG.md)
+
+## 新版入口
+
+- **ProvMO** 查看研究线提供的真实模型卡、特征系数、验证误差和校准曲线，单独管理离线模型包。随附冻结摘要，不需要账户。
+- **更新中心** 检查软件版本、备份本机库、核对摘要后并排安装、停止后台和回退。不会运行刚下载的脚本。
+- [更新与迁移约定](docs/更新与迁移.md) · [ProvMO 数据说明](docs/ProvMO.md) · [本轮验收](docs/验收记录.md)
 
 ## 在 Mac 上开始
 
 [安装、模拟 API 配置与更新](docs/Mac使用与更新.md) · [本轮交接清单](DEVELOPMENT.md)
 
-使用 macOS 14 及以上和带 Swift 5.10 以上版本的开发工具。将本版 ZIP 解压至新目录，打开终端，输入 `/bin/bash` 和一个空格，拖入根目录的 `start.command`，回车。首次需联网。脚本核对包内文件，自动准备 Python、专用 PostgreSQL、独立后台和 SwiftUI 应用。保持终端开启，按 Control+C 停止。
+使用 macOS 14 及以上和带 Swift 5.10 以上版本的开发工具。将本版 ZIP 解压至新目录。在访达双击根目录的 `start.command`。首次需联网。脚本核对包内文件，自动准备 Python、专用 PostgreSQL、独立后台和 SwiftUI 应用。保持终端开启，按 Control+C 停止。
 
 - 无密钥即可使用“总览 → 发单准备”“币池评分 → 本轮观察”“风险与演练 → 运行双向检查”。在交易所执行的订单数为零。
 - 只读模拟专户可选。停掉原后台，用 `api.command` 在本机配置，再用 `account.command` 启动。禁止使用实盘 API，切勿分享凭证。
-- 按需运行 `history.command` 安装历史研究数据。更新前执行 `backup.command`，再用 `update.command` 或新版 ZIP 并排安装。运行数据位于 `~/.autookx`，升级不会覆盖旧版源码。
+- 按需运行 `history.command` 安装历史研究数据。优先在“更新中心”完成后续升级。新安装使用 `~/.autosali`。有旧数据时沿用 `~/.autookx`、原库和原钥匙串条目，避免复制凭证。
 - 本版继承用户上传的 Mac v3 界面。已核实 Swift 协议层与 Python 后台连接。新版 SwiftUI 原生构建、钥匙串和专户联调待 Mac 验收。
 
 ## 开发者验证路径
 
-若只在自己的 Mac 上检查原生客户端，可先在 `macos` 下执行 `/bin/bash verify.command`。脚本使用本机开发工具、临时套接字和冻结快照，结果保存在同目录的 `AutoOKX-report-*.zip`。无需配置 XCTest、交易所或数据库。具体范围见 [Mac 实机验收](macos/README.md)。
+如只在自己的 Mac 上检查原生客户端，可先在 `macos` 下执行 `/bin/bash verify.command`。脚本使用本机开发工具、临时套接字和冻结快照，结果保存在同目录的 `AutoSali-report-*.zip`。无需配置 XCTest、交易所或数据库。具体范围见 [Mac 实机验收](macos/README.md)。
 
-需要 Python 3.12 和 uv。以下命令在仓库根目录执行，离线回放不用密钥、不依赖数据库。第一次安装依赖需要网络。探针只读取交易所公开时间和合约。
+开发验证需要 Python 3.12 和 uv。以下命令在仓库根目录执行，离线回放不用密钥、不依赖数据库。第一次安装依赖需要网络。探针只读取交易所公开时间和合约。
 
 ```bash
-uv sync --locked --extra local --extra research
+uv sync --locked --python 3.12 --extra local --extra research
 uv run --locked --extra local --extra research ruff check src tests scripts
 uv run --locked --extra local --extra research pytest -q
-uv run --locked --extra local --extra research autookx replay
-uv run --locked --extra local --extra research autookx probe
+uv run --locked --extra local --extra research autosali replay
+uv run --locked --extra local --extra research autosali probe
 ```
 
 未设置专用测试库时，pytest 会跳过 PostgreSQL 集成用例。完整测试请固定 Python 3.12，并保留 `--extra local --extra research`。安装 Swift 后可用 `uv run --locked --extra local --extra research python scripts/verify_link.py` 创建临时数据库并串联测试。CLI 的 `--help` 列出全部命令。退出码 0 表示本次命令完成，1 表示运行失败或存在待核实项，2 表示参数或环境被拒绝。退出码不能授权交易。
@@ -38,23 +44,23 @@ uv run --locked --extra local --extra research autookx probe
 使用 PostgreSQL 16 或兼容版本。以下示例假设当前用户有可用的本机 PostgreSQL 实例和建库权限。若库已存在，跳过对应的建库命令。业务表由版本化迁移创建，研究、管理与测试库须隔离。
 
 ```bash
-createdb autookx_demo
-createdb autookx_research
-createdb autookx_test
-export AUTOOKX_DSN=postgresql:///autookx_demo
-export AUTOOKX_RESEARCH_DSN=postgresql:///autookx_research
-export AUTOOKX_TEST_DSN=postgresql:///autookx_test
-uv run autookx init-db
+createdb autosali_demo
+createdb autosali_research
+createdb autosali_test
+export AUTOSALI_DSN=postgresql:///autosali_demo
+export AUTOSALI_RESEARCH_DSN=postgresql:///autosali_research
+export AUTOSALI_TEST_DSN=postgresql:///autosali_test
+uv run --locked --extra local --extra research autosali init-db
 uv run --locked --extra local --extra research pytest -q
-uv run autookx survey
-uv run autookx watch BTC-USDT-SWAP ETH-USDT-SWAP SOL-USDT-SWAP --seconds 110
+uv run --locked --extra local --extra research autosali survey
+uv run --locked --extra local --extra research autosali watch BTC-USDT-SWAP ETH-USDT-SWAP SOL-USDT-SWAP --seconds 110
 ```
 
 - `observe` 每六小时更新公开名单，逐小时重算已收盘评分。`drill` 持久化多空两次离线演练。两条命令仅使用本地状态和公开数据。
 - `survey` 核对公告线索、过去七日成交额和五档盘口，保留排除原因。公开观察名单不能当作账户币池。
 - `watch` 订阅四类模拟行情，校验收盘、补缺、去重并写入心跳。传 `--seconds 0` 持续运行，按 Control-C 停止。最多支持同时观察 36 个合约，容纳 30 币、BTC 和池外余仓时应按实际去重数量分配订阅。
-- `audit` 汇总当次只读证据。未配置专户时执行 `uv run autookx audit` 应返回待核实和退出码 1。真实模拟只读核查步骤见[运行说明](docs/运行与验收.md)。
-- 另开终端，在同样的数据库环境中执行 `uv run --extra research autookx manage`。默认只使用本机 Unix 套接字，管理进程不托管行情进程。使用 `uv run autookx guard --once --market` 核查两者心跳，邮件默认关闭。
+- `audit` 汇总当次只读证据。未配置专户时执行 `uv run --locked --extra local --extra research autosali audit` 应返回待核实和退出码 1。真实模拟只读核查步骤见[运行说明](docs/运行与验收.md)。
+- 另开终端，在同样的数据库环境中执行 `uv run --locked --extra local --extra research autosali manage`。默认只使用本机 Unix 套接字，管理进程不托管行情进程。使用 `uv run --locked --extra local --extra research autosali guard --once --market` 核查两者心跳，邮件默认关闭。
 - Mac 原生入口为 [Swift 包](macos/Package.swift)。无后台时可查看脱敏研究快照。连接后台后以当前服务数据为准。应用不接收交易所凭证。
 
 ## 复跑历史研究
@@ -62,15 +68,15 @@ uv run autookx watch BTC-USDT-SWAP ETH-USDT-SWAP SOL-USDT-SWAP --seconds 110
 普通模拟站历史接口与全市场官方日包使用独立数据源。以下第一条只补模拟行情库，后四条复现本轮日包回放。区间以 UTC 毫秒表示，日包按 UTC+8 日界左闭右开。建议预留至少 5 GB 可用空间。默认归档位于 `data/history`，结果位于 `reports/study`，两者均已从版本库排除。
 
 ```bash
-uv run autookx archive BTC-USDT-SWAP --bar all --mark --days 7
-uv run --extra research autookx history --start 1791993600000 --end 1798041600000
-uv run --extra research autookx prepare
-uv run --extra research autookx study train
-uv run --extra research autookx study holdout
+uv run --locked --extra local --extra research autosali archive BTC-USDT-SWAP --bar all --mark --days 7
+uv run --locked --extra local --extra research autosali history --start 1791993600000 --end 1798041600000
+uv run --locked --extra local --extra research autosali prepare
+uv run --locked --extra local --extra research autosali study train
+uv run --locked --extra local --extra research autosali study holdout
 uv run --extra research python scripts/verify_study.py
 ```
 
-可用 `AUTOOKX_ARCHIVE`、`AUTOOKX_REPORTS`、`AUTOOKX_AUDIT` 指向各自独立的目录。Mac 内置 v3 冻结研究摘要，本版仅附审计表。若另有完整的研究归档，可把 `AUTOOKX_REPORTS` 指向解压后包含 `前段.json` 和 `保留期.json` 的目录，再启动管理服务。重复调用保留期命令读取已有结果，不能据此迭代调参。数据或规则发生变化须另留未用样本。
+可用 `AUTOSALI_ARCHIVE`、`AUTOSALI_REPORTS`、`AUTOSALI_AUDIT` 指向各自独立的目录。Mac 内置 v3 冻结研究摘要，本版仅附审计表。若另有完整的研究归档，可把 `AUTOSALI_REPORTS` 指向解压后包含 `前段.json` 和 `保留期.json` 的目录，再启动管理服务。重复调用保留期命令读取已有结果，不能据此迭代调参。数据或规则发生变化须另留未用样本。
 
 ## 验收边界
 
