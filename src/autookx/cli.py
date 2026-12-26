@@ -31,6 +31,8 @@ from .store import database
 from .survey import survey
 
 HELP = """AutoOKX 只读工具与离线研究
+  autookx observe                      自动巡检公开名单、订阅并生成小时评分
+  autookx drill                        在独立数据库账本演练多空发单与恢复
   autookx manage [--account]            本机管理，显式选项读取模拟专户
   autookx guard [--once] [--market] [--deliver]  独立观察，只有显式 --deliver 才投递邮件
   autookx heartbeat [--seconds 20]       独立检查管理服务心跳并记录告警
@@ -67,6 +69,8 @@ def parse(argv: list[str]):
     for name in ("probe", "preflight", "init-db"):
         command(name)
     command("replay")
+    command("observe")
+    command("drill")
     audit = command("audit")
     audit.add_argument("--account", action="store_true")
     audit.add_argument("--seconds", type=int, default=30)
@@ -150,6 +154,17 @@ def execute(args, keys: DemoKeys | None) -> int:
             seconds=args.seconds,
             show=show,
         )
+    if args.cmd == "observe":
+        from .observer import observe
+
+        asyncio.run(observe(dsn()))
+        return 0
+    if args.cmd == "drill":
+        from .control.drill import rehearse
+
+        with database() as db:
+            show(rehearse(db))
+        return 0
     if args.cmd == "manage":
         from .control.server import serve
 

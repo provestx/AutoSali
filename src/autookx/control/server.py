@@ -20,8 +20,10 @@ from autookx.ops import Lease
 from autookx.store import MarketStore, database
 
 from .account import AccountView
+from .drill import rehearse
 from .params import validate
 from .practice import SCOPE, initial, scenario
+from .readiness import latest, live_ranks, readiness
 from .views import snapshot
 
 COMMANDS = {
@@ -151,7 +153,22 @@ class Control:
             data["account"] = self.account.public_view() if self.account else None
             data["accountVerified"] = data["account"] is not None
             data["accountRequested"] = self.account is not None
+            data["board"] = live_ranks(
+                data,
+                (latest(self.conn, "公开巡检") or {}).get("摘要"),
+                latest(self.conn, "小时观察"),
+            )
+            data["drill"] = latest(self.conn, "发单演练")
+            data["researchAvailable"] = (self.archive / "parquet" / "summary.json").is_file()
+            note = getattr(self.account, "note", "未连接，运行 API 配置向导后用专户只读模式启动")
+            data["checks"] = readiness(data, note)
             return {"data": data}
+        if cmd == "drill":
+            if set(req) != {"op"}:
+                raise Rejected("演练不接受自定义仓位或账户")
+            rehearse(self.conn)
+            self.audit("双向发单演练", "仅离线，两侧均已对账")
+            return {"message": "多空演练通过，未发送交易所订单"}
         if cmd == "prepare":
             return self.prepare(req)
         if cmd == "confirm":

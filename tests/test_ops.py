@@ -13,7 +13,6 @@ def test_failover_watchdog(pg_db):
         database(dsn, schema=schema) as a,
         database(dsn, schema=schema) as b,
         Lease(a, scope) as first,
-        Lease(a, scope) as first,
     ):
         first.heartbeat()
         with pytest.raises(Rejected), Lease(b, scope):
