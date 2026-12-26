@@ -96,8 +96,13 @@ class Dispatch:
             order = book.orders.get(key)
             if not order or order.status != Status.UNKNOWN or not rows or no_orders is not True:
                 raise Denied("未取得可结案的委托、成交和挂单证据")
+            terminal = None
             for row in rows:
                 update = order_update(row, order)
+                if terminal is not None and terminal != row:
+                    raise Denied("委托终态后又收到不一致的回报")
+                if update.terminal:
+                    terminal = row
                 book.receipt(key, update.exchange_id)
                 if update.fill:
                     if update.fill.at_ms > at:

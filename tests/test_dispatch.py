@@ -46,7 +46,21 @@ def test_claim_survives_session_loss(pg_db):
 
 @pytest.mark.parametrize(
     "mistake",
-    ["direction", "cumulative", "clock", "remaining", "active", "instrument", "fill", "unfinished"],
+    [
+        "direction",
+        "cumulative",
+        "clock",
+        "remaining",
+        "active",
+        "instrument",
+        "fill",
+        "unfinished",
+        "quantity",
+        "limit",
+        "overrun",
+        "missingId",
+        "terminal",
+    ],
 )
 def test_bad_evidence_keeps_unknown(pg_db, mistake):
     db, *_ = pg_db
@@ -62,13 +76,18 @@ def test_bad_evidence_keeps_unknown(pg_db, mistake):
                 "clock": {"fillTime": str(HOUR + 200)},
                 "instrument": {"instId": "BTC-USDT-SWAP"},
                 "fill": {"fillSz": "75"},
+                "quantity": {"sz": "200"},
+                "limit": {"px": "99"},
+                "overrun": {"fillPx": "99"},
+                "missingId": {"tradeId": ""},
+                "terminal": {},
                 "unfinished": {"state": "partially_filled"},
             }.get(mistake, {})
         )
         with pytest.raises((Rejected, Denied)):
             d.reconcile(
                 key,
-                [row],
+                [dict(row, state="mmp_canceled"), row] if mistake == "terminal" else [row],
                 actual=D(60 if mistake == "remaining" else -60),
                 no_orders=mistake != "active",
                 at=HOUR + 100,

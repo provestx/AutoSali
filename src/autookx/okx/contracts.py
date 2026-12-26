@@ -106,11 +106,23 @@ def order_update(row: dict, order: Order) -> Update:
     if state not in ("live", "partially_filled", "filled", "canceled", "mmp_canceled"):
         raise Rejected("无法识别订单状态")
     cumulative = number(row.get("accFillSz"))
-    if cumulative > order.quantity or (state == "filled" and cumulative != order.quantity):
+    if (
+        number(row.get("sz"), positive=True) != order.quantity
+        or (order.ioc and number(row.get("px"), positive=True) != order.price)
+        or cumulative > order.quantity
+        or (state == "filled") != (cumulative == order.quantity)
+        or (state == "partially_filled" and cumulative == 0)
+        or (state == "live" and cumulative != 0)
+    ):
         raise Rejected("累计成交量与委托数量冲突")
     fill = None
-    if row.get("tradeId") and row["tradeId"] != "0" and number(row.get("fillSz")) > 0:
-        qty = number(row["fillSz"])
+    qty = number(row.get("fillSz") or "0")
+    if qty > 0:
+        if not row.get("tradeId") or row["tradeId"] == "0":
+            raise Rejected("成交缺少可去重的编号")
+        price = number(row.get("fillPx"), positive=True)
+        if order.ioc and order.side * (price - order.price) > 0:
+            raise Rejected("实际成交价超出委托限价")
         if row.get("fillFeeCcy") != "USDT" or qty > cumulative:
             raise Rejected("成交费用或增量不符")
         actual_fee = number(row.get("fillFee"), signed=True)
@@ -118,7 +130,7 @@ def order_update(row: dict, order: Order) -> Update:
             identifier(row["tradeId"]),
             order.client_id,
             qty,
-            number(row.get("fillPx"), positive=True),
+            price,
             max(Decimal(0), -actual_fee),
             timestamp(row.get("fillTime")),
         )
