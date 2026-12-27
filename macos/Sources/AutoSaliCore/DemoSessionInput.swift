@@ -13,13 +13,13 @@ public struct DemoSessionInput: Sendable, CustomStringConvertible, CustomReflect
   public var description: String { "模拟盘凭据（已隐藏）" }
   public var customMirror: Mirror { Mirror(self, children: [:]) }
 
-  /// 与 DemoKeys 保持一致。拒绝不可打印字符及首尾空格，避免静默修改口令。
+  /// UID 留空由后台核对后绑定。拒绝不可打印字符及首尾空格，避免静默修改口令。
   public var issue: String? {
     if !uid.isEmpty
       && (uid.utf8.count > 32 || uid.first == "0"
         || !uid.utf8.allSatisfy({ (48...57).contains($0) }))
     {
-      return "请核对模拟子账户 UID，应为不以 0 开头的数字。"
+      return "请核对模拟账户 UID，应为不以 0 开头的数字。"
     }
     for (name, value) in [("API Key", key), ("Secret Key", secret), ("Passphrase", passphrase)]
     where !value.isEmpty {
@@ -29,8 +29,8 @@ public struct DemoSessionInput: Sendable, CustomStringConvertible, CustomReflect
         return "请检查 " + name + " 的长度、首尾空格及非英文字符。"
       }
     }
-    if uid.isEmpty || key.isEmpty || secret.isEmpty || passphrase.isEmpty {
-      return "请填完四项，口令为创建模拟 API 时设置的 Passphrase。"
+    if key.isEmpty || secret.isEmpty || passphrase.isEmpty {
+      return "请填写 API Key、Secret Key 和 Passphrase。模拟账户 UID 可留空。"
     }
     return acknowledged ? nil : "请确认凭据来自欧易模拟交易。"
   }

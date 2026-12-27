@@ -37,10 +37,10 @@ def test_only_expected_payload_and_no_overwrite(source):
     (source / "Scripts" / ".env").write_bytes(b"local")
     (source / "Sources" / "report.json").write_bytes(b"local")
     assert build(source).returncode == 0
-    path = source.parent / "dist" / "AutoSali-Mac-0.5.5.zip"
+    path = source.parent / "dist" / "AutoSali-Mac-0.5.6.zip"
     original = path.read_bytes()
     with ZipFile(path) as files:
-        prefix = "AutoSali-Mac-0.5.5/"
+        prefix = "AutoSali-Mac-0.5.6/"
         assert files.testzip() is None
         manifest = files.read(prefix + "SHA256SUMS").decode().splitlines()
         assert len(manifest) + 1 == len(files.namelist())
@@ -62,7 +62,7 @@ def test_no_account_in_review(source, change):
     review = source / "Sources" / "AutoSaliCore" / "Resources" / "review.json"
     review.write_text(json.dumps(json.loads(review.read_text()) | change))
     assert build(source).returncode != 0
-    assert not (source.parent / "dist" / "AutoSali-Mac-0.5.5.zip").exists()
+    assert not (source.parent / "dist" / "AutoSali-Mac-0.5.6.zip").exists()
 
 
 def test_no_links_to_external_swift_files(source):
@@ -70,4 +70,4 @@ def test_no_links_to_external_swift_files(source):
     example.write_text("outside")
     (source / "Scripts" / "link.swift").symlink_to(example)
     assert build(source).returncode != 0
-    assert not (source.parent / "dist" / "AutoSali-Mac-0.5.5.zip").exists()
+    assert not (source.parent / "dist" / "AutoSali-Mac-0.5.6.zip").exists()

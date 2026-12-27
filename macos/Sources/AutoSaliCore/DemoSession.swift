@@ -319,7 +319,7 @@ public enum DemoSessionFault: Error, Sendable, Equatable {
     case .passphrase: return "口令不符。请核对创建这组模拟 API 时设置的 Passphrase。"
     case .network: return "连接受限。请检查网络和模拟 API 的 IP 白名单，再验证连接。"
     case .permissions: return "权限不符。请只授予模拟 API 读取和交易权限，关闭提币。"
-    case .identity: return "专户核验未通过。请核对标准模拟子账户 UID、USDT 余额及单向持仓设置。"
+    case .identity: return "专户核验未通过。请核对模拟账户 UID、合约模式、单向持仓和 USDT 余额，其他币种须无占用或负债。"
     case .auth: return "认证未通过。请将同一组模拟 API 的三项凭据重新填入，并核对有效期。"
     case .keychain: return "无法访问本机钥匙串。请解锁登录钥匙串，并核对 AutoSali 的访问权限。"
     case .model: return "模型尚未核实。请在 ProvMO 页面检查本机版本与完整性。"

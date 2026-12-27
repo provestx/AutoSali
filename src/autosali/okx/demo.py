@@ -14,7 +14,7 @@ from typing import ClassVar
 import httpx
 
 from . import demo_fields as fields
-from .account import ALGO_TYPES, funds, verify_config
+from .account import ALGO_TYPES, funds, usdt_detail, verify_config
 from .contracts import identifier, order_shape
 from .notices import banned_at
 from .products import catalog, intersection
@@ -24,6 +24,7 @@ from .reviews import quarantined
 from .wire import (
     ORIGIN,
     DemoKeys,
+    DemoLookup,
     Endpoint,
     Reader,
     Rejected,
@@ -88,6 +89,8 @@ def _failure(code: str, status: int) -> DemoError:
 
 def _rows(response: httpx.Response, client_id: str = "") -> list[dict]:
     """HTTP 失败时也需识别环境错配。单笔写入还需逐单业务码和归属一致。"""
+    if response.headers.get("x-simulated-trading", "1") != "1":
+        raise DemoError("environment", "服务器响应与模拟环境不匹配")
     status = response.status_code
     if 300 <= status < 400:
         raise DemoError("redirect", "模拟盘禁止重定向")
@@ -181,6 +184,31 @@ def _transport_error(exc) -> DemoError:
     if isinstance(exc, (httpx.TimeoutException, TimeoutError)):
         return DemoError("timeout", "模拟盘请求超时")
     return DemoError("network", "模拟盘连接中断，请核对网络")
+
+
+def resolve_main(lookup: DemoLookup, *, transport: httpx.MockTransport | None = None) -> DemoKeys:
+    """只读签名查询。仅普通模拟账户可省略 UID，由保存流程再按绑定身份独立复核。"""
+    _environment()
+    try:
+        with httpx.Client(
+            timeout=10, transport=transport, follow_redirects=False, trust_env=False
+        ) as client:
+            reader = _Reader(client, lookup)
+            reader.sync()
+            config = single(reader.get(Endpoint.CONFIG))
+            uid = config.get("uid")
+            if config.get("type") != "0":
+                raise DemoError("account", "自动核对仅适用于普通模拟账户，请核对模拟账户 UID")
+            if not verify_config(config, uid):
+                raise DemoError("permission", "模拟交易须具备读取和交易权限")
+            return DemoKeys(uid, lookup.key, lookup.secret, lookup.passphrase)
+    except DemoError:
+        raise
+    except (httpx.HTTPError, OSError) as exc:
+        raise _transport_error(exc) from None
+    except Rejected as exc:
+        kind = "permission" if "权限" in str(exc) else "account"
+        raise DemoError(kind, str(exc)) from None
 
 
 def _operation(method):
@@ -381,12 +409,14 @@ class DemoAPI:
         self._ready()
         row = single(self._reader.get(Endpoint.BALANCE))
         try:
-            funds(row, self._reader.server_ms())
+            at = self._reader.server_ms()
+            detail = usdt_detail(row, at)
+            funds({"details": [detail]}, at)
         except Rejected as exc:
             raise DemoError("balance", str(exc)) from None
         return {
             **self._project(row, fields.BALANCE),
-            "details": [fields.select(single(row["details"]), fields.CURRENCY)],
+            "details": [fields.select(detail, fields.CURRENCY)],
         }
 
     @_operation

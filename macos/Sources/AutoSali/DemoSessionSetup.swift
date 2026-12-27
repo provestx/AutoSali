@@ -24,17 +24,17 @@
         }
         VStack(alignment: .leading, spacing: 6) {
           Text("1   在欧易全球站打开「交易 → 模拟交易 → 个人中心 → 模拟交易 API」。")
-          Text("2   为独立标准模拟子账户创建 API，只选读取和交易，禁用提币。")
-          Text("3   核对模拟子账户 UID，填写同一组凭据。请勿输入实盘密钥。")
+          Text("2   为普通模拟账户创建 API，只选读取和交易，关闭提币。")
+          Text("3   填写同一组模拟凭据。UID 留空将自动核对，填写后必须匹配。")
         }.fixedSize(horizontal: false, vertical: true)
         Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 11) {
-          field("模拟子账户 UID", "在模拟交易中核对", $form.input.uid)
           field("API Key", "模拟 API 标识", $form.input.key)
           field("Secret Key", "创建时显示的密钥", $form.input.secret)
           field("Passphrase", "创建 API 时设置的口令", $form.input.passphrase)
+          field("模拟账户 UID", "选填，留空自动核对", $form.input.uid)
         }.privacySensitive().controlSize(.large)
         VStack(alignment: .leading, spacing: 7) {
-          Toggle("我确认使用模拟交易专户，凭据仅保存到这台 Mac 的钥匙串。", isOn: $form.input.acknowledged)
+          Toggle("我确认使用本人模拟盘 API，禁止实盘密钥。仅保存到本机钥匙串。", isOn: $form.input.acknowledged)
           Text(
             form.input.issue
               ?? (replacing

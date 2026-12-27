@@ -12,7 +12,7 @@ from autosali.demo_experiment import CONTRACT
 from autosali.demo_session import MODEL, MODEL_ERROR, RESEARCH_ONLY, DemoSession
 from autosali.demo_session_journal import CHECKPOINT
 from autosali.okx.demo import DemoError
-from autosali.okx.wire import DemoKeys, Rejected, check_environment, now_ms
+from autosali.okx.wire import DemoKeys, DemoLookup, Rejected, check_environment, now_ms
 
 # 没有传入交易参数、站点、路径、任意模型或夹具开关的命令。
 SHAPES = {
@@ -231,10 +231,11 @@ class DemoController:
             self.session.request_finish()
         keys = None
         if op == "demoConfigure":
-            if not all(isinstance(req[k], str) and 0 < len(req[k]) <= 512 for k in CREDENTIALS):
+            if not all(isinstance(req[k], str) and len(req[k]) <= 512 for k in CREDENTIALS):
                 _refuse()
             try:
-                keys = DemoKeys(*(req[k] for k in CREDENTIALS))
+                parts = tuple(req[k] for k in CREDENTIALS)
+                keys = DemoKeys(*parts) if req["uid"] else DemoLookup(*parts[1:])
             except Rejected:
                 raise DemoError("authentication", "模拟凭据格式异常") from None
         if op in ("demoStart", "demoMonitor", "demoExperiment"):

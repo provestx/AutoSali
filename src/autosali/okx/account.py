@@ -1,5 +1,6 @@
 """只读检查模拟专户。校验成功也不会产生执行权限。"""
 
+import re
 from dataclasses import dataclass, field
 from decimal import Decimal
 from itertools import batched
@@ -39,7 +40,7 @@ class Preflight:
     def summary(self) -> dict:
         return {
             "环境": "全球站模拟",
-            "专户身份": "标准子账户匹配",
+            "专户身份": "模拟账户 UID 匹配",
             "账户模式": "合约、净持仓",
             "USDT 权益与可用余额": "已核实",
             "只读预检时间": self.at_ms,
@@ -54,14 +55,14 @@ class Preflight:
 def verify_config(row: dict, expected: str, *, read_only_key: bool = False) -> bool:
     main = row.get("mainUid")
     if not (
-        UID.fullmatch(expected)
+        isinstance(expected, str)
+        and UID.fullmatch(expected)
         and row.get("uid") == expected
         and isinstance(main, str)
         and UID.fullmatch(main)
-        and main != expected
-        and row.get("type") == "1"
+        and row.get("type") == ("0" if main == expected else "1")
     ):
-        raise Rejected("不是指定的独立标准子账户")
+        raise Rejected("模拟账户 UID 或账户类型不匹配")
     if row.get("acctLv") != "2" or row.get("posMode") != "net_mode":
         raise Rejected("当前仅验证合约模式与净持仓，禁止自动切换")
     if row.get("autoLoan") is not False or row.get("roleType") != "0":
@@ -77,18 +78,33 @@ def verify_config(row: dict, expected: str, *, read_only_key: bool = False) -> b
     return "trade" in permissions
 
 
+def usdt_detail(row: dict, at_ms: int) -> dict:
+    """模拟盘可能附带闲置虚拟币。只取唯一 USDT，不折算其他币种的账户总值。"""
+    currencies = {}
+    for item in objects(row.get("details")):
+        ccy = item.get("ccy")
+        if not isinstance(ccy, str) or not re.fullmatch("[A-Z0-9]{1,40}", ccy) or ccy in currencies:
+            raise Rejected("余额币种缺失或重复")
+        if timestamp(item.get("uTime")) > at_ms or any(
+            number(item.get(k) or "0") != 0 for k in ("liab", "isoLiab", "crossLiab")
+        ):
+            raise Rejected("账户快照来自未来或存在负债")
+        if ccy != "USDT" and (
+            number(item.get("eq")) != number(item.get("availBal"))
+            or any(number(item.get(k) or "0") for k in ("frozenBal", "ordFrozen", "upl", "isoEq"))
+        ):
+            raise Rejected("非 USDT 资产有占用或风险，须先核对")
+        currencies[ccy] = item
+    if "USDT" not in currencies:
+        raise Rejected("模拟账户须有 USDT 余额")
+    return currencies["USDT"]
+
+
 def funds(row: dict, at_ms: int) -> Funds:
-    details = objects(row.get("details"))
-    if len(details) != 1 or details[0].get("ccy") != "USDT":
-        raise Rejected("专户须仅持有 USDT")
-    item = details[0]
+    item = usdt_detail(row, at_ms)
     equity = number(item.get("eq"), positive=True)
     available = number(item.get("availBal"))
     updated = timestamp(item.get("uTime"))
-    if updated > at_ms or any(
-        number(item.get(k) or "0") != 0 for k in ("liab", "isoLiab", "crossLiab")
-    ):
-        raise Rejected("账户快照来自未来或存在负债")
     return Funds(equity, available, updated)
 
 
@@ -111,7 +127,7 @@ def pending(reader: Reader) -> bool:
 
 def preflight(reader: Reader, *, banned: frozenset[str] = frozenset()) -> Preflight:
     if not reader.keys:
-        raise Rejected("必须显式配置模拟子账户")
+        raise Rejected("必须显式配置模拟账户")
     at = reader.sync()
     can_trade = verify_config(
         single(reader.get(Endpoint.CONFIG)), reader.keys.uid, read_only_key=reader.read_only_key

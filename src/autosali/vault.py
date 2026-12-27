@@ -74,7 +74,7 @@ def verify(keys):
 def configure(vault):
     check_environment()
     print("AutoSali · OKX 全球站模拟 API")
-    print("仅使用标准模拟子账户的只读 API。禁止输入实盘密钥。")
+    print("仅使用模拟账户的只读 API。禁止输入实盘密钥。")
     choice = input("1 配置或替换    2 复核已保存账户    3 删除本机条目    回车退出  ").strip()
     if choice == "3":
         if input("仅删除本机钥匙串条目，不会撤销交易所密钥。输入 DELETE 确认  ") == "DELETE":
@@ -86,13 +86,13 @@ def configure(vault):
         return
     if choice != "1":
         return
-    print("在 OKX 模拟交易的个人中心创建只读 API，独立核对模拟子账户 UID。")
+    print("在 OKX 模拟交易的个人中心创建只读 API，独立核对模拟账户 UID。")
     print("四项输入均不回显。请勿上传密钥或截图。Ctrl+C 可随时取消。")
     with warnings.catch_warnings():
         warnings.simplefilter("error", getpass.GetPassWarning)
         parts = [
             getpass.getpass(name + "  ")
-            for name in ("预期子账户 UID", "API Key", "Secret Key", "Passphrase")
+            for name in ("预期模拟账户 UID", "API Key", "Secret Key", "Passphrase")
         ]
     keys = DemoKeys(*parts)
     print("正在核对身份、权限、永续合约、挂单和私有推送…")
