@@ -60,6 +60,8 @@ final class DemoSessionTests: XCTestCase {
     controls.receive(try status(), at: time)
     controls.prepare(.start, at: time, modelReady: true)
     let consent = try XCTUnwrap(controls.confirming)
+    // SwiftUI 收起确认框时可在执行按钮回调前先写 nil。
+    controls.confirming = nil
     let once = try XCTUnwrap(controls.confirm(consent, at: time, modelReady: true))
     guard case .start = once else { return XCTFail("未取得开始会话动作") }
     XCTAssertNil(controls.confirm(consent, at: time, modelReady: true))

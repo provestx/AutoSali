@@ -204,6 +204,34 @@
   struct ConsoleView: View {
     @EnvironmentObject var model: ConsoleModel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    // 同一窗口只挂一个旧式 Alert，避免外层离线确认遮住内层模拟会话确认。
+    private enum Prompt: Identifiable {
+      case offline(Checkpoint)
+      case demo(DemoSessionControls.Confirmation)
+      var id: UUID {
+        switch self {
+        case .offline(let checkpoint): return checkpoint.id
+        case .demo(let proposal): return proposal.id
+        }
+      }
+    }
+
+    private var prompt: Binding<Prompt?> {
+      Binding {
+        if let checkpoint = model.pending { return .offline(checkpoint) }
+        return model.demo.confirming.map(Prompt.demo)
+      } set: { value in
+        guard value == nil else { return }
+        if model.pending != nil {
+          model.pending = nil
+        } else {
+          // 系统可能先收起窗口再调用按钮。一次性授权由按钮回调消费或取消。
+          model.demo.confirming = nil
+        }
+      }
+    }
+
     private var version: String {
       Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "开发版"
     }
@@ -358,11 +386,17 @@
             do { try await Task.sleep(for: .seconds(delay)) } catch { return }
           }
         }
-        .alert(item: $model.pending) { checkpoint in
-          Alert(
-            title: Text("再次确认离线操作"), message: Text(checkpoint.detail),
-            primaryButton: .destructive(Text("确认执行")) { model.perform(.confirm(checkpoint.token)) },
-            secondaryButton: .cancel(Text("取消")))
+        .alert(item: prompt) { item in
+          switch item {
+          case .demo(let proposal): return demoConfirmation(proposal)
+          case .offline(let checkpoint):
+            return Alert(
+              title: Text("再次确认离线操作"), message: Text(checkpoint.detail),
+              primaryButton: .destructive(Text("确认执行")) {
+                model.perform(.confirm(checkpoint.token))
+              },
+              secondaryButton: .cancel(Text("取消")))
+          }
         }
       #endif
     }

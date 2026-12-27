@@ -69,8 +69,10 @@
       .sheet(isPresented: $model.demo.configuring) {
         DemoSessionSetup(replacing: configured, submit: model.configureDemo)
       }
-      .alert(item: $model.demo.confirming) { proposal in confirmation(proposal) }
-      .onDisappear { model.demo.cancel() }
+      .onDisappear {
+        model.demo.configuring = false
+        model.demo.cancel()
+      }
     }
 
     private var session: some View {
@@ -214,13 +216,16 @@
     private func prepare(_ action: DemoSessionControls.Action) {
       model.demo.prepare(action, at: model.now, modelReady: model.modelReady)
     }
+  }
 
-    private func confirmation(_ proposal: DemoSessionControls.Confirmation) -> Alert {
+  @MainActor extension ConsoleView {
+    func demoConfirmation(_ proposal: DemoSessionControls.Confirmation) -> Alert {
       let title: String
       let detail: String
       let button: String
       switch proposal.action {
       case .start:
+        let resuming = model.demoStatus?.state == .paused && model.demoStatus?.sessionId != nil
         title = resuming ? "继续欧易模拟会话？" : "启动欧易模拟会话？"
         detail = "将核对已验证的欧易模拟专户和虚拟资金。ProvMO 0.1 仅供历史研究，其预测不会触发委托。"
         button = resuming ? "确认继续" : "确认启动"
