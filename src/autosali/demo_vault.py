@@ -54,20 +54,20 @@ def load() -> DemoKeys:
 
 def verify() -> dict:
     """只读复核已保存凭证，不激活交易。"""
-    with DemoAPI(load()) as api:
+    with _LOCK, DemoAPI(load()) as api:
         return api.verify()
 
 
 def save(keys: DemoKeys) -> dict:
     """只读校验完成后才替换本机条目。返回验证摘要，严禁向前端回填密钥。"""
-    with _LOCK:
+    with _store() as vault:
         with DemoAPI(keys) as api:
             result = api.verify()
         value = json.dumps([keys.uid, keys.key, keys.secret, keys.passphrase])
-        with _store() as vault:
-            vault.set_password(SERVICE, SLOT, value)
-            if vault.get_password(SERVICE, SLOT) != value:
-                raise DemoError("keychain", "模拟交易条目写入后无法核实")
+        check_environment()
+        vault.set_password(SERVICE, SLOT, value)
+        if vault.get_password(SERVICE, SLOT) != value:
+            raise DemoError("keychain", "模拟交易条目写入后无法核实")
         return result
 
 

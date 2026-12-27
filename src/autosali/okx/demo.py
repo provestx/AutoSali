@@ -2,10 +2,13 @@
 
 import json
 import re
+import time
+from collections import defaultdict, deque
 from dataclasses import dataclass
 from decimal import Decimal
 from functools import wraps
-from threading import RLock
+from threading import Lock, RLock
+from typing import ClassVar
 
 import httpx
 
@@ -110,8 +113,51 @@ def _rows(response: httpx.Response, client_id: str = "") -> list[dict]:
 
 
 class _Reader(Reader):
+    # OKX 对每个接口分别限速。按会话保守计数，不跨合约并发突发。
+    _limits: ClassVar = {
+        Endpoint.CONFIG: 5,
+        Endpoint.TIME: 10,
+        Endpoint.BALANCE: 10,
+        Endpoint.POSITIONS: 10,
+        Endpoint.PUBLIC: 20,
+        Endpoint.PRODUCTS: 20,
+        Endpoint.LEVERAGE: 20,
+        Endpoint.ALGOS: 20,
+    }
+
+    def __init__(self, client, keys):
+        super().__init__(client, keys)
+        self._calls = defaultdict(deque)
+        self._until = {}
+
+    def throttle(self, route):
+        # 本地窗口满时只等首次请求的名额。不重放服务端限频的请求。
+        now = time.monotonic()
+        if self._until.get(route, 0) > now:
+            raise DemoError("rate_limit", "模拟盘接口仍在限频，请稍后核对")
+        calls = self._calls[route]
+        if len(calls) >= self._limits.get(route, 60):
+            delay = calls.popleft() + 2 - now
+            if delay > 0:
+                time.sleep(delay)
+        calls.append(time.monotonic())
+
+    def limited(self, route, response):
+        retry = response.headers.get("Retry-After", "")
+        seconds = int(retry) if re.fullmatch(r"[0-9]{1,8}", retry) else 2
+        self._until[route] = time.monotonic() + max(2, seconds)
+
+    def get(self, endpoint, **query):
+        self.throttle(endpoint)
+        return super().get(endpoint, **query)
+
     def _decode(self, response):
-        return _rows(response)
+        try:
+            return _rows(response)
+        except DemoError as exc:
+            if exc.kind == "rate_limit":
+                self.limited(Endpoint(response.request.url.path.removeprefix("/api/v5/")), response)
+            raise
 
 
 def _environment():
@@ -171,9 +217,8 @@ def _filter(symbol: str | None) -> dict:
 
 
 def _instrument(row: dict, symbol: str | None):
-    if row.get("instType") != "SWAP" or check_symbol(row.get("instId")) != (
-        symbol or row["instId"]
-    ):
+    actual = check_symbol(row.get("instId"))
+    if row.get("instType") != "SWAP" or (symbol is not None and actual != symbol):
         raise DemoError("protocol", "模拟盘回报的合约或品种不符")
 
 
@@ -220,11 +265,14 @@ class DemoAPI:
         if not isinstance(keys, DemoKeys):
             raise DemoError("authentication", "缺少模拟专户凭证")
         self._lock = RLock()
+        self._switch = Lock()
+        self._generation = 0
         self._client = httpx.Client(timeout=10, transport=transport, follow_redirects=False)
         self._reader = _Reader(self._client, keys)
         self._running = self._verified = False
         self._submitted: dict[str, dict] = {}
         self._ids: dict[str, str] = {}
+        self._owned: set[str] = set()
         self._cancels: set[str] = set()
         self._unknown = False
 
@@ -235,12 +283,14 @@ class DemoAPI:
         self.close()
 
     def close(self) -> None:
+        self.pause()
         with self._lock:
-            self.pause()
             self._client.close()
 
     def pause(self) -> None:
-        with self._lock:
+        # 暂停不能排在校时、服务器限频或合约复核后面。已进入网络的请求仍须核对。
+        with self._switch:
+            self._generation += 1
             self._running = False
 
     def _identity(self):
@@ -284,9 +334,14 @@ class DemoAPI:
 
     @_operation
     def start(self) -> dict:
-        self.pause()
+        with self._switch:
+            self._running = False
+            generation = self._generation
         result = self.verify()
-        self._running = True
+        with self._switch:
+            if generation != self._generation:
+                raise DemoError("paused", "启动期间已暂停模拟会话")
+            self._running = True
         return result
 
     @_operation
@@ -452,11 +507,10 @@ class DemoAPI:
         return evidence
 
     def _submit(self, body: dict, *, cancel: bool) -> dict:
-        _environment()
-        if not self._running or not self._verified:
-            raise DemoError("paused", "请先手动启动已验证的模拟会话")
         symbol, client_id = body["instId"], body["clOrdId"]
         target = "/api/v5/trade/cancel-order" if cancel else "/api/v5/trade/order"
+        self._reader.throttle(target)
+        _environment()
         content = json.dumps(body, separators=(",", ":"), allow_nan=False).encode("ascii")
         stamp = iso_utc(self._reader.server_ms())
         keys = self._reader.keys
@@ -473,10 +527,13 @@ class DemoAPI:
                 "OK-ACCESS-SIGN": keys.signature(stamp, target.encode("ascii"), body=content),
             },
         )
-        if cancel:
-            self._cancels.add(client_id)
-        else:
-            self._submitted[client_id] = body
+        with self._switch:
+            if not self._running or not self._verified:
+                raise DemoError("paused", "请先手动启动已验证的模拟会话")
+            if cancel:
+                self._cancels.add(client_id)
+            else:
+                self._submitted[client_id] = body
         try:
             response = self._client.send(request, auth=None, follow_redirects=False)
             row = single(_rows(response, client_id))
@@ -485,11 +542,19 @@ class DemoAPI:
                 value for key, value in self._ids.items() if key != client_id
             ):
                 raise DemoError("protocol", "交易所委托编号存在冲突")
+            receipt = {key: row[key] for key in ("ordId", "clOrdId", "sCode")}
+            if "ts" in row:
+                timestamp(row["ts"])
+                receipt["ts"] = row["ts"]
             self._ids[client_id] = oid
-            return {"ordId": oid, "clOrdId": client_id, "sCode": "0"}
+            if not cancel:
+                self._owned.add(client_id)
+            return receipt
         except (httpx.HTTPError, OSError) as exc:
             error = _transport_error(exc)
         except DemoError as exc:
+            if exc.kind == "rate_limit":
+                self._reader.limited(target, response)
             if exc.kind in {
                 "authentication",
                 "permission",
@@ -509,6 +574,8 @@ class DemoAPI:
         )
         if error.kind != "redirect":
             unknown.evidence = self._collect(symbol, client_id)
+            if not cancel and error.kind in ("timeout", "network") and unknown.evidence.order:
+                self._owned.add(client_id)
         raise unknown from None
 
     @_operation
@@ -532,7 +599,7 @@ class DemoAPI:
         if not self._running:
             raise DemoError("paused", "请先手动启动模拟会话")
         body = {"instId": check_symbol(symbol), "clOrdId": identifier(client_id)}
-        if self._submitted.get(client_id, {}).get("instId") != symbol:
+        if client_id not in self._owned or self._submitted[client_id]["instId"] != symbol:
             raise Rejected("只允许撤销本模拟会话提交的普通委托")
         if client_id in self._cancels:
             raise DemoError("duplicate", "已请求撤单，请查询终态", unknown=True)
@@ -540,4 +607,6 @@ class DemoAPI:
         current = self.order(symbol, client_id)
         if current["state"] not in ("live", "partially_filled"):
             raise Rejected("委托已结束，无需撤单")
+        # OKX 优先按 ordId 撤单，防止客户端号在查询后被复用而误撤其他委托。
+        body["ordId"] = current["ordId"]
         return self._submit(body, cancel=True)

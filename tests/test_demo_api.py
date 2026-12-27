@@ -343,7 +343,7 @@ def test_cancel_scoped_to_owned_order_and_not_a_terminal_ack(exchange):
             api.cancel(BTC, CLIENT)
         assert exchange.posts == [
             ("trade/order", ENTRY),
-            ("trade/cancel-order", {"instId": BTC, "clOrdId": CLIENT}),
+            ("trade/cancel-order", {"instId": BTC, "clOrdId": CLIENT, "ordId": "82"}),
         ]
 
 
@@ -550,3 +550,82 @@ def test_legacy_reader_recognizes_http_errors(exchange):
             with pytest.raises(Rejected, match=message):
                 reader.get(Endpoint.CONFIG)
         assert not exchange.posts
+
+
+@pytest.mark.parametrize("path", ["account/config", "trade/orders-algo-pending"])
+def test_pause_during_verification_or_pre_send_checks(exchange, path):
+    from threading import Event
+
+    reached, resume = Event(), Event()
+    with exchange.api() as api, ThreadPoolExecutor(max_workers=2) as pool:
+        original = exchange.data[path]
+
+        def hold(_):
+            reached.set()
+            assert resume.wait(5)
+            return response(original)
+
+        exchange.data[path] = hold
+        if path == "account/config":
+            attempt = pool.submit(api.start)
+        else:
+            api.start()
+            attempt = pool.submit(api.place, ENTRY)
+        try:
+            assert reached.wait(5)
+            pool.submit(api.pause).result(timeout=2)
+        finally:
+            resume.set()
+        with pytest.raises(DemoError) as error:
+            attempt.result(timeout=5)
+        assert error.value.kind == "paused"
+        with pytest.raises(DemoError):
+            api.place(ENTRY)
+        assert not exchange.posts
+
+
+def test_local_limits_and_server_retry_after_never_replay(exchange, monkeypatch):
+    from autosali.okx import demo
+
+    clock = Mock()
+    clock.monotonic.return_value = 100
+    monkeypatch.setattr(demo, "time", clock)
+    with exchange.api() as api:
+        for _ in range(6):
+            api.verify()
+        clock.sleep.assert_called_once_with(2)
+        once = Mock(return_value=httpx.Response(429, headers={"Retry-After": "9"}))
+        exchange.data["trade/fills"] = once
+        for seconds in (100, 104, 108):
+            clock.monotonic.return_value = seconds
+            with pytest.raises(DemoError) as error:
+                api.fills(BTC)
+            assert error.value.kind == "rate_limit"
+        once.assert_called_once()
+        exchange.data["trade/fills"] = [FILL]
+        clock.monotonic.return_value = 110
+        assert api.fills(BTC) == [FILL]
+        assert not exchange.posts
+
+
+@pytest.mark.parametrize("code", ["51008", "51016"])
+def test_rejected_or_duplicate_id_does_not_confer_cancel_authority(exchange, code):
+    exchange.post = lambda _: response([dict(ACK, sCode=code)], "1")
+    exchange.data["trade/order"] = [dict(ORDER, state="partially_filled")]
+    with exchange.api() as api:
+        api.start()
+        with pytest.raises(DemoError):
+            api.place(ENTRY)
+        assert api.order(BTC, CLIENT)["ordId"] == "82"
+        with pytest.raises(DemoError, match="本模拟会话"):
+            api.cancel(BTC, CLIENT)
+        assert len(exchange.posts) == 1
+
+
+def test_no_keychain_no_private_probe(exchange, monkeypatch):
+    monkeypatch.setattr(demo_vault, "DemoAPI", partial(DemoAPI, transport=exchange.transport))
+    monkeypatch.setattr(demo_vault, "keychain", Mock(side_effect=RuntimeError(KEYS.secret)))
+    with pytest.raises(DemoError) as error:
+        demo_vault.save(KEYS)
+    assert error.value.kind == "keychain" and KEYS.secret not in str(error.value)
+    assert not exchange.paths
