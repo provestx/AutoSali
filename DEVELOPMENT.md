@@ -4,6 +4,8 @@
 
 为 Git、GitHub API 和资产读取加入共享的重试预算。只允许重新执行可以丢弃结果的只读操作。下载期间发生重试时，返回前再次核对签名提交和文件树。版本或摘要变化必须重新确认。手动检查、验证权限和确认下载各自独立。回归入口为 `python -I -m pytest -q tests/test_read_retry.py tests/test_model_source.py`。
 
+补充 `~/.local/bin/gh` 的固定路径查找。授予模型读取权限前先查询专用钥匙串，仅在系统明确返回条目不存在时选择 gh。软件 API 的备用 CLI 入口复用相同的路径和环境检查。回归入口为 `python -I -m pytest -q tests/test_github_cli.py`。本轮只交付本地候选和只读工具，前一轮的 DMG 不含此修复。
+
 # 开发进度 · 0.5.2
 
 新增访达启动器与 DMG 打包。桌面入口只选择公开模式，复用本机 Python 与 SwiftUI 构建，更新后按已核实记录切换版本。已移除 ProvMO 输入框使用的 State 宏。见[安装说明](docs/Mac使用与更新.md)、[验收边界](docs/验收记录.md)与[打包说明](docs/更新与迁移.md)。
