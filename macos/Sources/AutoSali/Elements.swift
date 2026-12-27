@@ -111,7 +111,7 @@
           .foregroundStyle(tint).frame(minHeight: 27, alignment: .leading).help(value)
         Text(caption).font(.callout).foregroundStyle(.primary.opacity(0.75))
           .fixedSize(horizontal: false, vertical: true)
-      }.padding(.horizontal, 6).padding(.vertical, 4)
+      }.padding(.vertical, 4)
         .frame(maxWidth: .infinity, alignment: .topLeading)
         .accessibilityElement(children: .combine)
     }
