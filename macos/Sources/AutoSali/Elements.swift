@@ -44,6 +44,19 @@
           .twoDigits(amPM: .omitted)
         ).minute(.twoDigits))
     }
+
+    // 事件按 UTC 毫秒核对，研究摘要继续用本机时间。
+    private static let eventClock: DateFormatter = {
+      let formatter = DateFormatter()
+      formatter.locale = Locale(identifier: "en_US_POSIX")
+      formatter.timeZone = TimeZone(secondsFromGMT: 0)
+      formatter.dateFormat = "yyyy-MM-dd HH:mm:ss.SSS"
+      return formatter
+    }()
+    static func eventTime(_ ms: Int) -> String {
+      guard ms > 0 else { return "时间待核实" }
+      return eventClock.string(from: Date(timeIntervalSince1970: Double(ms) / 1000))
+    }
   }
 
   struct Panel<Content: View>: View {
@@ -56,20 +69,18 @@
       self.content = content()
     }
     var body: some View {
-      VStack(alignment: .leading, spacing: 15) {
+      VStack(alignment: .leading, spacing: 12) {
         VStack(alignment: .leading, spacing: 5) {
           Text(title).font(.system(size: 15, weight: .semibold))
+            .accessibilityAddTraits(.isHeader)
           if let subtitle {
             Text(subtitle).font(.callout).foregroundStyle(.secondary).fixedSize(
               horizontal: false, vertical: true)
           }
         }
         content
-      }.padding(18).frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 14))
-        .overlay(
-          RoundedRectangle(cornerRadius: 14).strokeBorder(
-            Color.primary.opacity(0.075), lineWidth: 1))
+      }.padding(16).frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
     }
   }
 
@@ -77,9 +88,13 @@
     let name: String
     var tint: Color = Style.teal
     var body: some View {
-      Text(name).lineLimit(1).font(.system(size: 11, weight: .semibold))
-        .foregroundStyle(tint).padding(.horizontal, 8).padding(.vertical, 4)
-        .background(tint.opacity(0.1), in: Capsule())
+      let shape = RoundedRectangle(cornerRadius: 5)
+      Text(name).font(.callout.weight(.semibold)).monospacedDigit()
+        .foregroundStyle(.primary).fixedSize(horizontal: false, vertical: true)
+        .padding(.horizontal, 7).padding(.vertical, 3)
+        .background(tint.opacity(0.12), in: shape)
+        .overlay(shape.strokeBorder(tint.opacity(0.35)))
+        .layoutPriority(1)
     }
   }
 
@@ -89,14 +104,15 @@
     let caption: String
     var tint: Color = .primary
     var body: some View {
-      VStack(alignment: .leading, spacing: 9) {
-        Text(name).font(.callout).foregroundStyle(.secondary)
-        Text(value).font(.system(size: 25, weight: .semibold, design: .rounded))
-          .monospacedDigit().lineLimit(1).minimumScaleFactor(0.66).foregroundStyle(tint)
-        Text(caption).font(.caption).foregroundStyle(.secondary).lineLimit(2)
-      }.padding(16).frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 13))
-        .overlay(RoundedRectangle(cornerRadius: 13).strokeBorder(.primary.opacity(0.07)))
+      VStack(alignment: .leading, spacing: 5) {
+        Text(name).font(.callout.weight(.medium)).foregroundStyle(.primary)
+        Text(value).font(.system(size: 22, weight: .semibold)).monospacedDigit()
+          .lineLimit(1).minimumScaleFactor(0.60).allowsTightening(true)
+          .foregroundStyle(tint).frame(minHeight: 27, alignment: .leading).help(value)
+        Text(caption).font(.callout).foregroundStyle(.primary.opacity(0.75))
+          .fixedSize(horizontal: false, vertical: true)
+      }.padding(.horizontal, 6).padding(.vertical, 4)
+        .frame(maxWidth: .infinity, alignment: .topLeading)
         .accessibilityElement(children: .combine)
     }
   }
@@ -106,7 +122,7 @@
     let detail: String
     var body: some View {
       VStack(alignment: .leading, spacing: 6) {
-        Text(title).font(.system(size: 25, weight: .bold))
+        Text(title).font(.system(size: 25, weight: .bold)).accessibilityAddTraits(.isHeader)
         Text(detail).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
       }.frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -118,23 +134,28 @@
     var emptyText = "暂无记录"
     var body: some View {
       if items.isEmpty {
-        Text(emptyText).foregroundStyle(.secondary)
+        Text(emptyText).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+          .padding(.vertical, 8).frame(maxWidth: .infinity, alignment: .leading)
       } else {
-        Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 12) {
-          ForEach(Array(items.enumerated()), id: \.offset) { pair in
+        Grid(alignment: .topLeading, horizontalSpacing: 12, verticalSpacing: 10) {
+          if !relative {
             GridRow {
-              if relative {
-                Text("\(pair.offset + 1)").font(.caption.monospacedDigit()).foregroundStyle(
-                  .secondary)
-              }
-              Text(
-                relative
-                  ? pair.element.elapsed
-                  : Style.date(pair.element.at)
-              )
-              .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-              Text(pair.element.detail).font(.callout).textSelection(.enabled)
-            }
+              Text("行号")
+              Text("时间（UTC）")
+              Text("事件")
+            }.font(.callout).foregroundStyle(.secondary)
+          }
+          ForEach(Array(items.enumerated()), id: \.offset) { pair in
+            GridRow(alignment: .firstTextBaseline) {
+              Text("\(pair.offset + 1)").font(.callout.monospacedDigit()).fixedSize()
+                .foregroundStyle(.secondary)
+              Text(relative ? pair.element.elapsed : Style.eventTime(pair.element.at))
+                .font(.callout.monospacedDigit()).foregroundStyle(.primary.opacity(0.75))
+                .bold(!relative && pair.element.at <= 0).fixedSize()
+              Text(pair.element.detail).frame(maxWidth: .infinity, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
+            }.accessibilityElement(children: .combine)
           }
         }
       }
