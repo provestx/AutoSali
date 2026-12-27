@@ -6,11 +6,18 @@ public struct DemoObserveQuery: Encodable, Hashable, Sendable {
   public let sessionId: String?
   public let kind: DemoObservation.Kind?
   public let before: Int?
+  public let decisionId: String?
+  public let export: DemoResearch.Cursor?
 
-  public init(sessionId: String? = nil, kind: DemoObservation.Kind? = nil, before: Int? = nil) {
+  public init(
+    sessionId: String? = nil, kind: DemoObservation.Kind? = nil, before: Int? = nil,
+    decisionId: String? = nil, export: DemoResearch.Cursor? = nil
+  ) {
     self.sessionId = sessionId
     self.kind = kind
     self.before = before
+    self.decisionId = decisionId
+    self.export = export
   }
 
   public func load(_ exchange: @escaping @Sendable (Data) throws -> Data) async throws
@@ -21,7 +28,9 @@ public struct DemoObserveQuery: Encodable, Hashable, Sendable {
       let observation: DemoObservation?
     }
     guard sessionId.map(DemoObservation.validID) ?? true,
-      before.map({ $0 > 0 && sessionId != nil }) ?? true
+      before.map({ $0 > 0 && sessionId != nil }) ?? true,
+      decisionId.map({ DemoObservation.validID($0) && sessionId != nil }) ?? true,
+      export == nil || (sessionId != nil && kind == nil && before == nil && decisionId == nil)
     else { throw ClientError.mismatch }
     return try await Task.detached(priority: .utility) {
       var body = try JSONEncoder().encode(self)
@@ -92,12 +101,15 @@ public struct DemoObservation: Decodable, Sendable {
   public struct Position: Decodable, Identifiable, Sendable {
     public let symbol, net: String
     public let average, mark, upl: String?
+    public let realizedPnl, fee, fundingFee: String?
+    public let updatedAt: Int?
     public var id: String { symbol }
   }
 
   public struct Balance: Decodable, Identifiable, Sendable {
     public let at: Int
     public let equity, available, upl: String?
+    public let balanceAt, openOrders, stops: Int?
     public let realizedPnl, fees, fundingFee: String?
     public let holdings: [String: String]?
     public var id: Int { at }
@@ -114,6 +126,7 @@ public struct DemoObservation: Decodable, Sendable {
   public let decision: Event?
   public let events: [Event]
   public let more: Bool
+  public let export: DemoResearch.Page?
   public var session: Session? { sessions.first { $0.id == sessionId } }
 
   fileprivate static func validID(_ id: String) -> Bool {
@@ -126,7 +139,8 @@ public struct DemoObservation: Decodable, Sendable {
       return value.range(of: #"\A-?[0-9]{1,32}(?:\.[0-9]{1,32})?\z"#, options: .regularExpression)
         != nil
     }
-    guard schema == 1, mode == "demo", at > 0,
+    guard schema == 1, mode == "demo", at > 0, (query.export == nil) == (export == nil),
+      sessions.count <= 100, events.count <= 40, curve.count <= 240,
       Set(sessions.map(\.id)).count == sessions.count,
       sessions.allSatisfy({
         Self.validID($0.id) && $0.startedAt > 0 && $0.lastAt >= $0.startedAt && $0.lastAt <= at
@@ -141,7 +155,8 @@ public struct DemoObservation: Decodable, Sendable {
     func valid(_ event: Event) -> Bool {
       guard event.id > 0, (session.startedAt...session.lastAt).contains(event.at),
         event.source == session.source || event.source == .local,
-        event.originAt.map({ $0 > 0 && $0 <= at }) ?? true
+        event.originAt.map({ $0 > 0 && $0 - (event.kind == .decision ? 3_600_000 : 0) <= at })
+          ?? true
       else { return false }
       if event.source == .official && ![Kind.account, .order, .fill, .risk].contains(event.kind) {
         return false
@@ -157,14 +172,15 @@ public struct DemoObservation: Decodable, Sendable {
     }
     guard session.source != .local || (positions == nil && curve.isEmpty),
       (positions == nil) == (positionsAt == nil),
-      positionsAt.map({ $0 > 0 && $0 <= at }) ?? true,
+      positionsAt.map({ $0 == curve.last?.at }) ?? true,
       Set((positions ?? []).map(\.symbol)).count == (positions ?? []).count,
       (positions ?? []).allSatisfy({
-        amount($0.net) && amount($0.average) && amount($0.mark) && amount($0.upl)
+        [$0.net, $0.average, $0.mark, $0.upl, $0.realizedPnl, $0.fee, $0.fundingFee].allSatisfy(
+          amount)
       }),
       zip(curve, curve.dropFirst()).allSatisfy({ $0.at < $1.at }),
       curve.allSatisfy({ sample in
-        sample.at > 0 && sample.at <= at
+        (session.startedAt...session.lastAt).contains(sample.at)
           && [
             sample.equity, sample.available, sample.upl, sample.realizedPnl, sample.fees,
             sample.fundingFee,
@@ -175,6 +191,7 @@ public struct DemoObservation: Decodable, Sendable {
       zip(events, events.dropFirst()).allSatisfy({ $0.id > $1.id }),
       events.allSatisfy({ event in
         valid(event) && (query.kind == nil || query.kind == event.kind)
+          && (query.decisionId == nil || query.decisionId == event.decisionId)
           && (query.before.map { event.id < $0 } ?? true)
       }), !more || !events.isEmpty
     else { throw ClientError.mismatch }
