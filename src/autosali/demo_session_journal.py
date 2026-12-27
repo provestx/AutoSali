@@ -4,13 +4,18 @@
 其余字段按事件类型提供，金额与张数为十进制字符串，时间为 UTC 毫秒整数。
 
 session   state, model
-decision  instId, signalAt, probabilityUp, side, reason, referencePx
+decision  decisionId, predictionId, instId, signalAt, generatedAt, model, modelDigest,
+          modelSha256, inputStart, inputEnd, inputSha256, targetStart, targetEnd, dataSource,
+          predictionKind, probabilityUp, side, reason, referencePx, result
 order     instId, clOrdId, ordId, state, side, sz, accFillSz, reduceOnly
 fill      instId, clOrdId, ordId, tradeId, side, fillTime, fillSz, fillPx,
-          fee, feeCcy, fillPnl, referencePx
-account   equity, available, upl, positions[{instId, pos, avgPx, markPx, upl}]
+          fee, feeCcy, fillPnl, referencePx, slippageBps
+account   equity, available, upl, realizedPnl, fees, fundingFee, positions[{instId, pos, avgPx, markPx, upl}]
 risk/error reason
 
+modelDigest 为已核验 ZIP 摘要，modelSha256 为包内权重文件的摘要。predictionKind 分为
+historical_replay、prospective 和 late。目标区间左闭右开。仅以 bars 的已确认公开小时行情
+为真实标签来源。缺失的值留空，任何时候都不把模拟盈亏作为方向标签。
 source 为 fixture、local 或 okx_demo。只有实际适配器确认的回执使用 okx_demo。
 恢复记录独立使用 demo_checkpoint，含未决委托及账户隔离标志，不供观察端读取。
 """
