@@ -1,0 +1,341 @@
+"""托管的本机后台专用。所有网络和钥匙串操作在同一个串行工作循环中运行。"""
+
+import asyncio
+import re
+from threading import Event
+from uuid import uuid4
+
+from psycopg.types.json import Jsonb
+
+from autosali import demo_vault
+from autosali.demo_experiment import CONTRACT
+from autosali.demo_session import MODEL, MODEL_ERROR, RESEARCH_ONLY, DemoSession
+from autosali.demo_session_journal import CHECKPOINT
+from autosali.okx.demo import DemoError
+from autosali.okx.wire import DemoKeys, Rejected, check_environment, now_ms
+
+# 没有传入交易参数、站点、路径、任意模型或夹具开关的命令。
+SHAPES = {
+    "demoConfigure": {"uid", "key", "secret", "passphrase", "confirmed"},
+    "demoVerify": set(),
+    "demoExperiment": {"model", "confirmed", "contract"},
+    "demoStart": {"model", "confirmed"},
+    "demoMonitor": {"confirmed"},
+    "demoEnd": {"confirmed"},
+    "demoDelete": {"confirmed"},
+    "demoPause": set(),
+}
+CREDENTIALS = ("uid", "key", "secret", "passphrase")
+PERIOD = 5
+STALE = 20_000
+MARKER = "demo_configured"
+
+
+def _refuse():
+    raise DemoError("conflict", "会话已变化，请重新核对")
+
+
+def _pending(conn):
+    """逐专户只认最新检查点。夹具、演练和只读专户均不能成为恢复来源。"""
+    rows = conn.execute(
+        """SELECT DISTINCT ON (payload->>'account') payload FROM snapshots
+           WHERE category=%s AND payload->'fixture'='false'::jsonb
+           ORDER BY payload->>'account', id DESC""",
+        (CHECKPOINT,),
+    )
+    previous = None
+    for (row,) in rows:
+        state = row["state"]
+        if row.get("version") != 1 or not re.fullmatch("[a-f0-9]{64}", row["account"]):
+            _refuse()
+        if any(
+            state.get(k) for k in ("pending", "holding", "openOrders", "hasPosition", "finishing")
+        ):
+            if previous is not None:
+                _refuse()
+            previous = row
+    return previous
+
+
+def _resting(conn):
+    # 仅读本机存在标记，启动窗口、公开行情、读取快照均不主动打开钥匙串。
+    marker = conn.execute(
+        "SELECT payload FROM snapshots WHERE category=%s ORDER BY id DESC LIMIT 1", (MARKER,)
+    ).fetchone()
+    previous = _pending(conn)
+    state = previous["state"] if previous else {}
+    return {
+        "source": "local",
+        "configured": bool(previous or (marker and marker[0].get("configured") is True)),
+        "state": "blocked" if previous else "idle",
+        "verified": False,
+        "canStart": False,
+        "pending": bool(state.get("pending") or state.get("openOrders")),
+        "hasPosition": bool(state.get("holding") or state.get("hasPosition")),
+        "finishing": bool(state.get("finishing")),
+        "sessionId": previous.get("sessionId") if previous else None,
+        "observedAt": now_ms(),
+    }
+
+
+def _error(exc):
+    # 任何第三方异常的正文、响应及请求都不能进入界面或日志。
+    if isinstance(exc, DemoError):
+        code = (
+            exc.code if isinstance(exc.code, str) and re.fullmatch(r"[0-9]{5}", exc.code) else None
+        )
+        known = {
+            "keychain",
+            "missing",
+            "environment",
+            "clock",
+            "ip",
+            "authentication",
+            "permission",
+            "account",
+            "balance",
+            "network",
+            "timeout",
+            "rate_limit",
+            "model",
+            "conflict",
+        }
+        return {"kind": exc.kind if exc.kind in known else "unknown", "code": code}
+    return {"kind": "unknown"}
+
+
+class DemoController:
+    """事件循环只读已完成的状态。专用自动提交连接不得与管理服务或查询共享。"""
+
+    def __init__(self, conn, home):
+        self.conn = conn
+        self.session = DemoSession(conn, home=home)
+        self.view = _resting(conn)
+        self.revision = uuid4().hex
+        self.pending = None
+        self.busy = None
+        self.connected = False
+        self.cancelled = Event()
+        self.closed = False
+        self.wake = asyncio.Event()
+        self.task = asyncio.create_task(self._run())
+
+    @staticmethod
+    def _official(view):
+        return view.get("source") == "okx_demo"
+
+    def snapshot(self):
+        view = dict(self.view, revision=self.revision, environment="demo", orderAccess=False)
+        # 首页只需最近的状态和信号。完整记录由 demoObserve 游标逐页返回。
+        for key in ("decisions", "orders", "fills"):
+            if view.get(key):
+                view[key] = view[key][:2]
+        stamp = view.get("lastAccountAt")
+        if stamp and view["state"] != "ended" and not 0 <= now_ms() - stamp < STALE:
+            view.update(
+                verified=False,
+                canStart=False,
+                account=None,
+                pnl=None,
+                protection=None,
+                kind="timeout",
+            )
+        if view.get("reason") == MODEL_ERROR:
+            view.update(kind="model", canStart=False)
+        if view.get("reason") == RESEARCH_ONLY and view["state"] == "blocked":
+            view["state"] = "research_only"
+        if self.busy:
+            view.update(state=self.busy, canStart=False)
+        if view.get("source") != "okx_demo" or self.busy or not view["verified"]:
+            view["canStart"] = False
+            view["canObserve"] = False
+        if not view["verified"] or view["state"] == "ended":
+            view.update(
+                account=None,
+                pnl=None,
+                protection=None,
+                canStart=False,
+                change=None,
+                bills=None,
+                series=[],
+                baseline=None,
+            )
+        if (
+            not self._official(view)
+            or self.busy
+            or not view["verified"]
+            or view["state"] != "paused"
+        ):
+            view["canExperiment"] = False
+        return view
+
+    def accept(self, req):
+        op = req["op"]
+        check_environment()
+        if self.closed or self.task.done() or op not in SHAPES:
+            _refuse()
+        fields = SHAPES[op]
+        required = fields | {"op"}
+        if op != "demoPause":
+            required.add("revision")
+            if req.get("revision") != self.revision:
+                _refuse()
+        if set(req) != required or ("confirmed" in fields and req["confirmed"] is not True):
+            _refuse()
+        view = self.snapshot()
+        if op == "demoPause":
+            if not self.connected or self.busy not in (None, "starting") or view["finishing"]:
+                _refuse()
+            self.cancelled.set()
+            self.session.request_pause()
+        elif self.busy:
+            _refuse()
+        if op in ("demoConfigure", "demoDelete"):
+            if self.connected or view["pending"] or view["hasPosition"] or view["finishing"]:
+                _refuse()
+            if op == "demoDelete" and not view["configured"]:
+                _refuse()
+        if op == "demoVerify" and (
+            view["state"] in ("running", "observing", "research_only")
+            or (view["finishing"] and view["verified"])
+        ):
+            _refuse()
+        if op == "demoMonitor" and (
+            not self.connected or not view.get("canObserve") or view["source"] != "okx_demo"
+        ):
+            _refuse()
+        if op == "demoStart" and (
+            req.get("model") != MODEL
+            or not self.connected
+            or not view["canStart"]
+            or view["source"] != "okx_demo"
+            or view["pending"]
+            or view["hasPosition"]
+        ):
+            _refuse()
+        if op == "demoExperiment" and (
+            req["model"] != MODEL
+            or req["contract"] != CONTRACT
+            or not self.connected
+            or not self._official(view)
+            or not view.get("canExperiment")
+            or view.get("pending")
+            or view.get("hasPosition")
+            or view.get("orderAccess") is not False
+        ):
+            _refuse()
+        if op == "demoEnd":
+            if not self.connected or view["finishing"]:
+                _refuse()
+            self.cancelled.set()
+            self.session.request_finish()
+        keys = None
+        if op == "demoConfigure":
+            if not all(isinstance(req[k], str) and 0 < len(req[k]) <= 512 for k in CREDENTIALS):
+                _refuse()
+            try:
+                keys = DemoKeys(*(req[k] for k in CREDENTIALS))
+            except Rejected:
+                raise DemoError("authentication", "模拟凭据格式异常") from None
+        if op in ("demoStart", "demoMonitor", "demoExperiment"):
+            self.cancelled.clear()
+        self.revision = uuid4().hex
+        self.busy = {
+            "demoExperiment": "starting",
+            "demoStart": "starting",
+            "demoMonitor": "starting",
+            "demoEnd": "finishing",
+            "demoPause": "stopping",
+        }.get(op, "checking")
+        self.pending = (op, keys)
+        self.wake.set()
+        return {}
+
+    def _marker(self, value):
+        self.conn.execute(
+            "INSERT INTO snapshots(at_ms,category,payload) VALUES(%s,%s,%s)",
+            (now_ms(), MARKER, Jsonb({"configured": value})),
+        )
+
+    def _operate(self, op, keys):
+        if op in ("demoConfigure", "demoVerify"):
+            self.session.close()
+            previous = _pending(self.conn)
+            if keys is not None:
+                if previous:
+                    _refuse()
+                demo_vault.save(keys)
+                self._marker(True)
+            # 只复核保存后实际可读取的条目。凭据不经过管理快照。
+            view = self.session.connect(previous["account"] if previous else None)
+            if op == "demoVerify":
+                self._marker(True)
+            return view
+        if op == "demoDelete":
+            if _pending(self.conn):
+                _refuse()
+            demo_vault.delete()
+            self._marker(False)
+            return _resting(self.conn)
+        if op == "demoExperiment":
+            return self.session.experiment(self.cancelled)
+        if op in ("demoStart", "demoMonitor"):
+            return self.session.research(self.cancelled, include_model=op == "demoStart")
+        if op == "demoPause":
+            return self.session.pause()
+        if op == "demoEnd":
+            return self.session.finish()
+        return self.session.tick()
+
+    def _work(self, op, keys):
+        try:
+            return self._operate(op, keys)
+        except Exception as exc:  # noqa: BLE001  外部异常只按白名单映射。
+            self.session.request_pause()
+            try:
+                self.session.close()
+                view = _resting(self.conn)
+                if isinstance(exc, DemoError) and exc.kind == "missing" and not view["sessionId"]:
+                    view["configured"] = False
+            except Exception:  # noqa: BLE001  丢失数据库时不得清空待核实标记。
+                view = {**self.view, "configured": None, "pending": True}
+            return dict(view, state="blocked", verified=False, canStart=False, **_error(exc))
+
+    async def _run(self):
+        try:
+            while not self.closed:
+                if not self.pending:
+                    try:
+                        await asyncio.wait_for(self.wake.wait(), PERIOD if self.connected else None)
+                    except TimeoutError:
+                        pass
+                if self.closed:
+                    break
+                self.wake.clear()
+                op, keys = self.pending or ("tick", None)
+                self.pending = None
+                result = await asyncio.to_thread(self._work, op, keys)
+                keys = None
+                if op == "tick" and any(
+                    self.view.get(k) != result.get(k)
+                    for k in ("state", "sessionId", "pending", "hasPosition", "verified")
+                ):
+                    self.revision = uuid4().hex
+                self.view = result
+                self.connected = bool(
+                    result.get("sessionId")
+                    and result["state"] != "ended"
+                    and result.get("source") in ("fixture", "okx_demo")
+                )
+                if not self.pending:
+                    self.busy = None
+        finally:
+            self.pending = None
+            await asyncio.to_thread(self.session.close)
+
+    async def close(self):
+        self.closed = True
+        self.cancelled.set()
+        self.session.request_pause()
+        self.wake.set()
+        await self.task

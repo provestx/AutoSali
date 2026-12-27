@@ -1,0 +1,348 @@
+#if os(macOS)
+  import AutoSaliCore
+  import SwiftUI
+
+  /// 仅横幅左侧可拖窗。切换到研究页后仍能看到后台会话，并可立即请求暂停。
+  @MainActor struct DemoSessionRibbon: View {
+    @EnvironmentObject var model: ConsoleModel
+    private var official: Bool {
+      model.demoStatus?.source == .official && model.demoStatus?.verified == true
+    }
+
+    var body: some View {
+      HStack(spacing: 14) {
+        HStack(spacing: 12) {
+          Label(
+            official ? "欧易官方模拟盘" : model.demoStatus?.source == .fixture ? "离线测试数据" : "模拟专户未核实",
+            systemImage: official ? "checkmark.shield" : "info.circle"
+          ).fontWeight(.semibold).foregroundStyle(official ? Style.teal : Style.violet)
+          Text(official ? "虚拟资金" : "委托已停用").foregroundStyle(.secondary)
+          Divider().frame(height: 14)
+          Text(model.demoStatus?.title ?? "会话待核实").fontWeight(.medium)
+          Spacer(minLength: 0)
+        }
+        .overlay { WindowDragHandle().accessibilityHidden(true) }
+        .help("拖动此处移动窗口")
+        if model.page != .demoSession {
+          if model.demoStatus?.canPause == true {
+            Button("暂停会话") { model.pauseDemo() }.disabled(model.disabled)
+          }
+          Button("管理会话") { model.page = .demoSession }
+        }
+      }.font(.body).frame(minHeight: 26)
+        .padding(.horizontal, 24).padding(.vertical, 8)
+        .background(Style.teal.opacity(0.09))
+    }
+  }
+
+  @MainActor struct DemoSessionPage: View {
+    @EnvironmentObject var model: ConsoleModel
+    @ObservedObject var desk: ReleaseDesk
+    private var status: DemoSessionStatus? { model.demoStatus }
+    private var configured: Bool { status?.configured == true }
+    private var action: DemoSessionControls.Action {
+      model.demo.mode.action
+    }
+    private var ready: Bool {
+      model.demo.allows(action, at: model.now, modelReady: model.modelReady)
+    }
+    private var resuming: Bool { status?.state == .paused && status?.startedAt != nil }
+
+    var body: some View {
+      VStack(alignment: .leading, spacing: 16) {
+        session
+        if let status, status.verified, status.source == .official, let account = status.account {
+          LazyVGrid(
+            columns: [GridItem(.adaptive(minimum: 380), spacing: 16, alignment: .topLeading)],
+            alignment: .leading, spacing: 16
+          ) {
+            DemoEquity(status: status)
+            DemoHoldings(status: status, account: account)
+          }
+        }
+        LazyVGrid(
+          columns: [GridItem(.adaptive(minimum: 340), spacing: 16)], alignment: .leading,
+          spacing: 16
+        ) {
+          connection
+          selection
+        }
+        Panel("如何核对数据") {
+          Label("权益和浮动盈亏来自专户快照，包含账户内其他活动。不能据此计算模型收益。", systemImage: "list.bullet.rectangle")
+          Label("公开行情和旧版只读专户供查看。离线演练和研究回放不会产生模拟盘回执。", systemImage: "clock.arrow.circlepath")
+        }.foregroundStyle(.secondary)
+      }
+      .fixedSize(horizontal: false, vertical: true)
+      .onAppear {
+        // 回到会话页时须重新核实本机模型，不沿用上次检查成功的副本。
+        if !desk.busy {
+          desk.info = nil
+          desk.refresh()
+        }
+      }
+      .sheet(isPresented: $model.demo.configuring) {
+        DemoSessionSetup(replacing: configured, submit: model.configureDemo)
+      }
+      .onDisappear {
+        model.demo.configuring = false
+        model.demo.cancel()
+      }
+    }
+
+    private var session: some View {
+      Panel("模拟交易会话") {
+        HStack {
+          Text(status?.title ?? "等待后台核实").font(.title2.weight(.semibold))
+          Spacer()
+          if let name = status?.model {
+            Tag(name: name, tint: Style.violet)
+          }
+        }
+        if status?.canPause != true && status?.state != .finishing {
+          Picker("运行模式", selection: $model.demo.mode) {
+            ForEach(DemoSessionControls.Mode.allCases, id: \.self) { mode in
+              Text(mode.rawValue).tag(mode)
+            }
+          }.pickerStyle(.menu).frame(maxWidth: 350, alignment: .leading)
+            .disabled(model.disabled || status?.processing == true)
+            .accessibilityIdentifier("demo.mode")
+        }
+        HStack(spacing: 10) {
+          if status?.canPause == true {
+            Button("暂停会话") { model.pauseDemo() }
+              .buttonStyle(.borderedProminent).accessibilityIdentifier("demo.pause")
+          } else {
+            Button(action == .experiment ? "启动模拟实验…" : (resuming ? "继续…" : "启动…")) {
+              prepare(action)
+            }
+            .buttonStyle(.borderedProminent).disabled(!ready)
+            .accessibilityIdentifier("demo.start")
+          }
+          Button(status?.state == .finishing ? "收尾中" : "结束…") { prepare(.end) }
+            .buttonStyle(.borderedProminent).tint(Style.loss).disabled(status?.canEnd != true)
+            .accessibilityIdentifier("demo.end")
+          Spacer()
+          Button("模拟盘观察") { model.page = .demoObserve }
+        }.controlSize(.large).disabled(model.busy)
+        if status?.experiment == true {
+          Label(
+            status?.matchesExperiment == true
+              ? "ProvMO 0.1 · 官方模拟实验 · 仅虚拟资金" : "实验契约或模拟环境待核实",
+            systemImage: "flask"
+          )
+          .font(.headline).foregroundStyle(Style.violet)
+          if let message = status?.currentExperimentMessage {
+            Text("最近实验记录 · " + message).fontWeight(.medium).fixedSize(
+              horizontal: false, vertical: true)
+          }
+        } else if action == .experiment && status?.canPause != true {
+          Label("仅此模式允许自动模拟委托。须核验实验契约并单独确认。", systemImage: "flask")
+            .font(.callout).foregroundStyle(Style.violet)
+        } else {
+          Label("专户观察和历史复算均不提交委托", systemImage: "lock")
+            .font(.callout).foregroundStyle(.secondary)
+        }
+        if let status {
+          if let account = status.account, status.verified, status.source == .official {
+            DemoHome(status: status, account: account)
+          }
+          VStack(alignment: .leading, spacing: 4) {
+            Text(
+              status.source.title + " · 本机同步 " + DemoSessionStatus.eventTime(model.demo.snapshotAt))
+            if let stamp = status.lastAccountAt, stamp > 0 {
+              Text("上次专户回执 " + DemoSessionStatus.eventTime(stamp))
+            }
+          }.font(.callout.monospacedDigit()).foregroundStyle(.secondary)
+        }
+        DemoRunExport(status: status, load: { try await Client().demoObserve($0) })
+          .id(status?.runExportID)
+        if let text = model.demoProgress {
+          HStack {
+            ProgressView().controlSize(.small)
+            Text(text)
+          }
+        } else if let issue = model.demo.fault ?? status?.problem {
+          Label(issue.guidance, systemImage: "exclamationmark.triangle.fill")
+            .foregroundStyle(Style.loss)
+        } else {
+          Text(guidance).foregroundStyle(.secondary)
+        }
+      }
+    }
+
+    private var guidance: String {
+      guard let status else {
+        return model.connected
+          ? "未取得最新模拟盘状态。请刷新，并检查应用与后台版本。"
+          : "会话默认暂停。请连接本机后台以核实状态，断开窗口无法确认交易所的委托结果。"
+      }
+      if status.source == .fixture { return "当前为离线测试数据，所有模拟盘操作已停用。" }
+      if status.processing { return "本机后台正在核验，请等待结果，无需重复提交。" }
+      if status.state == .finishing {
+        if status.experiment == true && status.verified && status.matchesExperiment {
+          return "收尾中 · 停止新增，继续按实验退出条件监测本会话余仓并核对回执。无未决事项后结束。"
+        }
+        return status.verified
+          ? "收尾中 · 持续核对剩余持仓、挂单及保护状态。确认空仓且没有未决事项后自动结束。不会代为平仓。"
+          : "收尾尚未完成。请验证原专户，核实挂单与持仓。"
+      }
+      if status.state == .ended { return "本次会话已结束。记录保存在「模拟盘观察」。再次启动前请验证连接。" }
+      if status.experiment == true && status.state != .paused {
+        if !status.matchesExperiment { return "实验契约不匹配，请暂停并核对本机版本和专户。" }
+        if !status.verified || status.state == .blocked {
+          return "实验受限，请核对专户原委托、持仓与保护。勿重复提交。"
+        }
+        if status.pending == true { return "正在核对原委托与逐笔成交，未确认前不重复提交。" }
+        if status.hasPosition == true { return "持续核对已有仓位和保护状态。请在「模拟盘观察」查看回执。" }
+        return "请在「模拟盘观察」查看预测、方向与回执。没有合格信号时保持等待。"
+      }
+      if status.experiment == true && status.state == .paused && status.unresolved {
+        return "实验已暂停。请在欧易模拟盘核对持仓、保护、挂单及未决回执。"
+      }
+      if status.unresolved {
+        return status.verified
+          ? "专户有委托或持仓。仅观察并核对，退出规则未获验证，不会接管或撤销。"
+          : "上次有未决记录。请验证原专户，核对委托、持仓及保护。"
+      }
+      if status.state == .observing {
+        return "当前仅观察专户。要运行模拟实验，请先结束本次观察，重新验证专户后选择「官方模拟实验」并确认。"
+      }
+      if status.researchOnly {
+        return "已记录历史样本复算。此模式不执行自动模拟委托。"
+      }
+      if status.state == .running {
+        return "请在「模拟盘观察」查看决策和回执。暂停仅停止新增委托，未决委托和持仓仍需核对。"
+      }
+      if status.state == .blocked { return "会话受限，请先核对未决委托、实际仓位、保护及风险记录。" }
+      if status.configured == nil { return "后台尚未报告凭据状态。请核对本机版本并刷新。" }
+      if !configured { return "先设置模拟盘 API。验证通过后自动监测专户，模型需单独确认。" }
+      if !status.verified { return "已保存凭据。请先验证模拟专户身份、权限及连接。" }
+      if action == .monitor { return "启动后记录专户变化。仅选择官方模拟实验并确认后才可能发出模拟委托。" }
+      if !model.modelReady { return "请在 ProvMO 页面安装并核对 0.1。未核准前可选择「仅观察专户」。" }
+      if action == .experiment {
+        if !status.matchesExperiment { return "未核实实验契约，请检查应用和本机后台版本并重新验证专户。" }
+        if status.startedAt != nil && status.experiment != true {
+          return "请先结束当前会话，再验证专户并选择官方模拟实验。"
+        }
+        if !ready { return "实验尚未就绪，请刷新并核对专户、挂单、持仓及保护状态。" }
+        return "启动后立即记录专户并等待每日预测窗口。仅在信号及风控核验通过后尝试模拟委托，不承诺收益。"
+      }
+      if !ready { return "启动条件尚未满足。请核对模拟专户、模型用途和后台检查结果。" }
+      return "启动后持续记录专户变化，另行复算历史样本。暂停研究后仍会刷新专户。"
+    }
+
+    private var connection: some View {
+      Panel("1   模拟盘 API", "欧易全球站 · 独立标准模拟子账户") {
+        Label(connectionTitle, systemImage: configured ? "key.fill" : "key")
+          .fontWeight(.medium)
+        if let stamp = status?.verifiedAt, stamp > 0 {
+          Text("上次核验 " + DemoSessionStatus.eventTime(stamp))
+            .foregroundStyle(.secondary).font(.callout.monospacedDigit())
+        }
+        Text("凭据只保存在这台 Mac 的钥匙串。验证只读，不发起委托。")
+          .foregroundStyle(.secondary)
+        if status?.sessionId != nil && status?.state != .ended {
+          Text("更换或删除前请先结束会话。").foregroundStyle(.secondary)
+        }
+        HStack {
+          if configured {
+            Button("验证连接") { model.verifyDemo() }
+              .disabled(status?.canVerify != true)
+            Button("更换…") { model.demo.configuring = true }
+              .disabled(status?.canEdit != true)
+            Button("删除…", role: .destructive) { prepare(.delete) }
+              .disabled(status?.canEdit != true)
+          } else {
+            Button("设置模拟盘 API…") { model.demo.configuring = true }
+              .buttonStyle(.borderedProminent).disabled(status?.canEdit != true)
+              .accessibilityIdentifier("demo.configure")
+          }
+        }.disabled(model.disabled)
+      }
+    }
+
+    private var connectionTitle: String {
+      guard let status else { return "配置待核实" }
+      if status.source == .fixture { return "离线测试" }
+      if status.state == .checking { return "正在验证" }
+      if status.configured == nil { return "配置待核实" }
+      if !configured { return "尚未配置" }
+      if status.verified && status.source == .official && model.demo.fault == nil
+        && status.problem == nil
+      {
+        return "模拟专户已验证"
+      }
+      return "已保存 · 待验证"
+    }
+
+    private var selection: some View {
+      Panel("2   模型与用途", "按所选运行模式验证本机版本") {
+        HStack {
+          Text("本机版本").foregroundStyle(.secondary)
+          Spacer()
+          Text(version).fontWeight(.medium)
+        }
+        Text("ProvMO 0.1 原包保留历史用途。官方模拟实验须另验专用契约并由你主动确认。")
+          .foregroundStyle(.secondary)
+        Button("查看模型与版本") { model.page = .provmo }
+      }
+    }
+
+    private var version: String {
+      if desk.busy { return "正在核对…" }
+      if desk.info?.damaged == true { return "校验未通过" }
+      guard desk.info != nil else { return "未核实" }
+      return desk.current.map { "ProvMO " + $0.manifest.version } ?? "未安装"
+    }
+
+    private func prepare(_ action: DemoSessionControls.Action) {
+      model.demo.prepare(action, at: model.now, modelReady: model.modelReady)
+    }
+  }
+
+  @MainActor extension ConsoleView {
+    func demoConfirmation(_ proposal: DemoSessionControls.Confirmation) -> Alert {
+      let title: String
+      let detail: String
+      let button: String
+      switch proposal.action {
+      case .monitor:
+        title = "启动专户观察？"
+        detail = "立即记录虚拟权益、持仓和未决事项。当前仅观察专户，不调用模型或提交委托。"
+        button = "启动观察"
+      case .start:
+        let resuming = model.demoStatus?.state == .paused && model.demoStatus?.model != nil
+        title = resuming ? "继续研究观察？" : "启动专户观察和历史复算？"
+        detail = "核对模拟专户后，使用 ProvMO 0.1 复算历史数据。不会提交委托。暂停研究后仍会刷新专户。"
+        button = resuming ? "确认继续" : "确认启动"
+      case .experiment:
+        title = "启动 ProvMO 0.1 官方模拟实验？"
+        detail = """
+          仅限欧易模拟专户虚拟资金。启动即记录专户，不强制成交。
+          每日 UTC 23:00 至次日 00:00 核实 25 根已确认小时线，预测未来 24 小时。上涨概率高于 50% 做多，低于 50% 做空，相等观望。
+          零点后 5 分钟内只尝试一次 BTC-USDT-SWAP 最小张数逐仓 IOC。沿用 1–10 倍杠杆，不加仓，核验失败跳过。
+          本机约 1% 止损，交易所约 2% 标记价兜底止损。目标期结束或保护不足时仅减本会话余仓。结束键停止新增，继续监测退出，不强制清仓。暂停或断网须自行核对专户。
+          我确认本人非商业使用，所在地区允许，接受 OKX 数据用途限制和未经验证的实验风险。无盈利承诺。
+          """
+        button = "接受并启动模拟实验"
+      case .end:
+        title = "结束本次模拟会话？"
+        detail =
+          model.demoStatus?.experiment == true
+          ? "停止新增，继续监测本会话退出条件并同步回执。结束操作不强制平仓，确认无仓及无未决事项后才结束。"
+          : "立即停止新增，继续核对持仓、保护及未决回执。确认空仓且无待处理事项后结束。不会代为撤单或平仓。"
+        button = "开始收尾"
+      case .delete:
+        title = "从本机删除模拟盘凭据？"
+        detail = "只移除本机模拟交易钥匙串条目。不会撤销欧易 API、取消委托或删除历史记录。"
+        button = "从本机删除"
+      }
+      return Alert(
+        title: Text(title), message: Text(detail),
+        primaryButton: proposal.action == .delete || proposal.action == .experiment
+          ? .destructive(Text(button)) { model.confirmDemo(proposal) }
+          : .default(Text(button)) { model.confirmDemo(proposal) },
+        secondaryButton: .cancel(Text("取消")) { model.demo.cancel() })
+    }
+  }
+#endif

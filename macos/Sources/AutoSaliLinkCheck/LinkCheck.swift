@@ -5,12 +5,26 @@ import Foundation
 @main
 struct LinkCheck {
   static func main() async throws {
-    guard CommandLine.arguments.count == 2 else { throw ClientError.mismatch }
+    let fixture = CommandLine.arguments.count == 3 && CommandLine.arguments.last == "--fixture"
+    guard CommandLine.arguments.count == 2 || fixture else { throw ClientError.mismatch }
     let directory = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
     guard directory.lastPathComponent.hasPrefix("link-"),
       FileManager.default.fileExists(atPath: directory.appendingPathComponent("test-only").path)
     else { throw ClientError.mismatch }
     let client = Client(directory: directory)
+    if fixture {
+      let observation = try await client.demoObserve(DemoObserveQuery())
+      guard let session = observation.session, session.source == .fixture,
+        observation.curve.last?.available == "8500", observation.positions?.isEmpty == true
+      else { throw ClientError.mismatch }
+      let summary = try await DemoResearch.save(
+        session: session, to: directory.appendingPathComponent("fixture.jsonl")
+      ) { try await client.demoObserve($0) }
+      guard summary.fills == 0, summary.labels == 0, summary.count == observation.events.count
+      else { throw ClientError.mismatch }
+      print("已核对模拟盘观察、账户夹具及本机脱敏导出")
+      return
+    }
     func state() async throws -> Snapshot {
       guard let data = try await client.request(.snapshot).data,
         !data.orderAccess, data.accountRequested == false, data.checks?.count == 7
@@ -29,6 +43,16 @@ struct LinkCheck {
       }
     }
     let before = try await state()
+    guard let demo = before.demo, demo.source == .local, demo.state == .idle,
+      demo.configured == false, demo.canStart == false, !demo.verified, demo.orderAccess == false,
+      let revision = demo.revision, revision.count == 32,
+      try await client.demoObserve(DemoObserveQuery()).sessions.isEmpty
+    else { throw ClientError.mismatch }
+    do {
+      try await client.demoSession(.start, revision: revision)
+      throw ClientError.mismatch
+    } catch DemoSessionFault.conflict {}
+    print("已核对专户默认状态、观察空态和未配置拒绝启动")
     guard before.versions.isEmpty && before.positions.isEmpty && before.drill == nil
     else { throw ClientError.mismatch }
     _ = try await client.request(.save(Parameters()))

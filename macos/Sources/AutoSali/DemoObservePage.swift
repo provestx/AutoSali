@@ -1,0 +1,565 @@
+#if os(macOS)
+  import AppKit
+  import AutoSaliCore
+  import Charts
+  import Combine
+  import SwiftUI
+  import UniformTypeIdentifiers
+
+  private enum DemoTime {
+    static let clock: DateFormatter = {
+      let result = DateFormatter()
+      result.locale = Locale(identifier: "en_US_POSIX")
+      result.timeZone = TimeZone(secondsFromGMT: 0)
+      result.dateFormat = "yyyy-MM-dd HH:mm:ss.SSS"
+      return result
+    }()
+
+    static func stamp(_ ms: Int) -> String {
+      clock.string(from: Date(timeIntervalSince1970: Double(ms) / 1000))
+    }
+
+    static func age(_ ms: Int, at: Int) -> String {
+      guard at >= ms else { return "时钟待核实" }
+      let seconds = (at - ms) / 1000
+      if seconds < 60 { return "\(seconds) 秒" }
+      if seconds < 3600 { return "\(seconds / 60) 分 \(seconds % 60) 秒" }
+      return "\(seconds / 3600) 小时 \((seconds / 60) % 60) 分"
+    }
+  }
+
+  @MainActor private enum DemoExportPanel {
+    static func destination(start: Int) -> URL? {
+      let panel = NSSavePanel()
+      panel.title = "导出本机研究记录"
+      panel.message = "保存本次会话截至导出首批记录时的事件和到期标签，含虚拟金额，排除账户身份与凭据。仅供本机复盘，无 A13 独立评估资格。请选择本地非同步目录。"
+      panel.nameFieldStringValue = "AutoSali-研究-\(start).jsonl"
+      if let type = UTType(filenameExtension: "jsonl") { panel.allowedContentTypes = [type] }
+      return panel.runModal() == .OK ? panel.url : nil
+    }
+
+    static func save(
+      session: DemoObservation.Session, to file: URL,
+      load: @Sendable (DemoObserveQuery) async throws -> DemoObservation
+    ) async -> String {
+      guard file.lastPathComponent.lowercased() != "redacted-simulation.jsonl" else {
+        return "该文件名由 A13 独立评估保留。请用其他文件名保存本机复盘记录。"
+      }
+      do {
+        let result = try await DemoResearch.save(session: session, to: file, load: load)
+        return "已保存 \(result.count) 条记录，含 \(result.fills) 笔成交和 \(result.labels) 条到期标签。文件末行附清单和摘要。"
+      } catch {
+        return "未能导出。请核对本机后台和会话，选择本地非同步目录中的新文件名。"
+      }
+    }
+  }
+
+  @MainActor struct DemoRunExport: View {
+    let status: DemoSessionStatus?
+    let load: @Sendable (DemoObserveQuery) async throws -> DemoObservation
+    private final class Progress: ObservableObject {
+      @Published var exporting = false
+      @Published var notice: String?
+    }
+    @StateObject private var progress = Progress()
+
+    var body: some View {
+      VStack(alignment: .leading, spacing: 4) {
+        Button {
+          guard !progress.exporting, let id = status?.runExportID, let start = status?.startedAt,
+            let file = DemoExportPanel.destination(start: start)
+          else { return }
+          progress.exporting = true
+          progress.notice = "正在核对本次运行数据…"
+          Task {
+            defer { progress.exporting = false }
+            do {
+              let data = try await load(DemoObserveQuery(sessionId: id))
+              guard let session = data.session, session.id == id, session.source == .official
+              else { throw ClientError.mismatch }
+              progress.notice = await DemoExportPanel.save(session: session, to: file, load: load)
+            } catch {
+              progress.notice = "本次运行记录暂不可用，请检查本机后台或在模拟盘观察中核对。"
+            }
+          }
+        } label: {
+          Label("导出本次运行数据", systemImage: "square.and.arrow.down")
+        }
+        .accessibilityIdentifier("demo.export")
+        .disabled(progress.exporting || status?.runExportID == nil)
+        if let notice = progress.notice {
+          Text(notice).font(.callout).fixedSize(horizontal: false, vertical: true)
+        } else if status?.runExportID == nil {
+          Text("启动会话后可导出本机记录。").font(.caption).foregroundStyle(.secondary)
+        }
+      }
+    }
+  }
+
+  /// 本页只依赖一个读函数。切换会话、筛选或翻页时，过期请求不能覆盖新选择。
+  @MainActor struct DemoObservePage: View {
+    private struct RequestKey: Hashable {
+      let query: DemoObserveQuery
+      let revision: Int
+    }
+
+    private final class Replay: ObservableObject {
+      @Published var data: DemoObservation?
+      @Published var failed = false
+      @Published var selected = ""
+      @Published var kind: DemoObservation.Kind?
+      @Published var cursors: [Int] = []
+      @Published var search = ""
+      @Published var trace: String?
+      @Published var exporting = false
+      @Published var exportNotice: String?
+      @Published var loaded: DemoObserveQuery?
+      @Published var revision = 0
+      @Published var showChart = false
+
+      var request: RequestKey {
+        RequestKey(
+          query: DemoObserveQuery(
+            sessionId: selected.isEmpty ? nil : selected, kind: kind, before: cursors.last,
+            decisionId: trace),
+          revision: revision)
+      }
+
+      func select(_ id: String) {
+        selected = id
+        kind = nil
+        search = ""
+        trace = nil
+        exportNotice = nil
+        cursors = []
+      }
+    }
+
+    @StateObject private var replay = Replay()
+    let load: @Sendable (DemoObserveQuery) async throws -> DemoObservation
+
+    init(load: @escaping @Sendable (DemoObserveQuery) async throws -> DemoObservation) {
+      self.load = load
+    }
+
+    private func export(_ session: DemoObservation.Session) {
+      guard !replay.exporting, let file = DemoExportPanel.destination(start: session.startedAt)
+      else { return }
+      replay.exporting = true
+      replay.exportNotice = "正在核对并导出整个会话，筛选条件不影响导出范围。"
+      Task {
+        defer { replay.exporting = false }
+        replay.exportNotice = await DemoExportPanel.save(session: session, to: file, load: load)
+      }
+    }
+
+    private func refresh(_ request: RequestKey) async {
+      #if AUTOSALI_MAC_CHECK
+        // 独立外观验收不能接触用户的管理套接字。
+        replay.failed = true
+      #else
+        repeat {
+          do {
+            let data = try await load(request.query)
+            guard !Task.isCancelled, replay.request == request else { return }
+            replay.loaded = request.query
+            replay.data = data
+            replay.failed = false
+          } catch {
+            guard !Task.isCancelled, replay.request == request else { return }
+            replay.data = nil
+            replay.failed = true
+          }
+          guard request.query.sessionId == nil else { return }
+          do { try await Task.sleep(for: .seconds(10)) } catch { return }
+        } while !Task.isCancelled
+      #endif
+    }
+
+    var body: some View {
+      let key = replay.request
+      VStack(alignment: .leading, spacing: 16) {
+        HStack(alignment: .top) {
+          Heading(title: "模拟盘观察", detail: "只读 · 虚拟资金 · 时间统一为 UTC")
+          if replay.loaded == key.query, let session = replay.data?.session {
+            Button {
+              export(session)
+            } label: {
+              Label("导出本次运行数据", systemImage: "square.and.arrow.down")
+            }.disabled(replay.exporting)
+          }
+          Button {
+            replay.revision += 1
+          } label: {
+            Label("刷新记录", systemImage: "arrow.clockwise")
+          }
+        }
+        if let notice = replay.exportNotice {
+          Text(notice).font(.callout).fixedSize(horizontal: false, vertical: true)
+        }
+        if replay.failed {
+          Panel("暂时无法核实会话") {
+            Text("请检查本机后台与会话记录。连接恢复前不展示账户金额。")
+            if !replay.selected.isEmpty {
+              Button("返回最新会话") { replay.select("") }
+            }
+          }
+        } else if replay.loaded == key.query, let data = replay.data {
+          if let session = data.session {
+            sessionBar(data, session)
+            metrics(data)
+            Picker("观察内容", selection: $replay.showChart) {
+              Text("决策与时间线").tag(false)
+              Text("持仓与虚拟资金").tag(true)
+            }.pickerStyle(.segmented).labelsHidden().frame(maxWidth: 360)
+            if replay.showChart {
+              DemoFundsChart(data: data).id(session.id)
+              holdings(data)
+            } else {
+              if let decision = data.decision, replay.trace == nil {
+                Panel("最近一次判断", "模型研究输出不代表委托。执行结果以单独的模拟盘回执为准。") {
+                  DemoEventRow(event: decision, featured: true)
+                  if let id = decision.decisionId {
+                    Button("追踪此决策的委托与成交") { trace(session.id, id) }
+                  }
+                }
+              } else if replay.trace == nil {
+                Panel("尚无决策记录") {
+                  Text("本会话没有可核对的信号、模型输出或未执行原因。").foregroundStyle(.secondary)
+                }
+              }
+              timeline(data, session)
+            }
+          } else {
+            ContentUnavailableView(
+              "暂无模拟盘会话", systemImage: "clock.arrow.circlepath",
+              description: Text("在模拟盘设置中核验专户并手动启动。这里将按会话展示决策和回执。"))
+          }
+        } else {
+          ProgressView("正在读取本机记录…").controlSize(.small)
+        }
+      }
+      .task(id: key) { await refresh(key) }
+    }
+
+    private func trace(_ session: String, _ decision: String) {
+      replay.select(session)
+      replay.trace = decision
+    }
+
+    private func sessionBar(_ data: DemoObservation, _ session: DemoObservation.Session)
+      -> some View
+    {
+      VStack(alignment: .leading, spacing: 9) {
+        HStack {
+          Menu {
+            Button("跟随最新会话") { replay.select("") }
+            Divider()
+            ForEach(data.sessions) { item in
+              Button("\(DemoTime.stamp(item.startedAt)) · \(item.id.prefix(8)) · \(item.status)") {
+                replay.select(item.id)
+              }
+            }
+          } label: {
+            Label(
+              (replay.selected.isEmpty ? "最新会话" : "会话复盘") + " · " + String(session.id.prefix(8)),
+              systemImage: "clock.arrow.circlepath")
+          }.fixedSize().help("选择最近 100 个会话中的一个，仅查看已记录的数据")
+          Tag(
+            name: session.source.title,
+            tint: session.source == .official ? Style.teal : Style.violet)
+          Tag(name: "记录状态 · " + session.status, tint: .secondary)
+          Spacer(minLength: 0)
+        }
+        Text("开始 \(DemoTime.stamp(session.startedAt))    模型 \(session.model ?? "未记录")")
+        Text(
+          "最近事件 \(DemoTime.stamp(session.lastAt))    距查询 \(DemoTime.age(session.lastAt, at: data.at))"
+        )
+        if !replay.selected.isEmpty {
+          Label("正在复盘指定会话，自动刷新已暂停。", systemImage: "pause.circle")
+            .foregroundStyle(Style.violet)
+        }
+      }
+      .font(.callout.monospacedDigit()).foregroundStyle(.secondary)
+    }
+
+    private func metrics(_ data: DemoObservation) -> some View {
+      let balance = data.curve.last
+      return VStack(alignment: .leading, spacing: 8) {
+        LazyVGrid(
+          columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: 3), spacing: 12
+        ) {
+          Metric(name: "虚拟权益", value: balance?.equity ?? "—", caption: "USDT · 账户快照")
+          Metric(name: "可用余额", value: balance?.available ?? "—", caption: "USDT")
+          Metric(
+            name: "浮动盈亏", value: balance?.upl ?? "—", caption: "USDT · 未实现",
+            tint: balance?.upl?.hasPrefix("-") == true ? Style.loss : .primary)
+        }
+        if let balance {
+          Text("账户快照 \(DemoTime.stamp(balance.at))    距查询 \(DemoTime.age(balance.at, at: data.at))")
+          if let updated = balance.balanceAt {
+            Text("余额更新 \(DemoTime.stamp(updated))    距查询 \(DemoTime.age(updated, at: data.at))")
+          }
+        } else {
+          Text("尚无已核实的账户快照。缺失读数显示为「—」。")
+        }
+      }.font(.caption).foregroundStyle(.secondary)
+    }
+
+    private func holdings(_ data: DemoObservation) -> some View {
+      Panel("持仓快照", "仅显示已核实的净持仓，价格和浮动盈亏单位为 USDT。") {
+        if let current = data.curve.last {
+          Text(
+            "普通挂单 \(current.openOrders.map(String.init) ?? "—")    策略挂单 \(current.stops.map(String.init) ?? "—")    挂单数量不能证明止损已覆盖余仓。"
+          )
+          .font(.callout).foregroundStyle(.secondary)
+        }
+        if let positions = data.positions, let stamp = data.positionsAt {
+          Text(DemoTime.stamp(stamp)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+          if positions.isEmpty {
+            Text("该时点的快照确认为空仓。")
+          } else {
+            ForEach(positions) { position in
+              VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                  Tag(name: position.net.hasPrefix("-") ? "空" : "多", tint: Style.violet)
+                  Text(position.symbol).fontWeight(.semibold)
+                  Text("净持仓 \(position.net) 张")
+                }
+                Text(
+                  "均价 \(position.average ?? "—")   标记价 \(position.mark ?? "—")   浮动盈亏 \(position.upl ?? "—")"
+                )
+                .foregroundStyle(.secondary)
+                Text(
+                  "已实现损益 \(position.realizedPnl ?? "—")   手续费 \(position.fee ?? "—")   资金费 \(position.fundingFee ?? "—")"
+                )
+                .foregroundStyle(.secondary)
+                if let updated = position.updatedAt {
+                  Text("持仓更新 \(DemoTime.stamp(updated))").font(.caption).foregroundStyle(.secondary)
+                }
+              }.monospacedDigit().textSelection(.enabled)
+            }
+          }
+        } else {
+          Text("尚无已核实的持仓数据。委托与成交记录不能确认当前余仓。").foregroundStyle(.secondary)
+        }
+      }
+    }
+
+    private func timeline(_ data: DemoObservation, _ session: DemoObservation.Session) -> some View
+    {
+      let events = data.events.filter { $0.matches(replay.search) }
+      return Panel("会话时间线", "按落账顺序从新到旧。展开记录可核对编号、时间及费用。") {
+        if let id = replay.trace {
+          HStack {
+            Text("追踪决策 \(id.prefix(12)) · 只列出已关联的事件")
+            Spacer()
+            Button("结束追踪") { replay.select(session.id) }
+          }
+        }
+        HStack {
+          Menu(replay.kind?.title ?? "全部事件") {
+            Button("全部事件") {
+              replay.kind = nil
+              replay.cursors = []
+            }
+            ForEach(DemoObservation.Kind.allCases, id: \.self) { kind in
+              Button(kind.title) {
+                replay.kind = kind
+                replay.cursors = []
+              }
+            }
+          }.fixedSize()
+          TextField("在本页查合约、编号或原因", text: $replay.search)
+            .textFieldStyle(.roundedBorder)
+          Button("较新") { _ = replay.cursors.popLast() }.disabled(replay.cursors.isEmpty)
+          Button("较早") {
+            guard let last = data.events.last else { return }
+            replay.selected = session.id
+            replay.cursors.append(last.id)
+          }.disabled(!data.more)
+        }
+        if events.isEmpty {
+          Text(replay.search.isEmpty ? "此筛选下尚无记录。" : "本页未匹配，可调整关键词或翻页。")
+            .foregroundStyle(.secondary)
+        }
+        ForEach(events) { event in
+          Divider()
+          DemoEventRow(event: event)
+          if replay.trace == nil, let id = event.decisionId {
+            Button("追踪关联事件") { trace(session.id, id) }.buttonStyle(.link)
+          }
+        }
+      }
+    }
+  }
+
+  private struct DemoEventRow: View {
+    let event: DemoObservation.Event
+    var featured = false
+
+    private var icon: String {
+      switch event.kind {
+      case .decision: return "point.3.connected.trianglepath.dotted"
+      case .order: return "doc.text"
+      case .fill: return "checkmark.circle"
+      case .account: return "chart.xyaxis.line"
+      case .risk: return "exclamationmark.triangle"
+      case .session: return "clock"
+      }
+    }
+
+    private var summary: some View {
+      VStack(alignment: .leading, spacing: 7) {
+        HStack(alignment: .firstTextBaseline, spacing: 9) {
+          Label(event.title, systemImage: icon).fontWeight(.semibold)
+            .foregroundStyle(event.kind == .risk ? Style.amber : Color.primary)
+          if let symbol = event.symbol { Text(symbol).font(.callout) }
+          Spacer(minLength: 0)
+          Tag(name: event.source.title, tint: event.source == .official ? Style.teal : Style.violet)
+        }
+        Text(event.detail).fixedSize(horizontal: false, vertical: true)
+        Text("记录 \(DemoTime.stamp(event.at))")
+          .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+      }
+    }
+
+    private func facts(_ items: [DemoObservation.Event.Fact]) -> some View {
+      ForEach(Array(items.enumerated()), id: \.offset) { pair in
+        HStack(alignment: .firstTextBaseline, spacing: 14) {
+          Text(pair.element.label).foregroundStyle(.secondary).frame(
+            width: 128, alignment: .leading)
+          Text(pair.element.value).monospacedDigit().fixedSize(horizontal: false, vertical: true)
+        }
+      }.font(.callout).textSelection(.enabled)
+    }
+
+    private var details: some View {
+      VStack(alignment: .leading, spacing: 8) {
+        if let at = event.originAt {
+          Text((event.kind == .decision ? "样本或信号时刻  " : "成交时刻  ") + DemoTime.stamp(at))
+            .monospacedDigit()
+        }
+        facts(event.facts.filter { !featured || !$0.isHeadline })
+      }.font(.callout).padding(.top, 5).textSelection(.enabled)
+    }
+
+    var body: some View {
+      if featured {
+        VStack(alignment: .leading, spacing: 9) {
+          summary
+          facts(event.facts.filter(\.isHeadline))
+          DisclosureGroup("模型、输入窗口与时间明细") { details }
+        }
+      } else if event.facts.isEmpty && event.originAt == nil {
+        summary
+      } else {
+        DisclosureGroup {
+          details
+        } label: {
+          summary
+        }
+      }
+    }
+  }
+
+  private struct DemoFundsChart: View {
+    let data: DemoObservation
+
+    private final class Selection: ObservableObject {
+      @Published var measure = DemoObservation.Measure.equity
+      @Published var symbol = ""
+      @Published var highlight: Date?
+    }
+    @StateObject private var choice = Selection()
+
+    var body: some View {
+      let symbols = data.symbols
+      let symbol = symbols.contains(choice.symbol) ? choice.symbol : (symbols.first ?? "")
+      let points = data.series(choice.measure, symbol: symbol.isEmpty ? nil : symbol)
+      let balance = data.curve.last
+      Panel("虚拟资金与持仓", "最近 240 个快照以内。权益变化可能包含资金划转，不能直接当作策略收益。") {
+        HStack {
+          Picker("曲线", selection: $choice.measure) {
+            ForEach(DemoObservation.Measure.allCases, id: \.self) { measure in
+              Text(measure.rawValue).tag(measure)
+            }
+          }.pickerStyle(.segmented).labelsHidden().fixedSize()
+          if choice.measure == .position && !symbols.isEmpty {
+            Picker("合约", selection: Binding(get: { symbol }, set: { choice.symbol = $0 })) {
+              ForEach(symbols, id: \.self) { Text($0).tag($0) }
+            }.labelsHidden().fixedSize()
+          }
+          Spacer()
+        }
+        if points.isEmpty {
+          Label("没有可绘制的\(choice.measure.rawValue)记录。", systemImage: "chart.xyaxis.line")
+            .foregroundStyle(.secondary).frame(maxWidth: .infinity, minHeight: 110)
+        } else {
+          plot(points)
+        }
+        Divider()
+        Text(
+          "持仓已实现损益 \(balance?.realizedPnl ?? "—")    手续费 \(balance?.fees ?? "—")    资金费 \(balance?.fundingFee ?? "—")    USDT"
+        )
+        .monospacedDigit().textSelection(.enabled)
+        Text("以上为当前持仓期间的累计值，未记录显示「—」。请勿与逐笔费用重复相加。展开成交记录可核对扣费、返佣和滑点估算。")
+          .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+      }
+      .onChange(of: choice.measure) { _, _ in choice.highlight = nil }
+      .onChange(of: choice.symbol) { _, _ in choice.highlight = nil }
+    }
+
+    private func plot(_ points: [DemoObservation.Point]) -> some View {
+      let low = points.map(\.y).min() ?? 0
+      let high = points.map(\.y).max() ?? 0
+      let pad = max(0.000001, abs(high) * 1e-9, (high - low) * 0.12)
+      let color = choice.measure == .equity ? Style.teal : Style.violet
+      let selected = choice.highlight.flatMap { date in
+        points.min { abs($0.date.timeIntervalSince(date)) < abs($1.date.timeIntervalSince(date)) }
+      }
+      return VStack(alignment: .leading, spacing: 10) {
+        if let point = selected ?? points.last {
+          Text(
+            "\(DemoTime.stamp(point.id))    \(choice.measure.rawValue)  \(point.exact) \(choice.measure.unit)"
+          )
+          .monospacedDigit().textSelection(.enabled)
+        }
+        if points.count == 1 {
+          Text("仅有一个已核实时点，暂不绘制趋势。").foregroundStyle(.secondary)
+        } else {
+          Chart {
+            ForEach(points) { point in
+              LineMark(
+                x: .value("时间", point.date), y: .value(choice.measure.rawValue, point.y),
+                series: .value("连续区段", point.segment)
+              )
+              .foregroundStyle(color).lineStyle(StrokeStyle(lineWidth: 2, lineJoin: .round))
+              PointMark(x: .value("时间", point.date), y: .value(choice.measure.rawValue, point.y))
+                .symbolSize(10).foregroundStyle(color)
+            }
+            if let selected {
+              RuleMark(x: .value("选中", selected.date)).foregroundStyle(.secondary.opacity(0.4))
+              PointMark(x: .value("选中", selected.date), y: .value("读数", selected.y))
+                .symbolSize(52).foregroundStyle(color)
+            }
+          }
+          .chartYScale(domain: (low - pad)...(high + pad))
+          .chartYAxis { AxisMarks(position: .leading, values: .automatic(desiredCount: 5)) }
+          .chartXAxis {
+            AxisMarks(values: .automatic(desiredCount: 4)) { mark in
+              AxisGridLine()
+              AxisValueLabel {
+                if let date = mark.as(Date.self) {
+                  Text(String(DemoTime.clock.string(from: date).dropFirst(5).prefix(14)))
+                }
+              }
+            }
+          }
+          .chartXSelection(value: $choice.highlight).frame(height: 190)
+          .accessibilityLabel(choice.measure.rawValue + "，单位" + choice.measure.unit)
+        }
+      }
+    }
+  }
+#endif
