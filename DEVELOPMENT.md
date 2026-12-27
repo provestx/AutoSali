@@ -1,10 +1,10 @@
-# 开发进度 · 0.5.3 本地候选
+# 开发进度 · 0.5.3 私有模型更新
 
-在 [0.5.2](https://github.com/provestx/AutoSali/commit/cdc9493ed6ca60661d05a81fb0010bb8bf06592d) 上独立验证私有模型通道。模型包仍来自已签名主线，版本与用户确认保持不变。见[用户操作与授权范围](docs/ProvMO.md)、[两种环境的验证区别](docs/验收记录.md)。此分支没有发布软件、修改仓库可见性或改动 ProvMO、策略和交易权限。
+在 [0.5.2](https://github.com/provestx/AutoSali/commit/cdc9493ed6ca60661d05a81fb0010bb8bf06592d) 上独立验证私有模型通道。模型包仍来自已签名主线，版本与用户确认保持不变。见[用户操作与授权范围](docs/ProvMO.md)、[两种环境的验证区别](docs/验收记录.md)。未修改 ProvMO、策略和交易权限。正式版本须符合[发布约定](docs/更新与迁移.md)。
 
 为 Git、GitHub API 和资产读取加入共享的重试预算。只允许重新执行可以丢弃结果的只读操作。下载期间发生重试时，返回前再次核对签名提交和文件树。版本或摘要变化必须重新确认。手动检查、验证权限和确认下载各自独立。回归入口为 `python -I -m pytest -q tests/test_read_retry.py tests/test_model_source.py`。
 
-补充 `~/.local/bin/gh` 的固定路径查找。授予模型读取权限前先查询专用钥匙串，仅在系统明确返回条目不存在时选择 gh。软件 API 的备用 CLI 入口复用相同的路径和环境检查。回归入口为 `python -I -m pytest -q tests/test_github_cli.py`。本轮只交付本地候选和只读工具，前一轮的 DMG 不含此修复。
+补充 `~/.local/bin/gh` 的固定路径查找。授予模型读取权限前先查询专用钥匙串，仅在系统明确返回条目不存在时选择 gh。软件 API 的备用 CLI 入口复用相同的路径和环境检查。回归入口为 `python -I -m pytest -q tests/test_github_cli.py`。Mac 上已用原版 0.5.2 的本地 Python 环境读取 0.5.3 候选代码，经已授权的 gh 完成私有包下载与校验，四次断连后恢复。只读核验未安装或切换模型。UI 及正式发布后的线上升级另验。
 
 # 开发进度 · 0.5.2
 
