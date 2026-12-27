@@ -337,7 +337,7 @@ def test_git_recovers_both_main_and_tag(tmp_path, github_record, monkeypatch, de
 
     repo = tmp_path / "source"
     repo.mkdir()
-    write_files(repo, release("0.5.4"))
+    write_files(repo, release("0.5.5"))
     for step in (["init", "-b", "main"], ["add", "."], ["commit", "-m", "local fixture"]):
         subprocess.run(
             ["git", "-c", "user.name=fixture", "-c", "user.email=qa@localhost", *step],
@@ -360,4 +360,4 @@ def test_git_recovers_both_main_and_tag(tmp_path, github_record, monkeypatch, de
 
     monkeypatch.setattr(delivery.subprocess, "run", git)
     offer = delivery.fetch("software")
-    assert offer["version"] == "0.5.4" and delays == [0.5, 0.5] and len(attempted) == 4
+    assert offer["version"] == "0.5.5" and delays == [0.5, 0.5] and len(attempted) == 4

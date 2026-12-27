@@ -1,13 +1,15 @@
 """本机双通道更新。软件并排安装，模型只切换本机离线副本，两者均不启动下载的代码。"""
 
+import fcntl
 import json
 import os
 import re
 import socket
 import subprocess
+import sys
 import tempfile
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from uuid import uuid4
 
@@ -33,6 +35,7 @@ from autosali.store import select_path
 
 from .archive import SOFTWARE_PATHS
 from .delivery import fetch, verify_model_access
+from .incremental import SOURCE, SoftwarePlan, checked_files, software_version
 from .payload import (
     LEGACY_PIN,
     PIN,
@@ -47,6 +50,8 @@ from .payload import (
     sql_hashes,
     version,
 )
+from .reads import CHANGED
+from .runtime import prepare_release
 
 
 def atomic(path, data):
@@ -61,13 +66,39 @@ def atomic(path, data):
         tmp.unlink(missing_ok=True)
 
 
-def write_files(folder, files):
+def reuse_file(source, dest, data):
+    """写时复制或写入已核验的本地字节。绝不使用会连带修改旧版的硬链接。"""
+    if sys.platform == "darwin":
+        result = subprocess.run(
+            ["/bin/cp", "-c", "-X", "-P", source, dest],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            timeout=10,
+            check=False,
+        )
+        if result.returncode == 0:
+            require(not dest.is_symlink())
+            return
+        dest.unlink(missing_ok=True)
+    with dest.open("xb") as out:
+        if hasattr(fcntl, "FICLONE"):
+            with source.open("rb") as original, suppress(OSError):
+                fcntl.ioctl(out, fcntl.FICLONE, original.fileno())
+                return
+        out.write(data)
+
+
+def write_files(folder, files, *, prior=None, reused=()):
     for name, data in files.items():
         safe_name(name)
         dest = folder / name
         dest.parent.mkdir(parents=True, exist_ok=True)
-        with dest.open("xb") as f:
-            f.write(data)
+        if name in reused:
+            require(reused[name] == data, "复用文件与发布清单不符")
+            reuse_file(prior / name, dest, data)
+        else:
+            with dest.open("xb") as f:
+                f.write(data)
         dest.chmod(0o700 if name.endswith((".command", ".sh")) else 0o600)
 
 
@@ -77,18 +108,7 @@ def inventory(root):
     sums = root / "SHA256SUMS"
     files = {}
     if sums.is_file():
-        listing = read(sums, 512 * 1024)
-        for row in listing.decode().splitlines():
-            digest, path = row.split("  ", 1)
-            safe_name(path)
-            file = root / path
-            require(file.resolve().is_relative_to(root.resolve()) and not file.is_symlink())
-            require(
-                path not in files and sha(read(file)) == digest, "已安装文件发生变化，禁止自动回退"
-            )
-            files[path] = digest
-        require(set(files) >= {"pyproject.toml", "start.command", "uv.lock", "SOURCE_COMMIT.txt"})
-        return sha(listing)
+        return checked_files(root)[0]
     require((root / ".git").is_dir(), "当前目录缺少可信的版本清单")
 
     def git(*args):
@@ -174,6 +194,8 @@ class Manager:
             "legacy": (self.home / "legacy-storage").is_file(),
             "software": VERSION,
         }
+        if summary := self.state.get("softwareSummary"):
+            data["softwareSummary"] = summary
         for field in ("previousSoftware", "installed"):
             if target := self.state.get(field):
                 data[field] = target["version"]
@@ -276,7 +298,22 @@ class Manager:
         self.commit("model", "已切换离线研究副本", model=previous, previousModel=current)
         return "已恢复上一模型" if previous else "已撤销导入，保留本机副本供恢复"
 
-    def install(self, raw, pin, offer):
+    def software_plan(self):
+        """以当前版本和安装时登记的清单为基准，拒绝复用损坏或不属于本版的文件。"""
+        try:
+            if not (self.root / "SHA256SUMS").is_file():
+                return SoftwarePlan(inventory(self.root))
+            checksum, files = checked_files(self.root)
+            require(software_version(files["pyproject.toml"]) == VERSION)
+            require(re.fullmatch(rb"[0-9a-f]{40}\n", files[SOURCE]))
+            installed = self.state.get("installed")
+            if installed and installed["version"] == VERSION:
+                require(installed["hash"] == checksum)
+            return SoftwarePlan(checksum, files)
+        except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+            return SoftwarePlan()
+
+    def install(self, raw, pin, offer, *, plan=None):
         release, files = software(raw, pin, VERSION)
         require(
             release == offer["version"]
@@ -291,22 +328,36 @@ class Manager:
         )
         dest = self.root.parent / ("AutoSali-" + release)
         require(not os.path.lexists(dest), "目标目录已存在，未覆盖")
-        previous = {"version": VERSION, "path": str(self.root), "hash": inventory(self.root)}
+        previous = None
+        if plan is None or plan.baseline:
+            checksum = inventory(self.root)
+            require(plan is None or plan.baseline == checksum, "旧版文件已变化，请重新检查版本")
+            previous = {"version": VERSION, "path": str(self.root), "hash": checksum}
+        else:
+            self.progress("旧版未通过校验，已完整下载。保留原目录，不登记异常版本供回退")
         self.progress("正在备份并核对本机数据库")
         saved = snapshot(self.home)
         self.progress("正在写入独立目录并逐文件复验")
         with tempfile.TemporaryDirectory(dir=self.root.parent, prefix=".AutoSali-") as stage:
             source = private(Path(stage) / "data")
-            write_files(source, files)
+            write_files(source, files, prior=self.root, reused=plan.reused if plan else ())
             checksum = inventory(source)
             require(checksum == sha(files["SHA256SUMS"]))
             require(not os.path.lexists(dest), "目标目录已存在，未覆盖")
+            # 虚拟环境和 Swift 构建记录包含绝对路径。先就位，核验后才原子登记启动目标。
             source.rename(dest)
             try:
+                prepare_release(dest, release, self.progress)
+                require(inventory(dest) == checksum, "准备期间新版文件变化，未切换启动版本")
+                if previous:
+                    require(
+                        inventory(self.root) == previous["hash"], "准备期间旧版文件变化，请重新检查"
+                    )
                 self.commit(
                     "software",
                     f"已并排安装 {release} · 备份 {saved.name}",
                     previousSoftware=previous,
+                    softwareSummary=None,
                     installed={"version": release, "path": str(dest), "hash": checksum},
                 )
             except BaseException:
@@ -382,9 +433,19 @@ class Manager:
             return verify_model_access(progress=self.progress), None
         if op == "check":
             self.progress("正在核对 GitHub 发布提交和 SHA-256")
-            info = fetch(channel, progress=self.progress)
+            if channel == "software":
+                plan = self.software_plan()
+                info = fetch(channel, progress=self.progress, plan=plan)
+                values = {
+                    "softwareOffer": info,
+                    "softwareBase": plan.baseline,
+                    "softwareSummary": plan.summary,
+                }
+            else:
+                info = fetch(channel, progress=self.progress)
+                values = {"modelOffer": info}
             message = "已核对发布来源和摘要 · " + info["version"]
-            self.commit(channel, message, **{channel + "Offer": info})
+            self.commit(channel, message, **values)
             return message, info
         require(request.get("confirmed") is True, "请先确认本机操作")
         if op == "locate" and channel == "software":
@@ -423,6 +484,7 @@ class Manager:
             return (self.revert_model() if channel == "model" else self.revert_app()), None
         require(op == "install")
         offer = None
+        plan = None
         if request.get("file"):
             require(request.get("offer") is None, "请选择一种安装来源")
             self.progress("正在读取本机 ZIP")
@@ -444,11 +506,24 @@ class Manager:
                 and request.get("digest") in (None, pin),
                 "发布摘要缺失或不一致，请重新检查",
             )
+            self.progress("正在复核发布提交、下载并自动校验 SHA-256")
             if channel == "software":
                 require(version(offer["version"]) > version(VERSION), "已有相同或更高的软件版本")
-            self.progress("正在复核发布提交、下载并自动校验 SHA-256")
-            raw = fetch(channel, offer, progress=self.progress)
+                require(self.state.get("softwareOffer") == offer, CHANGED)
+                installed = self.state.get("installed")
+                require(
+                    not installed or version(installed["version"]) <= version(VERSION),
+                    "请先打开已安装的新版或回退",
+                )
+                plan = self.software_plan()
+                require(
+                    "softwareBase" in self.state and self.state["softwareBase"] == plan.baseline,
+                    "旧版文件已变化，请重新检查版本",
+                )
+                raw = fetch(channel, offer, progress=self.progress, plan=plan)
+            else:
+                raw = fetch(channel, offer, progress=self.progress)
         self.progress("正在核对 SHA-256、格式、用途和版本兼容性")
         if channel == "model":
             return self.import_model(raw, pin, offer=offer), None
-        return self.install(raw, pin, offer), None
+        return self.install(raw, pin, offer, plan=plan), None

@@ -6,11 +6,13 @@ import platform
 import socket
 import subprocess
 import time
+from uuid import uuid4
 
 from autosali.local import VERSION, managed
 from autosali.settings import Rejected
 from autosali.updates.manager import Manager, atomic, inventory
 from autosali.updates.payload import decode, read, require, sha, version
+from autosali.updates.runtime import run_step
 
 
 def next_release(home, root):
@@ -38,7 +40,7 @@ def app_hash(app):
     return sha(json.dumps(files, sort_keys=True).encode())
 
 
-def native_app(mac, *, cache):
+def native_app(mac, *, cache, release=VERSION):
     stamp = mac / ".build" / "desktop.json"
     arch = platform.machine()
     if cache and stamp.is_file():
@@ -49,7 +51,7 @@ def native_app(mac, *, cache):
                 app.parent.parent == stamp.parent
                 and app.parent.name.startswith("pack.")
                 and not app.parent.is_symlink()
-                and record["version"] == VERSION
+                and record["version"] == release
                 and record["arch"] == arch
                 and record["hash"] == app_hash(app)
                 and subprocess.run(
@@ -63,16 +65,22 @@ def native_app(mac, *, cache):
                 return app
         except (KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError):
             pass
-    print("正在构建并校验 AutoSali 原生应用…", flush=True)
+    print("启动阶段：构建和签名 Mac 界面（最多 300 秒）", flush=True)
     prior = set(mac.glob(".build/pack.*/AutoSali.app"))
-    subprocess.run(["/bin/bash", "Scripts/build-mac.sh"], cwd=mac, check=True)
+    run_step(
+        ["/bin/bash", "Scripts/build-mac.sh"],
+        mac,
+        300,
+        "原生应用构建或签名失败，请检查开发工具和可用空间",
+    )
     apps = set(mac.glob(".build/pack.*/AutoSali.app")) - prior
     require(len(apps) == 1, "无法确定本轮应用位置")
     app = apps.pop()
+    run_step(["/usr/bin/codesign", "--verify", "--strict", app], mac, 30, "原生应用签名校验失败")
     if cache:
         record = {
             "folder": app.parent.name,
-            "version": VERSION,
+            "version": release,
             "arch": arch,
             "hash": app_hash(app),
         }
@@ -80,10 +88,17 @@ def native_app(mac, *, cache):
     return app
 
 
-def wait_for_window(home, window, procs):
+def wait_for_window(home, window, procs, *, ready=None):
     """等待 open -W。退出时先让正在进行的更新或研究结束，绝不接管他人的服务。"""
+    deadline = time.monotonic() + 60
     while all(proc.poll() is None for proc in procs):
         code = window.poll()
+        if ready is not None:
+            if ready.is_file() and ready.stat().st_size == 5 and read(ready, 5) == b"ready":
+                print("启动阶段：管理窗口已显示", flush=True)
+                ready = None
+            elif code is not None or time.monotonic() >= deadline:
+                raise Rejected("未收到本轮管理窗口的就绪信号，请核对启动记录后重新打开")
         if code is None:
             time.sleep(0.4)
             continue
@@ -110,15 +125,18 @@ def wait_for_window(home, window, procs):
 
 
 def show(home, app, procs):
+    token = str(uuid4())
+    ready = home / "run" / ("window-" + token)
     window = subprocess.Popen(
-        ["/usr/bin/open", "-n", "-W", app],
+        ["/usr/bin/open", "-n", "-W", app, "--args", "--autosali-window=" + token],
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )
     try:
-        wait_for_window(home, window, procs)
+        wait_for_window(home, window, procs, ready=ready)
     finally:
+        ready.unlink(missing_ok=True)
         if window.poll() is None:
             # 只结束等待用的 open 进程。主动停止后台后，窗口仍可用于回退。
             window.terminate()

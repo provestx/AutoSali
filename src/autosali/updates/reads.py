@@ -12,7 +12,7 @@ import httpx
 
 from autosali.settings import Rejected
 
-NETWORK = "GitHub 网络连接中断或暂时不可用，请稍后重新检查。已安装的模型仍可离线使用"
+NETWORK = "GitHub 网络连接中断或暂时不可用，请稍后重试"
 RATE = "GitHub 请求受限，请等待配额恢复后重新检查"
 TLS = "无法验证 GitHub 的安全连接，请核对系统时间、证书和网络设置"
 ACCESS = "GitHub 仓库不可读，请核对 Git HTTPS 授权及 GitHub CLI 登录账户"
@@ -22,6 +22,14 @@ DELAYS = (0.5, 1.5)
 
 class ReadError(Rejected):
     """已脱敏的传输错误，不能改写成发布物或版本错误。"""
+
+
+class RetryableReadError(ReadError):
+    """限次只读重试已用完，未进入安装或状态切换。"""
+
+
+class PartialUnsupported(ReadError):
+    """服务器或 Git 明确不支持按对象获取，可改用完整读取。"""
 
 
 class InterruptedRead(Exception):
@@ -79,7 +87,7 @@ def command_failure(exc):
     """仅解析固定的本机 CLI 错误特征，诊断文字、URL 和请求信息均不外传。"""
     message = (exc.stderr or b"")[-8192:].lower()
     if b"couldn't find remote ref refs/tags/" in message:
-        raise Rejected("软件发布摘要缺失，请稍后重新检查") from None
+        raise ReadError("尚未找到本版的发布标签和发布摘要，请稍后重新检查") from None
     if re.search(rb"certificate|public key does not match|unknown ca", message):
         raise ReadError(TLS) from None
     if re.search(rb"rate limit|http 429|error: 429", message):
@@ -93,10 +101,18 @@ def command_failure(exc):
     if re.search(
         rb"ssl_error_syscall|\beof\b|unexpected disconnect|connection reset|timed out|"
         rb"failed to connect|could not resolve host|empty reply|gnutls recv error|"
-        rb"curl (18|28|52|55|56|92)\b|(?:http |error: )(408|500|502|503|504)\b",
+        rb"connection was aborted|connection closed|broken pipe|operation too slow|"
+        rb"curl (16|18|28|52|55|56|92)\b|(?:http |error: )(408|500|502|503|504)\b",
         message,
     ):
         raise InterruptedRead from None
+    if re.search(
+        rb"unadvertised object|not our ref|does not support filter|"
+        rb"unknown (?:option|switch) .?(?:filter|no-write-fetch-head)|"
+        rb"unknown fetch negotiation algorithm",
+        message,
+    ):
+        raise PartialUnsupported("Git 不支持按文件下载") from None
     raise ReadError(
         "GitHub 读取未完成，请核对网络和本机 Git 工具，或使用已核实的本机 ZIP"
     ) from None
@@ -111,7 +127,7 @@ class ReadBudget:
     def remaining(self):
         seconds = self.end - time.monotonic()
         if seconds <= 0:
-            raise ReadError(NETWORK)
+            raise RetryableReadError(NETWORK)
         return seconds
 
     def read(self, request, *, timeout=15):
@@ -142,4 +158,4 @@ class ReadBudget:
             if self.progress:
                 self.progress(f"连接暂时中断，正在重新读取 GitHub 数据（第 {attempt + 2}/3 次）")
             time.sleep(delay)
-        raise ReadError(NETWORK)
+        raise RetryableReadError(NETWORK)

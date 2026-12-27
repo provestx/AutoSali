@@ -243,7 +243,8 @@ def services(home, dsn, mode, *, market=True, quiet=False):
 
     try:
         launch(mode)
-        for _ in range(600):
+        deadline = time.monotonic() + 60
+        while time.monotonic() < deadline:
             if procs[0].poll() is not None:
                 raise Rejected("管理进程未就绪，如使用专户请先完成配置")
             if connected(home) and procs[0].poll() is None:
@@ -305,6 +306,7 @@ def run(mode):
     if finder:
         selected = desktop.next_release(home, Path.cwd())
         if selected:
+            print("启动阶段：切换已核验版本", flush=True)
             os.chdir(selected)
             os.execv("/bin/bash", ["/bin/bash", "scripts/mac.sh", "desktop"])
     with exclusive(home, "service.lock"):
@@ -313,12 +315,17 @@ def run(mode):
         app = None
         if mode != "backup":
             app = desktop.native_app(Path.cwd() / "macos", cache=finder)
+        if finder:
+            print("启动阶段：核对数据库和备份", flush=True)
         with cluster(home) as dsn:
             if mode == "backup":
                 backup(home, dsn)
                 return
+            if finder:
+                print("启动阶段：等待本机管理服务就绪", flush=True)
             with services(home, dsn, "public" if finder else mode, quiet=finder) as procs:
                 if finder:
+                    print("启动阶段：打开管理窗口", flush=True)
                     return desktop.show(home, app, procs)
                 subprocess.run(["/usr/bin/open", "-n", app], check=True)
                 print("后台运行中。行情首次补齐需要几分钟。关闭应用不会停止后台。", flush=True)

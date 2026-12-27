@@ -3,6 +3,51 @@ import Foundation
 import XCTest
 
 final class ReleaseTests: XCTestCase {
+  func testWindowReadinessOnlyWritesFreshLocalToken() throws {
+    let fm = FileManager.default
+    let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let run = root.appendingPathComponent("run")
+    try fm.createDirectory(at: run, withIntermediateDirectories: true)
+    defer { try? fm.removeItem(at: root) }
+    let client = Client(directory: root)
+    client.windowReady(arguments: ["--autosali-window=../bad"])
+    XCTAssertTrue(try fm.contentsOfDirectory(atPath: run.path).isEmpty)
+    let token = UUID().uuidString.lowercased()
+    let file = run.appendingPathComponent("window-" + token)
+    client.windowReady(arguments: ["--autosali-window=" + token])
+    XCTAssertEqual(try Data(contentsOf: file), Data("ready".utf8))
+    try Data("preserve".utf8).write(to: file)
+    client.windowReady(arguments: ["--autosali-window=" + token])
+    XCTAssertEqual(try Data(contentsOf: file), Data("preserve".utf8))
+  }
+
+  func testOnlyInterruptedConfirmedSoftwareDownloadKeepsOffer() throws {
+    let decoder = JSONDecoder()
+    func reply(_ retry: String, installed: String = "null") throws -> UpdateReply {
+      let data = Data(
+        """
+        {"ok":false,"retryable":\(retry),"state":{"software":"0.5.2","installed":\(installed),
+          "events":[],"running":false,"canRevertModel":false,"softwareSummary":"复用 156 个文件"}}
+        """.utf8)
+      return try decoder.decode(UpdateReply.self, from: data)
+    }
+    let interrupted = try reply("true")
+    XCTAssertEqual(interrupted.state?.softwareSummary, "复用 156 个文件")
+    let payload = Data(
+      """
+      {"version":"0.5.3","commit":"release","bytes":120,"digest":"\(String(repeating: "a", count: 64))"}
+      """.utf8)
+    var request = UpdateRequest(op: "install", channel: .software)
+    request.offer = try decoder.decode(Offer.self, from: payload)
+    XCTAssertFalse(interrupted.canRetryDownload(request))
+    request.confirmed = true
+    XCTAssertTrue(interrupted.canRetryDownload(request))
+    XCTAssertFalse(try reply("false").canRetryDownload(request))
+    XCTAssertFalse(try reply("true", installed: "\"0.5.3\"").canRetryDownload(request))
+    request.file = "/fixture.zip"
+    XCTAssertFalse(interrupted.canRetryDownload(request))
+  }
+
   func testOfferRequiresValidDigestNewerVersionAndNoPendingInstall() throws {
     func state(_ installed: String = "null") throws -> UpdateStatus {
       let data = Data(

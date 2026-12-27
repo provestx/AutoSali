@@ -12,6 +12,7 @@ from autosali.okx.wire import Rejected, check_environment
 
 from .manager import Manager
 from .payload import decode, require, version
+from .reads import RetryableReadError
 
 
 def emit(**fields):
@@ -44,7 +45,16 @@ def perform(request):
             ):
                 with suppress(OSError, ValueError):
                     manager.commit(channel, "操作未完成 · " + message)
-            emit(ok=False, message=message, state=manager.report())
+            retryable = (
+                isinstance(exc, RetryableReadError)
+                and channel == "software"
+                and request.get("op") == "install"
+                and not request.get("file")
+                and request.get("offer") == manager.state.get("softwareOffer")
+            )
+            if retryable:
+                message += "。可以重新确认安装，届时将再次核对发布记录。"
+            emit(ok=False, message=message, state=manager.report(), retryable=retryable)
             return 1
 
 
@@ -67,6 +77,7 @@ def terminal(recover=False):
         if version(offer["version"]) <= version(VERSION):
             print("当前已是最新版本。")
             return 0
+        print(manager.state["softwareSummary"])
         print("已核对发布提交", offer["commit"], "将自动校验 SHA-256", offer["digest"])
         if input("将下载、校验、备份并并排安装，不自动启动。输入 INSTALL 确认  ") != "INSTALL":
             return 0
