@@ -84,6 +84,69 @@ async def settled(request):
             await asyncio.sleep(0.01)
 
 
+async def test_gui_account_faults_are_specific_and_redacted(
+    pg_db, monkeypatch, tmp_path, exchange, keychain
+):
+    monkeypatch.setattr(adapter, "DemoAPI", partial(DemoAPI, transport=exchange.transport))
+    marker = "fixture-diagnostic-hidden"
+    stable = dict(test_demo_api.DETAIL, eq="765432100", liab="", crossLiab="", isoLiab="")
+    idle = {
+        "ccy": "BTC",
+        "eq": "1.02",
+        "availBal": "",
+        "cashBal": "1.02",
+        "uTime": "",
+        "frozenBal": "0",
+        "ordFrozen": "0",
+        "isoEq": "0",
+        "upl": "",
+        "isoLiab": "",
+        "liab": "",
+        "interest": "",
+    }
+    async with socket(pg_db, tmp_path, monkeypatch) as request:
+        view = await settled(request)
+        for expected, config, details in [
+            ("account_uid", {"uid": "987654321", "mainUid": "987654321"}, [stable]),
+            ("account_type", {"type": "5"}, [stable]),
+            ("account_mode", {"acctLv": "3"}, [stable]),
+            ("position_mode", {"posMode": "long_short_mode"}, [stable]),
+            ("auto_loan", {"autoLoan": True}, [stable]),
+            ("copy_role", {"roleType": "1"}, [stable]),
+            ("permission", {"perm": "read_only,trade,withdraw"}, [stable]),
+            ("asset_currency", {}, [stable, stable]),
+            ("asset_time", {}, [dict(stable, uTime="")]),
+            ("asset_debt", {}, [dict(idle, crossLiab="1"), stable]),
+            ("asset_busy", {}, [dict(idle, frozenBal="1"), stable]),
+            ("asset_unverified", {}, [dict(idle, ordFrozen=""), stable]),
+            ("usdt_missing", {}, [idle]),
+            ("usdt_equity", {}, [dict(stable, eq="0")]),
+            ("usdt_available", {}, [dict(stable, availBal="")]),
+        ]:
+            exchange.data["account/config"] = [test_demo_api.MAIN | config | {"label": marker}]
+            exchange.data["account/balance"] = [
+                {"details": details, "uTime": "110", "label": marker}
+            ]
+            body = dict(
+                CONFIG, uid=KEYS.uid if expected == "account_uid" else "", revision=view["revision"]
+            )
+            assert (await request(**body))["ok"]
+            view = await settled(request)
+            assert view["kind"] == expected and not view["verified"]
+            assert (
+                view["account"] is None
+                and not view.get("code")
+                and not keychain[1].set_password.called
+            )
+            assert all(private not in str(view) for private in (marker, "765432100", "987654321"))
+        exchange.data["account/balance"] = [{"details": [idle, stable], "uTime": "110"}]
+        assert (await request(**dict(CONFIG, uid="", revision=view["revision"])))["ok"]
+        view = await settled(request)
+        assert view["verified"] and view["state"] == "paused" and not view["orderAccess"]
+        assert view["account"]["available"] == "8400" and "BTC" not in str(view["account"])
+        assert not exchange.posts
+
+
 async def test_gui_ordinary_account_auto_uid(pg_db, monkeypatch, tmp_path, exchange, keychain):
     monkeypatch.setattr(adapter, "DemoAPI", partial(DemoAPI, transport=exchange.transport))
     async with socket(pg_db, tmp_path, monkeypatch) as request:

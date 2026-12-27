@@ -14,7 +14,7 @@ from typing import ClassVar
 import httpx
 
 from . import demo_fields as fields
-from .account import ALGO_TYPES, funds, usdt_detail, verify_config
+from .account import ALGO_TYPES, AccountCheck, funds, usdt_detail, verify_config
 from .contracts import identifier, order_shape
 from .notices import banned_at
 from .products import catalog, intersection
@@ -42,8 +42,11 @@ from .wire import (
 class DemoError(Rejected):
     """只允许本地诊断和格式已核实的错误码，禁止拼入第三方异常、响应及账户字段。"""
 
-    def __init__(self, kind: str, message: str, *, code: str = "", unknown: bool = False):
-        super().__init__(message)
+    def __init__(
+        self, kind: str, message: str | AccountCheck, *, code: str = "", unknown: bool = False
+    ):
+        super().__init__(str(message))
+        self.diagnostic = message.diagnostic if isinstance(message, AccountCheck) else None
         self.kind = kind
         self.code = code
         self.unknown = unknown
@@ -198,7 +201,7 @@ def resolve_main(lookup: DemoLookup, *, transport: httpx.MockTransport | None = 
             config = single(reader.get(Endpoint.CONFIG))
             uid = config.get("uid")
             if config.get("type") != "0":
-                raise DemoError("account", "自动核对仅适用于普通模拟账户，请核对模拟账户 UID")
+                raise AccountCheck("account_type")
             if not verify_config(config, uid):
                 raise DemoError("permission", "模拟交易须具备读取和交易权限")
             return DemoKeys(uid, lookup.key, lookup.secret, lookup.passphrase)
@@ -208,7 +211,7 @@ def resolve_main(lookup: DemoLookup, *, transport: httpx.MockTransport | None = 
         raise _transport_error(exc) from None
     except Rejected as exc:
         kind = "permission" if "权限" in str(exc) else "account"
-        raise DemoError(kind, str(exc)) from None
+        raise DemoError(kind, exc if isinstance(exc, AccountCheck) else str(exc)) from None
 
 
 def _operation(method):
@@ -351,12 +354,13 @@ class DemoAPI:
             raise
         except Rejected:
             raise DemoError("clock", "欧易服务器时间与本机时间无法核对") from None
-        config = single(self._reader.get(Endpoint.CONFIG))
+        rows = self._reader.get(Endpoint.CONFIG)
         try:
+            config = single(rows)
             trade = verify_config(config, self._reader.keys.uid)
         except Rejected as exc:
             kind = "permission" if "权限" in str(exc) else "account"
-            raise DemoError(kind, str(exc)) from None
+            raise DemoError(kind, exc if isinstance(exc, AccountCheck) else str(exc)) from None
         if not trade:
             raise DemoError("permission", "模拟交易须同时具备读取与交易权限，禁止提币权限")
         self._verified = True
@@ -407,17 +411,18 @@ class DemoAPI:
     @_operation
     def balance(self) -> dict:
         self._ready()
-        row = single(self._reader.get(Endpoint.BALANCE))
+        rows = self._reader.get(Endpoint.BALANCE)
         try:
+            row = single(rows)
             at = self._reader.server_ms()
             detail = usdt_detail(row, at)
             funds({"details": [detail]}, at)
+            return {
+                **self._project(row, fields.BALANCE),
+                "details": [fields.select(detail, fields.CURRENCY)],
+            }
         except Rejected as exc:
-            raise DemoError("balance", str(exc)) from None
-        return {
-            **self._project(row, fields.BALANCE),
-            "details": [fields.select(detail, fields.CURRENCY)],
-        }
+            raise DemoError("balance", exc if isinstance(exc, AccountCheck) else str(exc)) from None
 
     @_operation
     def positions(self, symbol: str | None = None) -> list[dict]:
