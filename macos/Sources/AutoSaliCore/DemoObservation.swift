@@ -165,8 +165,10 @@ public struct DemoObservation: Decodable, Sendable {
       zip(curve, curve.dropFirst()).allSatisfy({ $0.at < $1.at }),
       curve.allSatisfy({ sample in
         sample.at > 0 && sample.at <= at
-          && [sample.equity, sample.available, sample.upl, sample.realizedPnl, sample.fees,
-              sample.fundingFee].allSatisfy(amount)
+          && [
+            sample.equity, sample.available, sample.upl, sample.realizedPnl, sample.fees,
+            sample.fundingFee,
+          ].allSatisfy(amount)
           && (sample.holdings?.values.allSatisfy { amount($0) } ?? true)
       }),
       decision.map({ $0.kind == .decision && valid($0) }) ?? true,
@@ -177,5 +179,45 @@ public struct DemoObservation: Decodable, Sendable {
       }), !more || !events.isEmpty
     else { throw ClientError.mismatch }
     return self
+  }
+}
+
+extension DemoObservation {
+  public enum Measure: String, CaseIterable, Sendable {
+    case equity = "权益"
+    case unrealized = "浮动盈亏"
+    case position = "净持仓"
+    public var unit: String { self == .position ? "张" : "USDT" }
+  }
+
+  public struct Point: Identifiable, Sendable {
+    public let id, segment: Int
+    public let date: Date
+    public let exact: String
+    public let y: Double
+  }
+
+  public var symbols: [String] {
+    Set(curve.flatMap { $0.holdings.map { Array($0.keys) } ?? [] }).sorted()
+  }
+
+  /// 只给图表坐标使用浮点数，读数保留账本十进制原文。缺测断线，有明确空仓快照才归零。
+  public func series(_ measure: Measure, symbol: String? = nil) -> [Point] {
+    var segment = 0
+    return curve.compactMap { sample in
+      let raw: String?
+      switch measure {
+      case .equity: raw = sample.equity
+      case .unrealized: raw = sample.upl
+      case .position:
+        guard let symbol else { return nil }
+        raw = sample.holdings.map { $0[symbol] ?? "0" }
+      }
+      guard let raw, let y = Double(raw), y.isFinite else {
+        segment += 1
+        return nil
+      }
+      return Point(id: sample.at, segment: segment, date: sample.date, exact: raw, y: y)
+    }
   }
 }
