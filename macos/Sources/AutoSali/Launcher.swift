@@ -39,6 +39,8 @@ import Foundation
             Button("查看 ProvMO 模型…") { model.page = .provmo }
           }
           CommandMenu("运行") {
+            Button("模拟盘会话") { model.page = .demoSession }.keyboardShortcut("1")
+            Button("模拟盘观察") { model.page = .demoObserve }.keyboardShortcut("2")
             Button("刷新状态") { Task { await model.refresh() } }.keyboardShortcut("r")
             Divider()
             Button("将窗口移到屏幕中央") { NSApp.mainWindow?.center() }
@@ -59,7 +61,8 @@ import Foundation
       } else {
         s = try Snapshot.archived()
       }
-      print("管理协议 \(s.schema) · 研究区间 \(s.studies.count) · 交易所下单已禁用")
+      let summary = s.demo.map { $0.source.title + " · " + $0.state.title } ?? "无模拟会话状态"
+      print("管理协议 \(s.schema) · 研究区间 \(s.studies.count) · " + summary)
     }
   }
 #endif

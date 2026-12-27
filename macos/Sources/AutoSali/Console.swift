@@ -6,6 +6,7 @@
 
   enum Page: String, CaseIterable, Identifiable {
     case demoSession = "模拟盘会话"
+    case demoObserve = "模拟盘观察"
     case overview = "回放总览"
     case pool = "币池评分"
     case orders = "回放委托与成交"
@@ -19,6 +20,7 @@
     var icon: String {
       switch self {
       case .demoSession: return "play.rectangle"
+      case .demoObserve: return "chart.line.uptrend.xyaxis"
       case .overview: return "rectangle.grid.2x2"
       case .pool: return "chart.bar.xaxis"
       case .orders: return "list.bullet.rectangle"
@@ -235,6 +237,7 @@
           List(selection: $model.page) {
             Section("欧易模拟盘") {
               navigationItem(.demoSession)
+              navigationItem(.demoObserve)
             }
             Section("公开行情与离线演练") {
               ForEach([Page.overview, .pool, .orders, .risk]) { item in
@@ -288,6 +291,7 @@
             VStack(alignment: .leading, spacing: 19) {
               switch model.page ?? .demoSession {
               case .demoSession: DemoSessionPage(desk: model.desk)
+              case .demoObserve: DemoObservePage(load: { try await Client().demoObserve($0) })
               case .overview: Overview()
               case .pool: PoolView()
               case .orders: OrdersView()

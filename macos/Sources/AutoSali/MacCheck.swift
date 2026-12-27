@@ -71,7 +71,7 @@
       defer { window.appearance = priorWindowAppearance }
       log("已启动 · 原生窗口可见 · \(theme)")
       guard let snapshot = model.snapshot, snapshot.studies.count == 2,
-        !snapshot.orderAccess, !snapshot.accountVerified, snapshot.account == nil, model.disabled
+        !snapshot.orderAccess, !snapshot.accountVerified, snapshot.account == nil, snapshot.demo == nil, model.disabled
       else { throw Failure(message: "离线快照或初始操作权限异常") }
       for period in ["前段", "保留期"] {
         model.period = period
@@ -96,7 +96,7 @@
         model.pending = Checkpoint(token: "test-only", detail: "断线检查")
         await model.refresh()
       }
-      guard !model.connected, model.pending == nil, model.disabled else {
+      guard !model.connected, model.pending == nil, model.demoStatus == nil, model.disabled else {
         throw Failure(message: "失联后未停用操作或清除待确认状态")
       }
       log(connected ? "已核对 · 断线后操作停用，待确认状态已清除" : "未通过 · 未收到测试快照")
@@ -176,7 +176,7 @@
           }
         }
       }
-      log("窗口检查 · \(theme) · \(captured)/18")
+      log("窗口检查 · \(theme) · \(captured)/\(Page.allCases.count * 2)")
       guard connected, captured == Page.allCases.count * 2 else {
         throw Failure(message: "通信或窗口检查未完整通过")
       }

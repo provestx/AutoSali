@@ -77,6 +77,13 @@ public struct Client: Sendable {
     try await request.send { try self.exchange($0) }
   }
 
+  #if os(macOS)
+    public func demoObserve(_ query: DemoObserveQuery) async throws -> DemoObservation {
+      guard unambiguous else { throw ClientError.mismatch }
+      return try await query.load { try self.exchange($0) }
+    }
+  #endif
+
   private func exchange(_ request: Data) throws -> Data {
     let file = directory.appendingPathComponent("control.sock")
     for (url, kind) in [(directory, FileAttributeType.typeDirectory), (file, .typeSocket)] {

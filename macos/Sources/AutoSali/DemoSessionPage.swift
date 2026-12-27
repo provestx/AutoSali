@@ -105,7 +105,7 @@
           Button("结束会话…") { prepare(.end) }.disabled(status?.canEnd != true)
             .accessibilityIdentifier("demo.end")
           Spacer()
-          Button("刷新状态") { Task { await model.refresh(manual: true) } }
+          Button("模拟盘观察") { model.page = .demoObserve }
         }.controlSize(.large).disabled(model.busy)
       }
     }
