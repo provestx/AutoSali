@@ -1,10 +1,12 @@
 """区分冻结模型的历史复算与模拟会话意图。二者均不携带交易凭证。"""
 
+import json
 import math
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
+from uuid import NAMESPACE_URL, uuid5
 
 from .ledger.types import Entry
 from .market import DAY, HOUR, candle
@@ -12,7 +14,7 @@ from .models import Candle
 from .okx.wire import Rejected, check_symbol
 from .risk.portfolio import StudyLimits
 from .updates.inference import probability
-from .updates.payload import PIN, decode, read, trusted
+from .updates.payload import PIN, decode, read, sha, trusted
 
 MODEL = "ProvMO 0.1"
 RESEARCH_ONLY = (
@@ -27,6 +29,42 @@ class Forecast:
     at_ms: int
     probability_up: float
     close: Decimal
+    model_sha256: str | None = None
+    inputs: tuple[str, ...] = ()
+
+    def evidence(self, generated: int, *, historical: bool, fixture: bool) -> dict:
+        source = (
+            "fixture"
+            if fixture
+            else ("provmo_holdout24" if historical else "okx_public_history_candles_1H")
+        )
+        kind = (
+            "historical_replay"
+            if historical
+            else ("prospective" if self.at_ms - HOUR <= generated <= self.at_ms else "late")
+        )
+        digest = (
+            sha(json.dumps(self.inputs, separators=(",", ":")).encode()) if self.inputs else None
+        )
+        # 同一版模型、样本和输入跨重启沿用预测编号。会话内的每个决策另有独立编号。
+        identity = f"AutoSali/{source}/{self.model_sha256}/{self.symbol}/{self.at_ms}/{digest}"
+        return {
+            "predictionId": uuid5(NAMESPACE_URL, identity).hex,
+            "instId": check_symbol(self.symbol),
+            "signalAt": self.at_ms,
+            "generatedAt": generated,
+            "modelSha256": self.model_sha256,
+            "inputStart": self.at_ms - 26 * HOUR,
+            "inputEnd": self.at_ms - 2 * HOUR,
+            "inputSha256": digest,
+            "inputCloses": list(self.inputs) or None,
+            "targetStart": self.at_ms,
+            "targetEnd": self.at_ms + DAY,
+            "dataSource": source,
+            "predictionKind": kind,
+            "probabilityUp": format(Decimal(str(self.probability_up)), "f"),
+            "referencePx": format(self.close, "f"),
+        }
 
 
 @dataclass(frozen=True, slots=True)
@@ -65,7 +103,14 @@ def research_decision(home: Path) -> Decision:
     trusted(raw, card["manifest"]["files"]["inputs.json"]["sha256"])
     rows = decode(raw)["rows"]
     row = next(r for r in rows if r[:3] == [symbol, at, "ok"])
-    prediction = Forecast(check_symbol(symbol), at, sample["probability"], Decimal(str(row[-1])))
+    prediction = Forecast(
+        check_symbol(symbol),
+        at,
+        sample["probability"],
+        Decimal(str(row[-1])),
+        card["manifest"]["files"]["model.json"]["sha256"],
+        tuple(format(Decimal(str(x)), "f") for x in row[3:]),
+    )
     return Decision(prediction, RESEARCH_ONLY)
 
 
@@ -97,4 +142,11 @@ def forecast(weights: dict, symbol: str, at_ms: int, rows: list) -> Forecast:
     p = probability(weights, [float(bar.close) for bar in bars])
     if not math.isfinite(p) or not 0 <= p <= 1:
         raise Rejected("模型输出不在概率范围内")
-    return Forecast(symbol, at_ms, p, bars[-1].close)
+    return Forecast(
+        symbol,
+        at_ms,
+        p,
+        bars[-1].close,
+        sha(json.dumps(weights, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()),
+        tuple(format(bar.close, "f") for bar in bars),
+    )

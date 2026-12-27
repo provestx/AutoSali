@@ -210,7 +210,9 @@ class Exchange:
 def setup(pg_db, monkeypatch):
     conn, dsn, schema = pg_db
     api = Exchange()
-    binding = runtime._Binding(api, "test-only", lambda: api.observation, fixture=True)
+    binding = runtime._Binding(
+        api, "test-only", lambda: api.observation, fixture=True, executor=api
+    )
     monkeypatch.setattr(runtime, "_bind", lambda *_: binding)
     monkeypatch.setattr(runtime, "now_ms", lambda: api.clock)
     with closing(DemoSession(conn)) as session:
@@ -253,11 +255,11 @@ def test_no_implicit_start_and_research_scope_never_arms_adapter(setup, monkeypa
         session.start(confirmed=True, model="other")
     assert not api.calls
     # 模拟正式模型边界：即使错误地附带了意图，离线模型也没有委托权限。
-    monkeypatch.setattr(runtime, "_bind", lambda *_: replace(setup.binding, fixture=False))
+    monkeypatch.setattr(runtime, "_bind", lambda *_: replace(setup.binding, executor=None))
     result = session.start(confirmed=True)
-    assert result["state"] == "research_only"
+    assert result["state"] == "blocked"
     assert result["decisions"][0]["result"] == "research_only"
-    assert result["decisions"][0]["source"] == "local"
+    assert result["decisions"][0]["source"] == "fixture"
     assert "历史研究" in result["reason"]
     assert result["account"]["equity"] == "10000"
     session.tick()
@@ -424,3 +426,41 @@ def test_no_order_for_invalid_inputs_or_no_signal(setup, issue):
         assert result["decisions"][0]["result"] == "hold"
     else:
         assert result["state"] == "blocked"
+
+
+def test_recording_observation_fields_and_missing_values(setup):
+    session, api = setup.session, setup.api
+    api.clock = AT
+    start = session.start(confirmed=True)
+    event = start["decisions"][0]
+    assert event["predictionKind"] == "prospective"
+    assert event["generatedAt"] == AT and event["targetEnd"] == AT + DAY
+    assert len(event["inputCloses"]) == 25 and len(event["modelSha256"]) == 64
+    assert event["dataSource"] == "fixture" and event["predictionId"]
+    assert start["account"]["fundingFee"] is None
+    api.fill(100, "filled")
+    api.trades[0]["fillPx"] = "99.9"
+    api.trades[0]["fillPnl"] = ""
+    positions = api.positions()
+    positions[0].update(fundingFee="-1.20", fee="-0.02", realizedPnl="3.60")
+    api.positions = lambda: positions
+    view = session.tick()
+    assert view["fills"][0]["fillPnl"] is None
+    assert D(view["fills"][0]["slippageBps"]) == -10
+    assert view["pnl"]["fees"] == "-0.02" and view["pnl"]["fundingFee"] == "-1.20"
+    assert view["pnl"]["realizedPnl"] == "3.60"
+    assert view["fills"][0]["decisionId"] == event["decisionId"]
+
+
+def test_permission_mismatch_cannot_be_overridden_by_start(setup, monkeypatch):
+    with pytest.raises(Rejected):
+        replace(setup.binding, fixture=False)
+    setup.api.verify_result["environment"] = "invalid"
+    with pytest.raises(Rejected):
+        setup.session.start(confirmed=True)
+    assert setup.session.snapshot()["state"] == "blocked"
+    assert not setup.api.placed
+    monkeypatch.setenv("AUTOSALI_ENV", "invalid")
+    with pytest.raises(Rejected):
+        setup.session.start(confirmed=True)
+    assert not setup.api.placed

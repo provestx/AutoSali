@@ -9,6 +9,11 @@ from .okx.contracts import identifier, order_update, stop_evidence
 from .okx.wire import Rejected, check_symbol, number, objects, timestamp
 
 
+def optional_amount(row: dict, key: str) -> Decimal | None:
+    value = row.get(key)
+    return None if value in ("", None) else number(value, signed=True)
+
+
 def accepted(row: dict, client_id: str) -> str:
     if row.get("clOrdId") != client_id or row.get("sCode") != "0":
         raise Rejected("未取得与本次委托对应的受理回执")
@@ -22,7 +27,7 @@ class Trade:
     quantity: Decimal
     price: Decimal
     fee: Decimal
-    pnl: Decimal
+    pnl: Decimal | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -60,13 +65,13 @@ def receipt(order: Order, detail: dict, fills: list[dict], now: int, previous: D
             number(row.get("fillSz"), positive=True),
             number(row.get("fillPx"), positive=True),
             number(row.get("fee"), signed=True),
-            number(row.get("fillPnl"), signed=True),
+            optional_amount(row, "fillPnl"),
         )
         if (
             trade.trade_id == "0"
             or not order.created_ms <= trade.at_ms <= now
             or (order.ioc and order.side * (trade.price - order.price) > 0)
-            or (not order.reduce_only and trade.pnl != 0)
+            or (not order.reduce_only and trade.pnl not in (None, 0))
             or trades.setdefault(trade.trade_id, trade) != trade
         ):
             raise Rejected("逐笔成交的标识、时间、价格或盈亏冲突")
@@ -89,6 +94,9 @@ class Position:
     mark: Decimal
     unrealized: Decimal
     at_ms: int
+    realized: Decimal | None
+    fees: Decimal | None
+    funding: Decimal | None
 
 
 def position(rows: list[dict], symbol: str, now: int) -> Position | None:
@@ -112,6 +120,9 @@ def position(rows: list[dict], symbol: str, now: int) -> Position | None:
             number(row.get("markPx"), positive=True),
             number(row.get("upl"), signed=True),
             timestamp(row.get("uTime")),
+            optional_amount(row, "realizedPnl"),
+            optional_amount(row, "fee"),
+            optional_amount(row, "fundingFee"),
         )
         if held.at_ms > now:
             raise Rejected("持仓时间异常")

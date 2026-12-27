@@ -20,6 +20,7 @@ source 为 fixture、local 或 okx_demo。只有实际适配器确认的回执�
 恢复记录独立使用 demo_checkpoint，含未决委托及账户隔离标志，不供观察端读取。
 """
 
+from time import sleep
 from uuid import uuid4
 
 from psycopg.pq import TransactionStatus
@@ -56,11 +57,15 @@ class Journal:
 
     def acquire(self) -> dict | None:
         self._idle()
-        if (
-            self.owned
-            or self._held()
-            or not self.conn.execute("SELECT pg_try_advisory_lock(%s,1)", (LOCK,)).fetchone()[0]
-        ):
+        if self.owned or self._held():
+            raise Rejected("已有模拟会话在运行")
+        # 连接刚断开时服务端可能尚未释放锁。只重查锁，不按等待时长推定已接管。
+        for delay in (0, 0.02, 0.05, 0.1):
+            if delay:
+                sleep(delay)
+            if self.conn.execute("SELECT pg_try_advisory_lock(%s,1)", (LOCK,)).fetchone()[0]:
+                break
+        else:
             raise Rejected("已有模拟会话在运行")
         self.owned = True
         try:

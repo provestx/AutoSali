@@ -18,8 +18,8 @@ ZERO = Decimal(0)
 QUOTE_MS = 5_000
 
 
-def amount(value: Decimal) -> str:
-    return format(value, "f")
+def amount(value: Decimal | None) -> str | None:
+    return format(value, "f") if value is not None else None
 
 
 @dataclass(repr=False)
@@ -47,7 +47,15 @@ class Account:
         return cls(funds(balances, now), actual, orders, stops)
 
     def view(self) -> dict:
+        # 这些是当前持仓期间的交易所累计值，不与逐笔费用重复相加。平仓后不能推测为零。
+        def total(field):
+            values = [getattr(p, field) for p in self.positions.values()]
+            return amount(sum(values, ZERO)) if values and None not in values else None
+
         return {
+            "realizedPnl": total("realized"),
+            "fees": total("fees"),
+            "fundingFee": total("funding"),
             "equity": amount(self.balance.equity),
             "available": amount(self.balance.available),
             "balanceAt": self.balance.updated_ms,
@@ -59,6 +67,10 @@ class Account:
                     "avgPx": amount(p.average),
                     "markPx": amount(p.mark),
                     "upl": amount(p.unrealized),
+                    "realizedPnl": amount(p.realized),
+                    "fee": amount(p.fees),
+                    "fundingFee": amount(p.funding),
+                    "uTime": p.at_ms,
                 }
                 for symbol, p in sorted(self.positions.items())
             ],
@@ -149,6 +161,12 @@ def intent(order: Order, decision_id: str, reference: Decimal, session_id: str) 
         "sessionId": session_id,
         "created": order.created_ms,
         "version": order.version,
+        "reserve": {
+            "normal": amount(order.reservation.normal),
+            "backup": amount(order.reservation.backup),
+            "margin": amount(order.reservation.margin),
+            "notional": amount(order.reservation.notional),
+        },
         "normal": amount(order.signal.normal) if order.signal else None,
         "ordId": "",
         "accFillSz": "0",
@@ -186,6 +204,8 @@ def order_event(pending: dict, state: str, *, remote=False) -> dict:
         **{key: body[key] for key in ("instId", "clOrdId", "side", "sz", "reduceOnly", "ordType")},
         **{key: pending[key] for key in ("decisionId", "ordId", "accFillSz", "referencePx")},
         "px": body.get("px"),
+        "createdAt": pending["created"],
+        "updatedAt": pending.get("updatedAt"),
     }
 
 
@@ -216,6 +236,7 @@ def reconcile(pending: dict, result: Receipt, account: Account, holding: dict | 
         }.items()
     ):
         raise Rejected("尚未核实部分成交或在途余单")
+    reference = number(pending["referencePx"], positive=True)
     trades = {
         t.trade_id: {
             "kind": "fill",
@@ -232,6 +253,7 @@ def reconcile(pending: dict, result: Receipt, account: Account, holding: dict | 
             "fee": amount(t.fee),
             "feeCcy": "USDT",
             "fillPnl": amount(t.pnl),
+            "slippageBps": amount((t.price - reference) * order.side * 10000 / reference),
             "referencePx": pending["referencePx"],
         }
         for t in result.trades
@@ -242,6 +264,7 @@ def reconcile(pending: dict, result: Receipt, account: Account, holding: dict | 
     updated = {
         **pending,
         "ordId": result.order_id,
+        "updatedAt": result.at_ms,
         "accFillSz": amount(result.cumulative),
         "state": result.state,
         "trades": trades,
