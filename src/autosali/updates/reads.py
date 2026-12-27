@@ -87,7 +87,7 @@ def command_failure(exc):
     """仅解析固定的本机 CLI 错误特征，诊断文字、URL 和请求信息均不外传。"""
     message = (exc.stderr or b"")[-8192:].lower()
     if b"couldn't find remote ref refs/tags/" in message:
-        raise Rejected("软件发布摘要缺失，请稍后重新检查") from None
+        raise ReadError("尚未找到本版的发布标签和发布摘要，请稍后重新检查") from None
     if re.search(rb"certificate|public key does not match|unknown ca", message):
         raise ReadError(TLS) from None
     if re.search(rb"rate limit|http 429|error: 429", message):
@@ -127,7 +127,7 @@ class ReadBudget:
     def remaining(self):
         seconds = self.end - time.monotonic()
         if seconds <= 0:
-            raise ReadError(NETWORK)
+            raise RetryableReadError(NETWORK)
         return seconds
 
     def read(self, request, *, timeout=15):

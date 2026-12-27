@@ -16,7 +16,6 @@ from .incremental import SOURCE, SoftwarePlan, read_objects, software_tree, soft
 from .model_source import REPO, ModelSource
 from .payload import MAX, PIN, decode, model, require, sha, version
 from .reads import (
-    ACCESS,
     CHANGED,
     InterruptedRead,
     PartialUnsupported,
@@ -59,7 +58,9 @@ def github_main(channel, reads=None):
                 gh = github_cli.executable()
                 if gh:
                     return None
-                raise ReadError(ACCESS)
+                raise ReadError(
+                    "GitHub API 无权核对软件签名，请检查已登录的 GitHub CLI 及仓库读取授权"
+                )
             if channel == "model":
                 check_status(reply.status_code, reply.headers)
             require(reply.status_code == 200, error)
@@ -291,7 +292,7 @@ def _fetch(channel, requested, reads, plan, *, partial):
             )
 
             def run(timeout):
-                result = subprocess.run(
+                return subprocess.run(
                     [
                         "git",
                         "-c",
@@ -318,7 +319,6 @@ def _fetch(channel, requested, reads, plan, *, partial):
                     timeout=timeout,
                     check=True,
                 )
-                return result
 
             # 只重试读请求，禁止重试备份或安装。
             # 所有 Git 操作都限定于本次临时裸库，无工作副本或远端写入。
@@ -342,6 +342,8 @@ def _fetch(channel, requested, reads, plan, *, partial):
         git("init", "--bare", "-q")
         git("remote", "add", "origin", REMOTE[channel])
         installing = channel == "software" and requested is not None
+        if channel == "software" and reads.progress:
+            reads.progress("正在读取 GitHub 主分支和软件发布标签")
         tags = []
         if installing:
             latest = requested["version"]
@@ -367,6 +369,8 @@ def _fetch(channel, requested, reads, plan, *, partial):
         if channel == "model":
             require(head == (commit, tree), "签名提交与 Git 不一致，" + CHANGED)
         else:
+            if reads.progress:
+                reads.progress("正在通过 GitHub API 核对提交签名和文件树")
             verify_main(channel, commit, tree, reads)
 
         def finish(value):
