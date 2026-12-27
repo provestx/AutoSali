@@ -5,9 +5,10 @@
   import UserNotifications
 
   enum Page: String, CaseIterable, Identifiable {
-    case overview = "总览"
+    case demoSession = "模拟盘会话"
+    case overview = "回放总览"
     case pool = "币池评分"
-    case orders = "委托与成交"
+    case orders = "回放委托与成交"
     case risk = "风险与演练"
     case study = "组合研究"
     case versions = "版本记录"
@@ -17,6 +18,7 @@
     var id: Self { self }
     var icon: String {
       switch self {
+      case .demoSession: return "play.rectangle"
       case .overview: return "rectangle.grid.2x2"
       case .pool: return "chart.bar.xaxis"
       case .orders: return "list.bullet.rectangle"
@@ -42,7 +44,9 @@
     private let archive = try? Snapshot.archived()
     @Published var snapshot: Snapshot? = nil
     init() { snapshot = archive }
-    @Published var page: Page? = .overview
+    @Published var page: Page? = .demoSession
+    @Published var demo = DemoSessionControls()
+    @Published var demoProgress: String?
     @Published var connected = false
     @Published var pending: Checkpoint?
     @Published var busy = false
@@ -57,6 +61,61 @@
     private var lastAlert = 0
     private var refreshing = false
     private var generation = 0
+    var now: Int { Int(Date.now.timeIntervalSince1970 * 1000) }
+    var demoStatus: DemoSessionStatus? { connected ? demo.current(at: now) : nil }
+    var modelReady: Bool {
+      !desk.busy && desk.info?.damaged != true && desk.current?.manifest.version == "0.1"
+    }
+
+    func configureDemo(_ input: DemoSessionInput) {
+      guard input.issue == nil, demoStatus?.canEdit == true else { return }
+      sendDemo(.configure(input))
+    }
+
+    func verifyDemo() {
+      guard demoStatus?.canVerify == true else { return }
+      sendDemo(.verify)
+    }
+
+    func pauseDemo() {
+      guard demoStatus?.canPause == true else { return }
+      sendDemo(.pause)
+    }
+
+    func confirmDemo(_ proposal: DemoSessionControls.Confirmation) {
+      guard !disabled, let request = demo.confirm(proposal, at: now, modelReady: modelReady)
+      else {
+        demo.fault = .conflict
+        return
+      }
+      sendDemo(request)
+    }
+
+    private func sendDemo(_ request: DemoSessionRequest) {
+      guard !disabled else { return }
+      busy = true
+      generation += 1
+      demo.cancel()
+      demo.fault = nil
+      demoProgress = "正在提交到本机后台…"
+      Task {
+        defer {
+          busy = false
+          demoProgress = nil
+        }
+        do {
+          try await client.demoSession(request)
+        } catch let fault as DemoSessionFault {
+          demo.fault = fault
+        } catch {
+          demo.fault = .unknown
+        }
+        // 收到受理也不预判结果。让下一次快照核实验证、启动与结束状态。
+        generation += 1
+        demoProgress = "正在核对会话状态…"
+        await refresh()
+      }
+    }
 
     func refresh(manual: Bool = false) async {
       guard !refreshing else { return }
@@ -71,8 +130,10 @@
             await notify(alert.detail)
           }
         }
+        guard prior == generation else { return }
         lastAlert = max(lastAlert, new.alerts.map(\.at).max() ?? 0)
         snapshot = new
+        demo.receive(new.demo, at: new.at)
         connected = true
         if manual { notice = "已同步本机后台" }
       } catch {
@@ -80,6 +141,7 @@
         if notifications && connected { await notify("本机管理服务断开，请核查后台") }
         if manual || connected { notice = "连接中断，已保留最近一次快照。后台操作已停用。" }
         connected = false
+        demo.receive(nil, at: 0)
         pending = nil
       }
     }
@@ -103,6 +165,7 @@
           await refresh()
         } catch {
           connected = false
+          demo.receive(nil, at: 0)
           pending = nil
           notice = "操作结果未核实。请刷新并核对日志，勿重复提交。"
         }
@@ -170,7 +233,10 @@
             .overlay { WindowDragHandle().accessibilityHidden(true) }
             .help("拖动此处移动窗口")
           List(selection: $model.page) {
-            Section("监测") {
+            Section("欧易模拟盘") {
+              navigationItem(.demoSession)
+            }
+            Section("公开行情与离线演练") {
               ForEach([Page.overview, .pool, .orders, .risk]) { item in
                 navigationItem(item)
               }
@@ -180,7 +246,7 @@
                 navigationItem(item)
               }
             }
-          }.listStyle(.sidebar).environment(\.defaultMinListRowHeight, 35)
+          }.listStyle(.sidebar).environment(\.defaultMinListRowHeight, 31)
           Divider()
           VStack(alignment: .leading, spacing: 9) {
             HStack {
@@ -188,11 +254,13 @@
               Text(model.connected ? "本机后台已连接" : "离线快照").fontWeight(.medium)
               Spacer()
             }
-            Label("交易所下单已禁用", systemImage: "lock.fill").foregroundStyle(.secondary).font(.caption)
+            Label("仅虚拟资金 · 实盘禁用", systemImage: "lock.fill")
+              .foregroundStyle(.secondary).font(.callout)
           }.padding(16)
         }.navigationSplitViewColumnWidth(min: 180, ideal: 204, max: 240)
       } detail: {
         VStack(spacing: 0) {
+          DemoSessionRibbon()
           if let note = model.notice {
             HStack {
               Image(systemName: "info.circle")
@@ -208,17 +276,18 @@
           }
           if !model.connected {
             HStack {
-              Label("后台未连接 · 交易操作已锁定", systemImage: "externaldrive")
+              Label("本机后台未连接 · 无法核实模拟会话", systemImage: "externaldrive")
               Spacer()
               Button("连接说明") {
-                model.notice = "在版本包中运行 start.command。已有模拟专户配置时可改用 account.command。"
+                model.notice = "请从访达重新打开完整安装的 AutoSali。源码版可运行 start.command。旧版只读专户不能启动模拟交易。"
               }
             }.font(.callout).padding(.horizontal, 24).padding(.vertical, 10)
               .background(Color.orange.opacity(0.10))
           }
           ScrollView {
             VStack(alignment: .leading, spacing: 19) {
-              switch model.page ?? .overview {
+              switch model.page ?? .demoSession {
+              case .demoSession: DemoSessionPage(desk: model.desk)
               case .overview: Overview()
               case .pool: PoolView()
               case .orders: OrdersView()
@@ -237,10 +306,10 @@
           .id(model.page)
         }
         .background(Color(nsColor: .windowBackgroundColor))
-        .navigationTitle("AutoSali · " + (model.page ?? .overview).rawValue)
+        .navigationTitle("AutoSali · " + (model.page ?? .demoSession).rawValue)
         .toolbar {
           ToolbarItemGroup(placement: .primaryAction) {
-            if [.overview, .pool, .orders, .study, .risk].contains(model.page ?? .overview) {
+            if [.overview, .pool, .orders, .study, .risk].contains(model.page ?? .demoSession) {
               Picker("研究区间", selection: $model.period) {
                 Text("前段").tag("前段")
                 Text("保留期").tag("保留期")
@@ -273,8 +342,11 @@
       #else
         .task {
           while !Task.isCancelled {
-            await model.refresh()
-            do { try await Task.sleep(for: .seconds(10)) } catch { return }
+            if !model.busy { await model.refresh() }
+            let delay =
+              model.demoStatus?.pending == true
+              ? 1 : (model.page == .demoSession || model.demoStatus?.canPause == true ? 3 : 10)
+            do { try await Task.sleep(for: .seconds(delay)) } catch { return }
           }
         }
         .alert(item: $model.pending) { checkpoint in
