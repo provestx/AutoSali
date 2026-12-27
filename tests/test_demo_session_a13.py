@@ -52,6 +52,8 @@ def test_no_reclassification_or_rounding_to_fit_a13():
     assert a13.timing(row, T) == "late"
     assert a13.timing(row, T - 3000) is None
     assert a13.timing(dict(row, dataSource=None), T - 1) is None
+    assert a13.timing(dict(row, inputEnd=T - HOUR), T - 1) is None
+    assert a13.timing(dict(row, model="ProvMO 0.1"), T - 1) == "historical_replay"
     assert a13.timing(row, None) is None
     assert a13.timing(dict(row, dataSource="provmo_holdout24"), T - 1) == "historical_replay"
     del row["inputEndExclusive"]

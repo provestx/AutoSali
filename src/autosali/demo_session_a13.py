@@ -39,6 +39,7 @@ def timing(row, logged_ms):
         row.get("result") == "research_only"
         or row.get("dataSource") == "provmo_holdout24"
         or row.get("predictionKind") == "historical_replay"
+        or row.get("model") in ("ProvMO 0.1", "0.1")
     ):
         return "historical_replay"
     if row.get("predictionKind") == "late":
@@ -50,7 +51,14 @@ def timing(row, logged_ms):
         _time(x) for x in (t, generated, logged_ms)
     ):
         return None
-    if t % DAY or row.get("signalAt") != t or row.get("targetEnd") != t + DAY:
+    if (
+        t <= 26 * HOUR
+        or t % DAY
+        or row.get("signalAt") != t
+        or row.get("targetEnd") != t + DAY
+        or row.get("inputStart") != t - 26 * HOUR
+        or row.get("inputEnd") != t - 2 * HOUR
+    ):
         return None
     if generated >= t or logged_ms >= t:
         return "late"
