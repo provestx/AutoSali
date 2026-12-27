@@ -5,14 +5,14 @@ from decimal import Decimal
 import pytest
 from test_update import fixture
 
-from autosali.demo_session_signal import closed_hours, forecast, frozen_weights
+from autosali.demo_session_signal import closed_hours, forecast, research_decision
 from autosali.market import HOUR
 from autosali.settings import Rejected
 from autosali.updates.inference import probability
 from autosali.updates.manager import Manager
 from autosali.updates.payload import sha
 
-T = 500_000 * HOUR
+T = 500_016 * HOUR
 SYMBOL = "BTC-USDT-SWAP"
 
 
@@ -35,20 +35,23 @@ def test_uses_exact_feature_signature_without_latest_close_leakage():
     p = probability(weights, [float(x) for x in range(100, 125)])
     result = forecast(weights, SYMBOL, T, list(reversed(rows)))
     assert result.probability_up == p
-    assert result.upper == 125 and result.lower == 98
-    assert result.close == 125 and result.atr > Decimal(0)
+    assert result.close == Decimal(124)
     rows[-1][2] = rows[-1][4] = "130"
     rows.append([str(T), "130", "130", "130", "130", "0", "0", "0", "0"])
     second = forecast(weights, SYMBOL, T, rows)
-    assert second.probability_up == p and second.close == 130 and second.upper == 125
+    assert second == result
+    with pytest.raises(Rejected, match="零点"):
+        forecast(weights, SYMBOL, T + HOUR, rows[:-1])
+    with pytest.raises(Rejected, match="历史研究"):
+        forecast({**weights, "purpose": "offline_history_only"}, SYMBOL, T, rows)
 
 
 def test_hour_window_rejects_stale_missing_future_and_conflicting_bars():
     rows = bars()
-    assert len(closed_hours(SYMBOL, T, [*rows, rows[-1]])) == 26
+    assert len(closed_hours(SYMBOL, T, [*rows, rows[-1]])) == 25
     for damaged in (
         rows[1:],
-        rows[:-1],
+        rows[:-2],
         rows[:7] + rows[8:],
         [*rows, [str(T), *rows[-1][1:]]],
         [*rows, [*rows[-1][:-1], "0"]],
@@ -63,10 +66,13 @@ def test_only_independently_pinned_installed_copy_and_revalidation(tmp_path, mon
     digest = sha(raw)
     Manager(tmp_path, tmp_path).import_model(raw, digest)
     with pytest.raises(Rejected, match="ProvMO"):
-        frozen_weights(tmp_path)
+        research_decision(tmp_path)
     # 只在这个测试里把冻结摘要替换成有相同结构的合成包。
     monkeypatch.setattr("autosali.demo_session_signal.PIN", digest)
-    assert frozen_weights(tmp_path)["weights"] == [0] * 6
+    decision = research_decision(tmp_path)
+    assert decision.forecast.probability_up == 0.5
+    assert decision.forecast.at_ms == 1725148800000
+    assert decision.proposal is None
     (tmp_path / "updates" / "models" / digest / "model.json").write_bytes(b"{}")
     with pytest.raises(Rejected, match="变化"):
-        frozen_weights(tmp_path)
+        research_decision(tmp_path)
