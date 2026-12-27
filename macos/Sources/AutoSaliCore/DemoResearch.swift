@@ -71,6 +71,8 @@ public enum DemoResearch {
     "readerSha256", "manifestSha256", "startedAt", "nextTargetAt", "sampledAt",
     "changeAmount", "changePercent", "netTransfers", "tradingFees", "fundingTotal", "billsThrough",
     "publicBarsSha256", "hours", "a13Issues",
+    "assessedAt", "nextAt", "markAt", "barMs", "horizonMs", "cadenceMs", "markPx", "reused",
+    "trainingEligible",
     "schema", "kind", "source", "recordedAt", "sessionId", "eventId",
     "instId", "decisionId", "clOrdId", "side", "referencePx", "ordId", "reason",
     "predictionId", "model", "ruleVersion", "inputCloses", "dataSource", "referenceAt",
@@ -91,6 +93,7 @@ public enum DemoResearch {
     }
     return event.allSatisfy { key, value in
       guard fields.contains(key) else { return false }
+      if key == "trainingEligible" { return kind == "risk" && value as? Bool == false }
       if key == "a13Issues", !(value is NSNull) {
         guard let issues = value as? [String], ["decision", "order", "fill"].contains(kind) else {
           return false
@@ -110,8 +113,12 @@ public enum DemoResearch {
         }
       }
       if key == "inputCloses", !(value is NSNull) {
-        guard kind == "decision", let closes = value as? [String] else { return false }
-        return closes.count == 25
+        let shadow = kind == "risk" && event["predictionKind"] as? String == "hourly_shadow"
+          && event["trainingEligible"] as? Bool == false && event["labelStatus"] as? String == "excluded"
+        guard kind == "decision" || shadow, let closes = value as? [String] else { return false }
+        return closes.count == 25 && closes.allSatisfy {
+          $0.range(of: #"\A[0-9]{1,32}(?:\.[0-9]{1,32})?\z"#, options: .regularExpression) != nil
+        }
       }
       return scalar(value)
     }

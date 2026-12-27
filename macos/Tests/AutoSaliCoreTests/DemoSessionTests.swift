@@ -22,6 +22,22 @@ final class DemoSessionTests: XCTestCase {
     return try JSONDecoder().decode(DemoSessionStatus.self, from: data).checked()
   }
 
+  func testAssessmentPreservesRealHorizon() throws {
+    XCTAssertEqual(DemoSessionStatus.beijingTime(time), "01-15 16:00:00")
+    var point: [String: Any] = [
+      "model": "ProvMO 0.1", "assessedAt": time, "nextAt": time + 180000,
+      "cadenceMs": 180000, "barMs": 3600000, "inputCount": 25, "horizonMs": 86400000,
+      "trainingEligible": false, "generatedAt": time, "probabilityUp": "0.51234",
+      "inputEndExclusive": time, "targetStart": time + 3600000,
+      "targetEnd": time + 90000000, "status": "shadow",
+    ]
+    let snapshot = try status(["experiment": true, "assessment": point])
+    XCTAssertTrue(snapshot.assessment?.signal?.contains("24 小时") == true)
+    XCTAssertNil(snapshot.signalDirection)
+    point["horizonMs"] = 180000
+    XCTAssertThrowsError(try status(["experiment": true, "assessment": point]))
+  }
+
   func testAccountOriginAndRevisionAreBoundToFreshConsent() throws {
     let revision = String(repeating: "c", count: 32)
     let funds: [String: Any] = [

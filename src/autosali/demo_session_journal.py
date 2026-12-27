@@ -22,6 +22,7 @@ source 为 fixture、local 或 okx_demo。只有实际适配器确认的回执�
 恢复记录独立使用 demo_checkpoint，含未决委托及账户隔离标志，不供观察端读取。
 """
 
+import re
 from time import sleep
 from uuid import uuid4
 
@@ -47,6 +48,7 @@ class Journal:
         self.account = account
         self.fixture = fixture
         self.session_id = uuid4().hex
+        self.previous_id = None
         self.owned = False
 
     def _idle(self):
@@ -89,6 +91,7 @@ class Journal:
             checkpoint = row[0]
             if checkpoint["fixture"] is not self.fixture or checkpoint["version"] != 1:
                 raise Rejected("模拟会话记录版本或来源异常")
+            self.previous_id = checkpoint.get("sessionId")
             return checkpoint["state"]
         except BaseException:
             self.release()
@@ -104,6 +107,71 @@ class Journal:
         self._idle()
         if not self.owned or not self._held():
             raise LostControl("已失去模拟会话执行权")
+
+    def resume_flat(self, contract, model, now):
+        """仅恢复同一已验证账户中未结束的实验记录。绝不恢复执行许可或原入场计划。"""
+        self.check()
+        sid = self.previous_id
+        if not isinstance(sid, str) or not re.fullmatch("[a-f0-9]{32}", sid):
+            return {}
+        session = self.conn.execute(
+            """SELECT payload FROM snapshots WHERE category=%s AND payload->>'sessionId'=%s
+               AND payload->>'kind'='session' ORDER BY id DESC LIMIT 1""",
+            (EVENTS, sid),
+        ).fetchone()
+        if not session:
+            return {}
+        run = session[0]
+        start = run.get("startedAt")
+        if (
+            run.get("state") not in ("running", "paused")
+            or run.get("model") != model
+            or run.get("source") != ("fixture" if self.fixture else "local")
+            or run.get("experimentSha256") != contract
+            or type(start) is not int
+            or not 0 < start <= now
+        ):
+            return {}
+        # 旧版已在每次资金快照记录启动时间和首笔基准。没有服务器时钟证据时不推测账单边界。
+        query = """SELECT payload FROM snapshots WHERE category=%s AND payload->>'sessionId'=%s
+              AND payload->>'kind'='account' AND payload->>'startedAt'=%s AND payload->>'source'=%s"""
+        args = (EVENTS, sid, str(start), "fixture" if self.fixture else "okx_demo")
+        first = self.conn.execute(query + " ORDER BY id ASC LIMIT 1", args).fetchone()
+        if not first:
+            return {}
+        recent = self.conn.execute(query + " ORDER BY id DESC LIMIT 240", args).fetchall()
+        series = {r["sampledAt"]: r["equity"] for (r,) in reversed(recent)}
+        if not start <= first[0]["sampledAt"] <= max(series) <= now:
+            raise Rejected("历史快照时钟异常，不能覆盖原会话")
+        self.session_id = sid
+        return {
+            "startedAt": start,
+            "experiment": True,
+            "model": model,
+            "series": [{"at": stamp, "equity": equity} for stamp, equity in series.items()],
+            "baseline": {
+                "at": first[0]["sampledAt"],
+                "equity": first[0]["equity"],
+                "serverAt": first[0].get("baselineServerAt"),
+            },
+        }
+
+    def forecast(self, key, *, shadow):
+        """只取本地公开行情的模型输出。恢复时不按预测重建计划或订单。"""
+        self.check()
+        row = self.conn.execute(
+            """SELECT payload FROM snapshots WHERE category=%s AND payload->>'kind'=%s
+               AND payload->>'forecastKeySha256'=%s AND payload->>'source'=%s
+               AND payload->>'predictionKind'=%s ORDER BY id DESC LIMIT 1""",
+            (
+                EVENTS,
+                "risk" if shadow else "decision",
+                key,
+                "fixture" if self.fixture else "local",
+                "hourly_shadow" if shadow else "prospective",
+            ),
+        ).fetchone()
+        return row[0] if row else None
 
     def forecast_exists(self, key):
         self.check()

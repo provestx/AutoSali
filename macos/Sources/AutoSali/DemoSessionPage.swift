@@ -112,7 +112,7 @@
             Button("暂停会话") { model.pauseDemo() }
               .buttonStyle(.borderedProminent).accessibilityIdentifier("demo.pause")
           } else {
-            Button(action == .experiment ? "启动模拟实验…" : (resuming ? "继续…" : "启动…")) {
+            Button(action == .experiment ? (resuming ? "继续模拟实验…" : "启动模拟实验…") : (resuming ? "继续…" : "启动…")) {
               prepare(action)
             }
             .buttonStyle(.borderedProminent).disabled(!ready)
@@ -196,6 +196,9 @@
         if status.hasPosition == true { return "持续核对已有仓位和保护状态。请在「模拟盘观察」查看回执。" }
         return "请在「模拟盘观察」查看预测、方向与回执。没有合格信号时保持等待。"
       }
+      if status.experiment == true && status.state == .paused && !status.unresolved && action != .experiment {
+        return "保留原实验记录。选择「官方模拟实验」并确认后继续，或结束本次会话。"
+      }
       if status.experiment == true && status.state == .paused && status.unresolved {
         return "实验已暂停。请在欧易模拟盘核对持仓、保护、挂单及未决回执。"
       }
@@ -225,7 +228,7 @@
           return "请先结束当前会话，再验证专户并选择官方模拟实验。"
         }
         if !ready { return "实验尚未就绪，请刷新并核对专户、挂单、持仓及保护状态。" }
-        return "启动后立即记录专户并等待每日预测窗口。仅在信号及风控核验通过后尝试模拟委托，不承诺收益。"
+        return "立即回读行情，随后每 3 分钟评估。当前模型预测 24 小时，尚未接入 3 分钟预测模型。"
       }
       if !ready { return "启动条件尚未满足。请核对模拟专户、模型用途和后台检查结果。" }
       return "启动后持续记录专户变化，另行复算历史样本。暂停研究后仍会刷新专户。"
@@ -319,8 +322,9 @@
         title = "启动 ProvMO 0.1 官方模拟实验？"
         detail = """
           仅限欧易模拟专户虚拟资金。启动即记录专户，不强制成交。
-          每日 UTC 23:00 至次日 00:00 核实 25 根已确认小时线，预测未来 24 小时。上涨概率高于 50% 做多，低于 50% 做空，相等观望。
-          零点后 5 分钟内只尝试一次 BTC-USDT-SWAP 最小张数逐仓 IOC。沿用 1–10 倍杠杆，不加仓，核验失败跳过。
+          启动立即回读 25 根已确认小时线，每 3 分钟评估。ProvMO 0.1 预测 24 小时，小时输入相同沿用原预测。滚动结果仅供观察。
+          仅北京时间 07:00 至 08:00 生成的合格日频信号可进入模拟委托。上涨概率高于 50% 做多，低于 50% 做空，相等观望。
+          北京时间 08:00 后 5 分钟内只尝试一次 BTC-USDT-SWAP 最小张数逐仓 IOC。沿用 1–10 倍杠杆，不加仓，核验失败跳过。
           本机约 1% 止损，交易所约 2% 标记价兜底止损。目标期结束或保护不足时仅减本会话余仓。结束键停止新增，继续监测退出，不强制清仓。暂停或断网须自行核对专户。
           我确认本人非商业使用，所在地区允许，接受 OKX 数据用途限制和未经验证的实验风险。无盈利承诺。
           """

@@ -209,6 +209,53 @@ def record(conn, key, at, row, cutoff):
         event["ordId"] = stable_id("order", symbol, row.get("ordId"))
     if kind in ("session", "risk", "error", "decision", "order"):
         event["reason"] = reason(row)
+    if kind == "risk" and (
+        row.get("evaluation") is True or row.get("predictionKind") == "hourly_shadow"
+    ):
+        # 与日频 decision 分离，绝不补市场标签，也不接受任意额外模型字段。
+        shadow = row.get("predictionKind") == "hourly_shadow"
+        event.update(
+            instId=symbol,
+            model=model_name(row.get("model")),
+            predictionKind="hourly_shadow" if shadow else "evaluation",
+            trainingEligible=False,
+            labelStatus="excluded",
+            result="skip" if shadow else "evaluation",
+            forecastKeySha256=digest(row.get("forecastKeySha256")),
+            **{
+                k: time_ms(row.get(k))
+                for k in ("generatedAt", "inputEndExclusive", "targetStart", "targetEnd")
+            },
+        )
+        if shadow:
+            event.update(
+                inputCloses=_inputs(row),
+                probabilityUp=amount(row, "probabilityUp"),
+                dataSource=row.get("dataSource")
+                if row.get("dataSource") in ("fixture", MARKET)
+                else None,
+                referencePx=amount(row, "referencePx", positive=True),
+                **{k: time_ms(row.get(k)) for k in ("receivedAt", "inputStart", "inputEnd")},
+                **{
+                    k: digest(row.get(k))
+                    for k in (
+                        "modelDigest",
+                        "modelSha256",
+                        "manifestSha256",
+                        "inputSha256",
+                        "requestSha256",
+                    )
+                },
+            )
+        else:
+            event.update(
+                **{
+                    k: time_ms(row.get(k))
+                    for k in ("assessedAt", "nextAt", "markAt", "barMs", "horizonMs", "cadenceMs")
+                },
+                markPx=amount(row, "markPx", positive=True),
+                reused=row.get("reused") is True,
+            )
     if kind == "decision":
         status, label = market_label(conn, row, cutoff)
         value = row.get("probabilityUp")

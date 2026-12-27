@@ -310,7 +310,11 @@ class DemoController:
             while not self.closed:
                 if not self.pending:
                     try:
-                        await asyncio.wait_for(self.wake.wait(), PERIOD if self.connected else None)
+                        delay = PERIOD if self.connected else None
+                        point = self.view.get("assessment")
+                        if delay and point and self.view["state"] == "running":
+                            delay = min(delay, max(0.1, (point["nextAt"] - now_ms()) / 1000))
+                        await asyncio.wait_for(self.wake.wait(), delay)
                     except TimeoutError:
                         pass
                 if self.closed:

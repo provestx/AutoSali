@@ -850,7 +850,26 @@ class DemoAPI:
         raise unknown from None
 
     @_operation
-    def experiment_hours(self, target):
+    def evaluation_mark(self):
+        from ..demo_experiment import SYMBOL
+        from ..demo_session_orders import QUOTE_MS
+
+        self._ready()
+        if not self._running or self._exits_only:
+            raise Rejected("实验未在运行")
+        row = single(self._reader.get(Endpoint.MARK, instType="SWAP", instId=SYMBOL))
+        at = self._reader.server_ms()
+        stamp = timestamp(row.get("ts"))
+        if (
+            row.get("instId") != SYMBOL
+            or abs(now_ms() - at) > 1000
+            or not 0 <= at - stamp < QUOTE_MS
+        ):
+            raise Rejected("本轮标记价格或时钟未核实")
+        return stamp, format(number(row.get("markPx"), positive=True), "f")
+
+    @_operation
+    def experiment_hours(self, target, *, shadow=False):
         from ..demo_experiment import SYMBOL
         from ..market import DAY, HOUR
 
@@ -859,7 +878,8 @@ class DemoAPI:
         if (
             not self._running
             or self._exits_only
-            or target % DAY
+            or target % HOUR
+            or (target % DAY != 0) is not shadow
             or not target - HOUR <= at < target
             or abs(now_ms() - at) > 1000
         ):
