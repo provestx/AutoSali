@@ -2,7 +2,6 @@
 
 import os
 import re
-import shutil
 import subprocess
 import tempfile
 import tomllib
@@ -12,6 +11,7 @@ import httpx
 
 from autosali.settings import Rejected
 
+from . import github_cli
 from .archive import RESEARCH_PREFIX, write
 from .model_source import REPO, ModelSource
 from .payload import MAX, PIN, decode, model, require, safe_name, sha, version
@@ -35,15 +35,18 @@ def github_main(channel, reads=None):
     reads = reads or ReadBudget()
     endpoint = f"repos/{REPOSITORIES[channel]}/branches/main"
     error = "GitHub 发布记录格式不符，请重新检查"
+    gh = None
 
     def anonymous(timeout):
+        nonlocal gh
         with httpx.stream(
             "GET", f"https://api.github.com/{endpoint}", timeout=timeout, follow_redirects=False
         ) as reply:
             if reply.status_code in (401, 403, 404, 429) and "retry-after" not in reply.headers:
                 if channel == "model":
                     raise AccessRequired("ProvMO 需要本机授权")
-                if shutil.which("gh"):
+                gh = github_cli.executable()
+                if gh:
                     return None
             check_status(reply.status_code, reply.headers)
             require(reply.status_code == 200, error)
@@ -59,10 +62,11 @@ def github_main(channel, reads=None):
     def cli(timeout):
         try:
             return subprocess.run(
-                ["gh", "api", "--hostname", "github.com", endpoint],
+                [gh, "api", "--hostname", "github.com", endpoint],
                 stdin=subprocess.DEVNULL,
                 capture_output=True,
-                env={**os.environ, "GH_PROMPT_DISABLED": "1", "GH_NO_UPDATE_NOTIFIER": "1"},
+                cwd="/",
+                env=github_cli.environment(),
                 timeout=timeout,
                 check=True,
             ).stdout

@@ -239,13 +239,14 @@ def test_gh_api_eof_retry_without_repeating_anonymous_request(remote, delays, mo
     calls = []
 
     def command(args, **kw):
-        assert args[:2] == ["gh", "api"] and kw["capture_output"] is True
+        assert args[:2] == ["/usr/bin/gh", "api"] and kw["capture_output"] is True
+        assert kw["cwd"] == "/" and kw["env"] == delivery.github_cli.environment()
         calls.append(True)
         if len(calls) == 1:
             raise subprocess.CalledProcessError(1, args, stderr=b"gh: unexpected EOF")
         return SimpleNamespace(stdout=b'{"commit":{"sha":"test"}}')
 
-    monkeypatch.setattr(delivery.shutil, "which", lambda _: True)
+    monkeypatch.setattr(delivery.github_cli, "executable", lambda: "/usr/bin/gh")
     monkeypatch.setattr(delivery.subprocess, "run", command)
     assert delivery.github_main("software") == {"sha": "test"}
     assert len(calls) == 2 and delays == [0.5] and not remote.credentials

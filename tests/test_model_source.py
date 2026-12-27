@@ -360,7 +360,7 @@ def test_credential_source_and_subprocess_isolation(monkeypatch, status):
         return SimpleNamespace(returncode=0, stdout=DUMMY.encode() + b"\n")
 
     monkeypatch.setattr(ms, "sys", SimpleNamespace(platform="darwin"))
-    monkeypatch.setattr(ms.os, "access", lambda *args: True)
+    monkeypatch.setattr(ms.github_cli, "executable", lambda: "/opt/homebrew/bin/gh")
     monkeypatch.setattr(ms.subprocess, "run", run)
     if status in (0, 44):
         assert ms._secret() == ("github_pat_" + DUMMY if status == 0 else DUMMY)
@@ -407,7 +407,7 @@ def test_timed_out_or_expired_no_second_credential(feed, monkeypatch):
 @pytest.mark.parametrize("status", [0, 44])
 def test_no_gh_or_special_item(monkeypatch, status):
     monkeypatch.setattr(ms, "sys", SimpleNamespace(platform="darwin"))
-    monkeypatch.setattr(ms.os, "access", lambda *args: False)
+    monkeypatch.setattr(ms.github_cli, "executable", lambda: None)
     monkeypatch.setattr(
         ms.subprocess,
         "run",

@@ -1,18 +1,17 @@
 """仅用固定 GitHub API 读取 ProvMO。登录秘密限于单次更新进程，不交给 Git 或资产主机。"""
 
 import hashlib
-import os
 import re
 import subprocess
 import sys
 from http.client import HTTPException, HTTPSConnection, IncompleteRead
-from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
 import httpx
 
 from autosali.settings import Rejected
 
+from . import github_cli
 from .payload import decode, require
 from .reads import InterruptedRead, ReadBudget, check_status
 
@@ -21,6 +20,7 @@ API = "api.github.com"
 CDN = {"release-assets.githubusercontent.com", "objects.githubusercontent.com"}
 SERVICE = "local.autosali.provmo.readonly"
 AUTH = "无法读取 ProvMO。请核对专用钥匙串或 Mac 上 gh 的 GitHub 登录和仓库内容只读权限"
+NO_CLI = "未找到专用钥匙串条目或安全可执行的 gh，请检查 GitHub CLI 的安装位置、所有者和权限"
 SOURCE = "ProvMO 的仓库、签名文件树或发布资产不符，请重新检查"
 JSON = "application/vnd.github+json"
 RAW = "application/vnd.github.raw+json"
@@ -29,7 +29,6 @@ RAW = "application/vnd.github.raw+json"
 def _secret():
     """只读 Mac 登录钥匙串。仅在专用条目不存在时允许已授权的 gh。"""
     require(sys.platform == "darwin", AUTH)
-    paths = "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin"
 
     def run(*args):
         try:
@@ -38,26 +37,20 @@ def _secret():
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,
-                env={
-                    "HOME": str(Path.home()),
-                    "PATH": paths,
-                    "GH_PROMPT_DISABLED": "1",
-                    "GH_NO_UPDATE_NOTIFIER": "1",
-                },
+                cwd="/",
+                env=github_cli.environment(),
                 timeout=15,
                 check=False,
             )
-        except (OSError, subprocess.SubprocessError):
+        except (KeyError, OSError, subprocess.SubprocessError):
             raise Rejected(AUTH) from None
 
     result = run("/usr/bin/security", "find-generic-password", "-s", SERVICE, "-a", REPO, "-w")
     own = result.returncode != 44  # errSecItemNotFound (-25300)；拒绝访问或超时时不能改用更宽权限
     if not own:
-        for folder in ("/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"):
-            gh = folder + "/gh"
-            if os.access(gh, os.X_OK):
-                result = run(gh, "auth", "token", "--hostname", "github.com")
-                break
+        gh = github_cli.executable()
+        require(gh, NO_CLI)
+        result = run(gh, "auth", "token", "--hostname", "github.com")
     value = result.stdout.rstrip(b"\r\n")
     require(result.returncode == 0 and re.fullmatch(rb"[A-Za-z0-9_-]{20,512}", value), AUTH)
     require(not own or value.startswith(b"github_pat_"), AUTH)
