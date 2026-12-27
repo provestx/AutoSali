@@ -59,6 +59,12 @@ FILL = {
 }
 
 
+def record(item):
+    assert item["source"] == "fixture" and type(item["observedAt"]) is int
+    assert item["observedAt"] > 0
+    return {k: v for k, v in item.items() if k not in ("source", "observedAt")}
+
+
 def response(rows=None, code="0", status=200, **fields):
     return httpx.Response(status, json={"code": code, "data": rows, **fields})
 
@@ -141,12 +147,17 @@ def test_default_pause_verify_and_manual_start(exchange):
         with pytest.raises(DemoError, match="启动"):
             api.place(ENTRY)
         api.start()
-        assert api.place(ENTRY) == ACK
-        assert api.order(BTC, CLIENT) == ORDER
-        assert api.fills(BTC, "82") == [FILL]
+        assert record(api.place(ENTRY)) == ACK
+        assert record(api.order(BTC, CLIENT)) == {
+            k: v for k, v in ORDER.items() if k != "attachAlgoOrds"
+        }
+        assert [record(r) for r in api.fills(BTC, "82")] == [
+            {k: v for k, v in FILL.items() if k != "billId"}
+        ]
         exchange.data["account/positions"] = [POSITION]
-        assert api.positions() == api.positions(BTC) == [POSITION]
-        assert api.balance() == {"details": [DETAIL]}
+        assert [record(r) for r in api.positions()] == [POSITION]
+        assert [record(r) for r in api.positions(BTC)] == [POSITION]
+        assert record(api.balance()) == {"details": [DETAIL]}
         api.pause()
         with pytest.raises(DemoError, match="启动"):
             api.cancel(BTC, CLIENT)
@@ -315,7 +326,7 @@ def test_ioc_and_reduce_only_market_exit(exchange, side):
     exit = order_shape(Order("Exit1", BTC, Side(-side), 1, Decimal(60), 900, True, False, None))
     with exchange.api() as api:
         api.start()
-        assert api.place(entry) == ACK
+        assert record(api.place(entry)) == ACK
         with pytest.raises(DemoError):
             api.place(exit)
         exchange.data["account/positions"] = [dict(POSITION, pos=str(60 * side))]
@@ -324,7 +335,7 @@ def test_ioc_and_reduce_only_market_exit(exchange, side):
                 api.place(bad)
         expected = dict(ACK, clOrdId="Exit1", ordId="83")
         exchange.post = lambda _: response([expected])
-        assert api.place(exit) == expected
+        assert record(api.place(exit)) == expected
         assert exchange.posts == [("trade/order", entry), ("trade/order", exit)]
 
 
@@ -337,7 +348,7 @@ def test_cancel_scoped_to_owned_order_and_not_a_terminal_ack(exchange):
         with pytest.raises(DemoError):
             api.cancel(BTC, CLIENT)  # 已撤余的订单不能再撤。
         exchange.data["trade/order"] = [dict(ORDER, state="partially_filled")]
-        assert api.cancel(BTC, CLIENT) == ACK
+        assert record(api.cancel(BTC, CLIENT)) == ACK
         assert api.order(BTC, CLIENT)["state"] == "partially_filled"
         with pytest.raises(DemoError, match="已请求撤单"):
             api.cancel(BTC, CLIENT)
@@ -399,8 +410,13 @@ def test_unknown_queries_order_fills_and_exposure_without_resubmitting(exchange,
             api.place(ENTRY)
         error = caught.value
         assert error.unknown and error.kind == kind and KEYS.secret not in repr(error)
-        assert error.evidence.order == ORDER
-        assert error.evidence.fills == [FILL] and error.evidence.positions == [POSITION]
+        assert record(error.evidence.order) == {
+            k: v for k, v in ORDER.items() if k != "attachAlgoOrds"
+        }
+        assert [record(r) for r in error.evidence.fills] == [
+            {k: v for k, v in FILL.items() if k != "billId"}
+        ]
+        assert [record(r) for r in error.evidence.positions] == [POSITION]
         assert error.evidence.open_orders == error.evidence.stops == []
         with pytest.raises(DemoError, match="禁止重复"):
             api.place(ENTRY)
@@ -431,7 +447,9 @@ def test_not_found_is_not_zero_fill_and_cancel_timeout_not_canceled(exchange):
         with pytest.raises(DemoError) as error:
             api.cancel(BTC, CLIENT)
         assert error.value.unknown and error.value.evidence.order is None
-        assert error.value.evidence.fills == [FILL]
+        assert [record(r) for r in error.value.evidence.fills] == [
+            {k: v for k, v in FILL.items() if k != "billId"}
+        ]
         with pytest.raises(DemoError):
             api.cancel(BTC, CLIENT)
         assert len(exchange.posts) == 2
@@ -604,7 +622,9 @@ def test_local_limits_and_server_retry_after_never_replay(exchange, monkeypatch)
         once.assert_called_once()
         exchange.data["trade/fills"] = [FILL]
         clock.monotonic.return_value = 110
-        assert api.fills(BTC) == [FILL]
+        assert [record(r) for r in api.fills(BTC)] == [
+            {k: v for k, v in FILL.items() if k != "billId"}
+        ]
         assert not exchange.posts
 
 
@@ -629,3 +649,155 @@ def test_no_keychain_no_private_probe(exchange, monkeypatch):
         demo_vault.save(KEYS)
     assert error.value.kind == "keychain" and KEYS.secret not in str(error.value)
     assert not exchange.paths
+
+
+def test_private_fields_do_not_leave_adapter_and_fixture_is_not_remote(exchange):
+    hidden = {
+        "uid": KEYS.uid,
+        "mainUid": KEYS.uid,
+        "posId": "internal-position",
+        "apiKey": KEYS.key,
+        "secret": KEYS.secret,
+        "passphrase": KEYS.passphrase,
+        "OK-ACCESS-SIGN": "private-signature",
+        "tag": "private-tag",
+        "label": "private-label",
+        "notes": "private-notes",
+        "ip": "private-ip",
+        "source": "okx_demo",
+        "observedAt": 1,
+    }
+    exchange.data["account/balance"] = [{**hidden, "details": [{**DETAIL, **hidden}]}]
+    exchange.post = lambda _: response([{**ACK, **hidden, "ts": "970"}])
+    with exchange.api() as api:
+        proof = api.start()
+        ack = api.place(ENTRY)
+        exchange.data["account/positions"] = [
+            dict(
+                POSITION, **hidden, realizedPnl="2.30", fundingFee="-0.15", fee="-0.2", uTime="980"
+            )
+        ]
+        exchange.data["trade/order"] = [{**ORDER, **hidden}]
+        exchange.data["trade/fills"] = [{**FILL, **hidden, "fillPnl": ""}]
+        exchange.data["trade/orders-pending"] = [{**ORDER, **hidden, "state": "partially_filled"}]
+        exchange.data["trade/orders-algo-pending"] = [
+            {
+                **hidden,
+                "instType": "SWAP",
+                "instId": BTC,
+                "algoId": "123",
+                "algoClOrdId": CLIENT,
+                "state": "live",
+                "ordType": "conditional",
+                "slTriggerPxType": "mark",
+                "slTriggerPx": "96",
+            }
+        ]
+        balance, position = api.balance(), api.positions()[0]
+        order, fill = api.order(BTC, CLIENT), api.fills(BTC, "82")[0]
+        returned = [balance, position, order, fill, ack, api.open_orders()[0], api.stops()[0]]
+        assert proof["source"] == "fixture"
+        assert all(record(row) and row["observedAt"] != 1 for row in returned)
+        assert ack["ts"] == "970" and order["uTime"] == "1000"
+        assert (position["realizedPnl"], position["fundingFee"], position["fee"]) == (
+            "2.30",
+            "-0.15",
+            "-0.2",
+        )
+        assert fill["fillTime"] == "999" and fill["tradeId"] == "41"
+        assert fill["feeCcy"] == "USDT" and fill["fee"] == "-0.001"
+        assert "billId" not in fill and "fillPnl" not in fill and "upl" not in balance["details"][0]
+        assert "attachAlgoOrds" not in order
+        for row in [*returned, balance["details"][0], proof]:
+            assert not row.keys() & (hidden.keys() - {"source", "observedAt"})
+            assert all(
+                secret not in repr(row) for secret in (KEYS.secret, KEYS.key, KEYS.passphrase)
+            )
+        exchange.data["account/positions"] = [dict(POSITION, fundingFee={"raw": KEYS.secret})]
+        with pytest.raises(DemoError) as e:
+            api.positions()
+        assert KEYS.secret not in str(e.value)
+
+
+def test_only_reconciled_funding_bills_no_raw_ids_or_assumed_zeros(exchange):
+    end = now_ms() - 10_000
+    begin = end - 8 * 3_600_000
+    bill = {
+        "billId": "100",
+        "instType": "SWAP",
+        "instId": BTC,
+        "ccy": "USDT",
+        "mgnMode": "isolated",
+        "ts": str(end),
+        "subType": "173",
+        "pnl": "-0.09",
+        "balChg": "0",
+        "fee": "0",
+        "uid": KEYS.uid,
+        "notes": KEYS.secret,
+    }
+
+    def page(request):
+        query = dict(request.url.params)
+        subtype = query.pop("subType")
+        assert query == {
+            "instType": "SWAP",
+            "instId": BTC,
+            "mgnMode": "isolated",
+            "ccy": "USDT",
+            "begin": str(begin),
+            "end": str(end),
+            "limit": "100",
+        }
+        if subtype == "173":
+            return response([bill, bill, dict(bill, billId="102", ts=str(begin + 100), pnl="")])
+        assert subtype == "174"
+        return response([dict(bill, billId="103", ts=str(begin), subType="174", pnl="0.05")])
+
+    exchange.data["account/bills"] = page
+    with exchange.api() as api:
+        results = api.funding(BTC, begin, end)
+        assert results[0]["ts"] == str(begin) and results[-1]["ts"] == str(end)
+        assert [r["fundingFee"] for r in results] == ["0.05", None, "-0.09"]
+        assert all(record(r) and r["ccy"] == "USDT" for r in results)
+        assert all(
+            r.keys().isdisjoint({"billId", "uid", "notes", "pnl", "balChg", "fee"}) for r in results
+        )
+        assert len({r["fundingId"] for r in results}) == 3
+        assert [r["fundingId"] for r in api.funding(BTC, begin, end)] == [
+            r["fundingId"] for r in results
+        ]
+        assert not exchange.posts
+        with pytest.raises(DemoError, match="七天"):
+            api.funding(BTC, begin - 7 * 86_400_000)
+
+
+@pytest.mark.parametrize(
+    "override",
+    [
+        {"ccy": "BTC"},
+        {"instId": "ETH-USDT-SWAP"},
+        {"ts": "1"},
+        {"mgnMode": "cross"},
+        {"pnl": "0.2"},
+        {"subType": "174"},
+        {"pnl": "NaN"},
+    ],
+)
+def test_funding_conflict_never_yields_a_cost(exchange, override):
+    at = now_ms() - 5_000
+    row = {
+        "instType": "SWAP",
+        "instId": BTC,
+        "billId": "10",
+        "mgnMode": "isolated",
+        "ccy": "USDT",
+        "ts": str(at),
+        "subType": "173",
+        "pnl": "-0.20",
+        **override,
+    }
+    exchange.data["account/bills"] = [row]
+    with exchange.api() as api, pytest.raises(DemoError):
+        api.funding(BTC, at - 1000, at + 100)
+    assert not exchange.posts

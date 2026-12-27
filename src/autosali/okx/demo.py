@@ -7,11 +7,13 @@ from collections import defaultdict, deque
 from dataclasses import dataclass
 from decimal import Decimal
 from functools import wraps
+from hashlib import sha256
 from threading import Lock, RLock
 from typing import ClassVar
 
 import httpx
 
+from . import demo_fields as fields
 from .account import funds, verify_config
 from .contracts import identifier
 from .notices import banned_at
@@ -116,6 +118,7 @@ class _Reader(Reader):
     # OKX 对每个接口分别限速。按会话保守计数，不跨合约并发突发。
     _limits: ClassVar = {
         Endpoint.CONFIG: 5,
+        Endpoint.BILLS: 5,
         Endpoint.TIME: 10,
         Endpoint.BALANCE: 10,
         Endpoint.POSITIONS: 10,
@@ -137,7 +140,7 @@ class _Reader(Reader):
             raise DemoError("rate_limit", "模拟盘接口仍在限频，请稍后核对")
         calls = self._calls[route]
         if len(calls) >= self._limits.get(route, 60):
-            delay = calls.popleft() + 2 - now
+            delay = calls.popleft() + (1 if route == Endpoint.BILLS else 2) - now
             if delay > 0:
                 time.sleep(delay)
         calls.append(time.monotonic())
@@ -268,6 +271,7 @@ class DemoAPI:
         self._switch = Lock()
         self._generation = 0
         self._client = httpx.Client(timeout=10, transport=transport, follow_redirects=False)
+        self._source = "okx_demo" if transport is None else "fixture"
         self._reader = _Reader(self._client, keys)
         self._running = self._verified = False
         self._submitted: dict[str, dict] = {}
@@ -320,6 +324,14 @@ class DemoAPI:
                 pass  # 超过签名校时窗口，必须重新验证身份。
         self._identity()
 
+    def _project(self, row: dict, allowed: str) -> dict:
+        # 采集时间不可冒用作交易所的事件时间。来源只由适配层决定。
+        return {
+            **fields.select(row, allowed),
+            "source": self._source,
+            "observedAt": self._reader.server_ms(),
+        }
+
     @_operation
     def verify(self) -> dict:
         """只读验证。返回摘要可用于本机配置界面，不返回身份、资产数值或密钥。"""
@@ -327,6 +339,7 @@ class DemoAPI:
         self.balance()
         return {
             "environment": "demo",
+            "source": self._source,
             "verified": True,
             "trade_permission": True,
             "at_ms": self._reader.server_ms(),
@@ -352,7 +365,10 @@ class DemoAPI:
             funds(row, self._reader.server_ms())
         except Rejected as exc:
             raise DemoError("balance", str(exc)) from None
-        return row
+        return {
+            **self._project(row, fields.BALANCE),
+            "details": [fields.select(single(row["details"]), fields.CURRENCY)],
+        }
 
     @_operation
     def positions(self, symbol: str | None = None) -> list[dict]:
@@ -362,7 +378,7 @@ class DemoAPI:
         net_positions(rows)
         for row in rows:
             _instrument(row, symbol)
-        return rows
+        return [self._project(row, fields.POSITION) for row in rows]
 
     def _pending(self, symbol, endpoint, key, **query):
         query.update(_filter(symbol))
@@ -370,7 +386,8 @@ class DemoAPI:
         rows = all_pages(self._reader, endpoint, key, **query)
         for row in rows:
             _instrument(row, symbol)
-        return rows
+        allowed = fields.STOP if endpoint == Endpoint.ALGOS else fields.ORDER
+        return [self._project(row, allowed) for row in rows]
 
     @_operation
     def open_orders(self, symbol: str | None = None) -> list[dict]:
@@ -417,7 +434,7 @@ class DemoAPI:
         ):
             raise DemoError("protocol", "查询结果与原始委托不符")
         self._ids[client_id] = oid
-        return row
+        return self._project(row, fields.ORDER)
 
     @_operation
     def fills(self, symbol: str, order_id: str | None = None) -> list[dict]:
@@ -446,7 +463,59 @@ class DemoAPI:
                 number(row["fillPnl"], signed=True)
             if found.setdefault(tid, row) != row:
                 raise DemoError("protocol", "同一合约的成交编号存在冲突")
-        return sorted(found.values(), key=lambda r: (int(r["fillTime"]), int(r["tradeId"])))
+        ordered = sorted(found.values(), key=lambda r: (int(r["fillTime"]), int(r["tradeId"])))
+        return [self._project(row, fields.FILL) for row in ordered]
+
+    @_operation
+    def funding(self, symbol: str, begin_ms: int, end_ms: int | None = None) -> list[dict]:
+        """近七天专户逐笔资金费。与公开资金费率、持仓累计资金费分开取证。"""
+        check_symbol(symbol)
+        self._ready()
+        now = self._reader.server_ms()
+        if end_ms is None:
+            end_ms = now
+        if (
+            type(begin_ms) is not int
+            or type(end_ms) is not int
+            or not now - 7 * 86_400_000 < begin_ms <= end_ms <= now
+        ):
+            raise Rejected("资金费账单只接受近七天内的 UTC 毫秒区间")
+        found = {}
+        for subtype in ("173", "174"):
+            rows = all_pages(
+                self._reader,
+                Endpoint.BILLS,
+                "billId",
+                instType="SWAP",
+                instId=symbol,
+                ccy="USDT",
+                mgnMode="isolated",
+                subType=subtype,
+                begin=str(begin_ms),
+                end=str(end_ms),
+            )
+            for row in rows:
+                _instrument(row, symbol)
+                bill = _exchange_id(row.get("billId"))
+                if (
+                    row.get("subType") != subtype
+                    or row.get("ccy") != "USDT"
+                    or row.get("mgnMode") != "isolated"
+                    or not begin_ms <= timestamp(row.get("ts")) <= end_ms
+                    or bill in found
+                ):
+                    raise DemoError("protocol", "模拟资金费账单归属、时间或编号冲突")
+                record = self._project(row, fields.FUNDING)
+                # 不转出原始账单号。只提供可跨页、跨次核对的事件编号。
+                record["fundingId"] = sha256(f"autosali/demo/{symbol}/{bill}".encode()).hexdigest()
+                amount = record.pop("pnl", None)
+                if amount is not None:
+                    value = number(amount, signed=True)
+                    if (subtype == "173" and value > 0) or (subtype == "174" and value < 0):
+                        raise DemoError("protocol", "资金费方向与金额冲突")
+                record["fundingFee"] = amount
+                found[bill] = record
+        return sorted(found.values(), key=lambda r: (int(r["ts"]), r["fundingId"]))
 
     def _check_entry(self, body: dict):
         """发出新增委托前复核当前合约和账户，不改动任何交易所设置。"""
@@ -542,10 +611,7 @@ class DemoAPI:
                 value for key, value in self._ids.items() if key != client_id
             ):
                 raise DemoError("protocol", "交易所委托编号存在冲突")
-            receipt = {key: row[key] for key in ("ordId", "clOrdId", "sCode")}
-            if "ts" in row:
-                timestamp(row["ts"])
-                receipt["ts"] = row["ts"]
+            receipt = self._project(row, fields.ACK)
             self._ids[client_id] = oid
             if not cancel:
                 self._owned.add(client_id)

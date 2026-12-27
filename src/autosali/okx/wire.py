@@ -34,6 +34,7 @@ class Endpoint(Enum):
     ANNOUNCEMENTS = "support/announcements"
     CONFIG = "account/config"
     BALANCE = "account/balance"
+    BILLS = "account/bills"
     PRODUCTS = "account/instruments"
     LEVERAGE = "account/leverage-info"
     POSITIONS = "account/positions"
