@@ -1,0 +1,262 @@
+"""单个逐仓净持仓的模拟委托。输入是独立意图，不读取模型、密钥或历史演练账本。"""
+
+from dataclasses import dataclass, field
+from decimal import Decimal
+from uuid import uuid4
+
+from .demo_session_receipts import Position, Receipt, position, protected
+from .demo_session_signal import Decision
+from .ledger.types import Order
+from .market import DAY, HOUR
+from .models import Side
+from .okx.account import Funds, funds
+from .okx.contracts import identifier, order_shape
+from .okx.wire import Rejected, check_symbol, number, objects
+from .risk.portfolio import Exposure, allocate
+
+ZERO = Decimal(0)
+QUOTE_MS = 5_000
+
+
+def amount(value: Decimal) -> str:
+    return format(value, "f")
+
+
+@dataclass(repr=False)
+class Account:
+    balance: Funds
+    positions: dict[str, Position]
+    orders: list[dict] = field(repr=False)
+    stops: list[dict] = field(repr=False)
+
+    @classmethod
+    def read(cls, api, clock):
+        balances = api.balance()
+        rows = objects(api.positions())
+        orders = objects(api.open_orders())
+        stops = objects(api.stops())
+        now = clock()
+        actual = {}
+        for row in rows:
+            symbol = check_symbol(row.get("instId"))
+            held = position([row], symbol, now)
+            if held:
+                if symbol in actual:
+                    raise Rejected("同一合约出现多条净持仓")
+                actual[symbol] = held
+        return cls(funds(balances, now), actual, orders, stops)
+
+    def view(self) -> dict:
+        return {
+            "equity": amount(self.balance.equity),
+            "available": amount(self.balance.available),
+            "balanceAt": self.balance.updated_ms,
+            "upl": amount(sum((p.unrealized for p in self.positions.values()), ZERO)),
+            "positions": [
+                {
+                    "instId": symbol,
+                    "pos": amount(p.net),
+                    "avgPx": amount(p.average),
+                    "markPx": amount(p.mark),
+                    "upl": amount(p.unrealized),
+                }
+                for symbol, p in sorted(self.positions.items())
+            ],
+            "openOrders": len(self.orders),
+            "stops": len(self.stops),
+        }
+
+    def flat(self):
+        return not (self.positions or self.orders or self.stops)
+
+    def confirmed(self, symbol: str, expected: Decimal):
+        if set(self.positions) != ({symbol} if expected else set()) or (
+            expected and self.positions[symbol].net != expected
+        ):
+            raise Rejected("委托、成交与实际净仓不符")
+
+    def covered(self, holding: dict, now: int) -> bool:
+        return protected(
+            self.stops,
+            holding["instId"],
+            holding["clOrdId"],
+            number(holding["net"], signed=True),
+            number(holding["backup"], positive=True),
+            now,
+        )
+
+
+def opening(decision: Decision, account: Account, now: int) -> Order:
+    proposal = decision.proposal
+    if not proposal or not account.flat():
+        raise Rejected("仅在专户空仓、无挂单且有独立意图时允许首仓")
+    signal = decision.forecast
+    entry = proposal.entry
+    if (
+        entry.instrument.symbol != check_symbol(signal.symbol)
+        or entry.close_ms != signal.at_ms
+        or entry.close_ms % DAY
+        or not 0 <= now - entry.close_ms < HOUR
+        or not 0 <= now - proposal.quote_ms < QUOTE_MS
+        or entry.terms.equity != account.balance.equity
+        or entry.terms.available != account.balance.available
+    ):
+        raise Rejected("模拟信号、盘口时效或权益核对不符")
+    plan = allocate(
+        entry.instrument,
+        entry.side,
+        entry.limit,
+        entry.normal,
+        entry.backup,
+        entry.terms,
+        proposal.limits,
+        Exposure(),
+        Exposure(),
+        ZERO,
+        entry.requested,
+    )
+    return Order(
+        uuid4().hex,
+        signal.symbol,
+        entry.side,
+        entry.version,
+        plan.quantity,
+        now,
+        False,
+        True,
+        entry.limit,
+        signal=entry,
+        reservation=plan.exposure,
+        leverage=plan.leverage,
+    )
+
+
+def reduce_only(holding: dict, account: Account, now: int) -> Order:
+    symbol = check_symbol(holding["instId"])
+    net = number(holding["net"], signed=True)
+    account.confirmed(symbol, net)
+    if not net or account.orders:
+        raise Rejected("只减仓前尚未核实余仓或普通挂单")
+    side = Side.SHORT if net > 0 else Side.LONG
+    return Order(uuid4().hex, symbol, side, holding["version"], abs(net), now, True, False, None)
+
+
+def intent(order: Order, decision_id: str, reference: Decimal, session_id: str) -> dict:
+    return {
+        "body": order_shape(order),
+        "decisionId": decision_id,
+        "referencePx": amount(reference),
+        "sessionId": session_id,
+        "created": order.created_ms,
+        "version": order.version,
+        "normal": amount(order.signal.normal) if order.signal else None,
+        "ordId": "",
+        "accFillSz": "0",
+        "trades": {},
+        "state": "intent",
+        "cancelRequested": False,
+    }
+
+
+def restore(pending: dict) -> Order:
+    """恢复只为查询核对。没有 Entry，不能用恢复对象重新生成首仓报文。"""
+    body = pending["body"]
+    if body["side"] not in ("buy", "sell") or type(body["reduceOnly"]) is not bool:
+        raise Rejected("待核对委托记录异常")
+    return Order(
+        identifier(body["clOrdId"]),
+        check_symbol(body["instId"]),
+        Side.LONG if body["side"] == "buy" else Side.SHORT,
+        pending["version"],
+        number(body["sz"], positive=True),
+        pending["created"],
+        body["reduceOnly"],
+        body["ordType"] == "ioc",
+        number(body["px"], positive=True) if "px" in body else None,
+        exchange_id=pending["ordId"],
+    )
+
+
+def order_event(pending: dict, state: str, *, remote=False) -> dict:
+    body = pending["body"]
+    return {
+        "kind": "order",
+        "source": "okx_demo" if remote else "local",
+        "state": state,
+        **{key: body[key] for key in ("instId", "clOrdId", "side", "sz", "reduceOnly", "ordType")},
+        **{key: pending[key] for key in ("decisionId", "ordId", "accFillSz", "referencePx")},
+        "px": body.get("px"),
+    }
+
+
+def reconcile(pending: dict, result: Receipt, account: Account, holding: dict | None):
+    """只在成交全集、实际净仓及挂单同时匹配后才认领。旧成交字段不可改写。"""
+    order = restore(pending)
+    base = number(holding["net"], signed=True) if holding else ZERO
+    if order.reduce_only != bool(holding) or (
+        holding
+        and (
+            holding["instId"] != order.symbol
+            or order.side * base >= 0
+            or order.quantity > abs(base)
+        )
+    ):
+        raise Rejected("减仓归属或方向异常")
+    net = base + order.side * result.cumulative
+    account.confirmed(order.symbol, net)
+    if result.terminal:
+        if account.orders:
+            raise Rejected("委托已返回终态，仍有普通挂单待核实")
+    elif len(account.orders) != 1 or any(
+        account.orders[0].get(key) != value
+        for key, value in {
+            "instId": order.symbol,
+            "ordId": result.order_id,
+            "clOrdId": order.client_id,
+        }.items()
+    ):
+        raise Rejected("尚未核实部分成交或在途余单")
+    trades = {
+        t.trade_id: {
+            "kind": "fill",
+            "source": "okx_demo",
+            "decisionId": pending["decisionId"],
+            "instId": order.symbol,
+            "ordId": result.order_id,
+            "clOrdId": order.client_id,
+            "tradeId": t.trade_id,
+            "side": pending["body"]["side"],
+            "fillTime": t.at_ms,
+            "fillSz": amount(t.quantity),
+            "fillPx": amount(t.price),
+            "fee": amount(t.fee),
+            "feeCcy": "USDT",
+            "fillPnl": amount(t.pnl),
+            "referencePx": pending["referencePx"],
+        }
+        for t in result.trades
+    }
+    if any(trades.get(key) != old for key, old in pending["trades"].items()):
+        raise Rejected("已记录成交发生变化或缺失")
+    events = [value for key, value in trades.items() if key not in pending["trades"]]
+    updated = {
+        **pending,
+        "ordId": result.order_id,
+        "accFillSz": amount(result.cumulative),
+        "state": result.state,
+        "trades": trades,
+    }
+    if updated != pending:
+        events.insert(0, order_event(updated, result.state, remote=True))
+    if not result.terminal:
+        return updated, holding, events
+    if net and not holding:
+        holding = {
+            "instId": order.symbol,
+            "clOrdId": order.client_id,
+            "version": order.version,
+            "decisionId": pending["decisionId"],
+            "normal": pending["normal"],
+            "backup": pending["body"]["attachAlgoOrds"][0]["slTriggerPx"],
+        }
+    return None, {**holding, "net": amount(net)} if net else None, events
