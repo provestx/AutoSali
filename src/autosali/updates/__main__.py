@@ -36,7 +36,7 @@ def perform(request):
                 if isinstance(exc, Rejected)
                 else "操作未完成。请核查压缩包、可用空间、文件权限及安装版本。"
             )
-            if request.get("op") not in ("status", "predict"):
+            if request.get("op") not in ("status", "predict", "verifyAccess"):
                 with suppress(OSError, ValueError):
                     manager.commit(channel, "操作未完成 · " + message)
             emit(ok=False, message=message, state=manager.report())

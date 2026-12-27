@@ -170,6 +170,17 @@
           }
           Label("发现新版后，确认一次即可自动下载、校验 SHA-256 并安装。", systemImage: "checkmark.shield")
             .font(.caption).foregroundStyle(.secondary)
+          if !software {
+            DisclosureGroup("私有仓库授权") {
+              VStack(alignment: .leading, spacing: 8) {
+                Text("优先读取 Mac 钥匙串中的 ProvMO 专用凭据。没有专用条目时，使用本机已登录的 GitHub CLI。")
+                Text("验证会下载并校验完整模型，不安装。转为私有后请再验证一次。")
+                Button("验证下载权限") {
+                  desk.send(UpdateRequest(op: "verifyAccess", channel: .model))
+                }
+              }.font(.caption).frame(maxWidth: .infinity, alignment: .leading)
+            }
+          }
           if let offer {
             let pending = software && desk.info?.pendingSoftware == true
             let newer = desk.info.map { offer.canInstall(channel, on: $0) } ?? false

@@ -1,4 +1,4 @@
-"""向 GitHub 仓库请求数据。只使用独立的临时裸库，不检出或运行远端代码。"""
+"""向 GitHub 仓库请求数据。仅用临时裸库或受限只读 API，不检出或运行远端代码。"""
 
 import os
 import re
@@ -13,14 +13,20 @@ import httpx
 from autosali.settings import Rejected
 
 from .archive import RESEARCH_PREFIX, write
-from .payload import MAX, PIN, decode, require, safe_name, sha, version
+from .model_source import REPO, ModelSource
+from .payload import MAX, PIN, decode, model, require, safe_name, sha, version
 
 REMOTE = {
     "software": "https://github.com/provestx/AutoSali.git",
     "model": "https://github.com/provestx/ProvMO.git",
 }
 BRANCH = {"software": "main", "model": "main"}
-REPOSITORIES = {"software": "provestx/AutoSali", "model": "provestx/ProvMO"}
+REPOSITORIES = {"software": "provestx/AutoSali", "model": REPO}
+SIGNATURE = "GitHub 未确认仓库所有者的已签名发布提交，或版本已变化，请稍后重新检查"
+
+
+class AccessRequired(Rejected):
+    """匿名检查被拒，允许使用独立的模型读取通道。"""
 
 
 def github_main(channel):
@@ -36,6 +42,8 @@ def github_main(channel):
                 for block in reply.iter_bytes(16384):
                     data.extend(block)
                     require(len(data) <= 131072, error)
+            elif channel == "model" and reply.status_code in (401, 403, 404, 429):
+                raise AccessRequired(error)
             elif reply.status_code in (403, 404, 429) and shutil.which("gh"):
                 # 私有库或匿名额度用尽时，授权由本机 GitHub CLI 管理。禁止交互及输出诊断。
                 data = subprocess.run(
@@ -51,27 +59,35 @@ def github_main(channel):
             else:
                 raise Rejected(error)
         return decode(data)["commit"]
+    except AccessRequired:
+        raise
     except (httpx.HTTPError, OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
         raise Rejected(error) from None
 
 
-def verify_main(channel, commit, tree):
-    record = github_main(channel)
-    error = "GitHub 未确认仓库所有者的已签名发布提交，或版本已变化，请稍后重新检查"
+def verified_commit(record):
     try:
         signed = record["commit"]
         check = signed["verification"]
+        commit, tree = record["sha"], signed["tree"]["sha"]
         require(
-            record["sha"] == commit
-            and signed["tree"]["sha"] == tree
+            re.fullmatch("[0-9a-f]{40}", commit)
+            and re.fullmatch("[0-9a-f]{40}", tree)
+            and type(record["author"]["id"]) is int
             and record["author"]["id"] == 306046961  # provestx
+            and type(record["committer"]["id"]) is int
             and record["committer"]["id"] == 19864447  # GitHub web-flow
             and check["verified"] is True
             and check["reason"] == "valid",
-            error,
+            SIGNATURE,
         )
+        return commit, tree
     except (TypeError, KeyError):
-        raise Rejected(error) from None
+        raise Rejected(SIGNATURE) from None
+
+
+def verify_main(channel, commit, tree):
+    require(verified_commit(github_main(channel)) == (commit, tree), SIGNATURE)
 
 
 def software_index(git, latest, commit):
@@ -132,9 +148,66 @@ def release_index(raw):
     return index
 
 
+def _model_offer(commit, raw):
+    index = release_index(raw)
+    require(
+        version(index["version"]) != version("0.1") or index["sha256"] == PIN,
+        "ProvMO 0.1 与内置摘要不一致",
+    )
+    return {
+        "commit": commit,
+        "version": index["version"],
+        "bytes": index["bytes"],
+        "digest": index["sha256"],
+        "manifestSha256": index["manifest_sha256"],
+        "modelSha256": index["model_sha256"],
+    }
+
+
+def _unchanged(requested, offer):
+    require(
+        requested == offer and type(requested["bytes"]) is int,
+        "远程版本或摘要已变更，请重新检查",
+    )
+
+
+def _checked_zip(raw, offer):
+    require(
+        len(raw) == offer["bytes"] and sha(raw) == offer["digest"],
+        "ProvMO 数据包与发布索引不一致",
+    )
+    return raw
+
+
+def _authenticated_model(requested=None, *, probe=False):
+    source = ModelSource()
+    private = source.identity()
+    commit, tree = verified_commit(source.main())
+    offer = _model_offer(commit, source.index(tree))
+    if probe:
+        raw = _checked_zip(source.package(offer), offer)
+        model(raw, offer["digest"], offer=offer)
+        result = "私有仓库读取成功" if private else "当前仓库公开，转为私有后请再次验证"
+        return f"已通过授权下载并校验 ProvMO {offer['version']}，未安装。{result}"
+    if requested is None:
+        return offer
+    _unchanged(requested, offer)
+    return _checked_zip(source.package(offer), offer)
+
+
+def verify_model_access():
+    """用户单独发起的只读演练。即使仓库仍然公开也强制走授权路径。"""
+    return _authenticated_model(probe=True)
+
+
 def fetch(channel, requested=None):
     """先检查版本。用户明确选择后单独请求该版本，拒绝检查后换包。"""
     require(channel in BRANCH)
+    if channel == "model":
+        try:
+            head = verified_commit(github_main(channel))
+        except AccessRequired:
+            return _authenticated_model(requested)
     with tempfile.TemporaryDirectory(prefix="autosali-fetch-") as folder:
         root = Path(folder)
 
@@ -199,7 +272,11 @@ def fetch(channel, requested=None):
         )
         commit = git("rev-parse", "FETCH_HEAD").decode().strip()
         require(re.fullmatch("[0-9a-f]{40}", commit))
-        verify_main(channel, commit, git("rev-parse", f"{commit}^{{tree}}").decode().strip())
+        tree = git("rev-parse", f"{commit}^{{tree}}").decode().strip()
+        if channel == "model":
+            require(head == (commit, tree), SIGNATURE)
+        else:
+            verify_main(channel, commit, tree)
 
         def blob(path, limit):
             # 路径由本机决定，拒绝符号链接、子模块和超限对象。
@@ -213,43 +290,28 @@ def fetch(channel, requested=None):
             return data
 
         if channel == "model":
-            index = release_index(blob("releases/current.json", 4096))
-            latest = index["version"]
-            require(
-                version(latest) != version("0.1") or index["sha256"] == PIN,
-                "ProvMO 0.1 与内置摘要不一致",
-            )
-        else:
-            spec = tomllib.loads(blob("pyproject.toml", 128 * 1024).decode())
-            require(spec["project"]["name"] == "autosali", "远程产品标识不匹配")
-            latest = spec["project"]["version"]
-            version(latest)
-            require(len(latest.split(".")) == 3, "软件版本格式不兼容")
-            index = software_index(git, latest, commit)
+            offer = _model_offer(commit, blob("releases/current.json", 4096))
+            if requested is None:
+                return offer
+            _unchanged(requested, offer)
+            raw = blob(f"releases/ProvMO-{offer['version']}.zip", offer["bytes"])
+            return _checked_zip(raw, offer)
+
+        spec = tomllib.loads(blob("pyproject.toml", 128 * 1024).decode())
+        require(spec["project"]["name"] == "autosali", "远程产品标识不匹配")
+        latest = spec["project"]["version"]
+        version(latest)
+        require(len(latest.split(".")) == 3, "软件版本格式不兼容")
+        index = software_index(git, latest, commit)
         offer = {
             "version": latest,
             "commit": commit,
             "digest": index["sha256"],
             "bytes": index["bytes"],
         }
-        if channel == "model":
-            offer.update(
-                manifestSha256=index["manifest_sha256"],
-                modelSha256=index["model_sha256"],
-            )
         if requested is None:
             return offer
-        require(
-            requested == offer and type(requested["bytes"]) is int,
-            "远程版本或摘要已变更，请重新检查",
-        )
-        if channel == "model":
-            raw = blob(f"releases/ProvMO-{latest}.zip", offer["bytes"])
-            require(
-                len(raw) == offer["bytes"] and sha(raw) == offer["digest"],
-                "ProvMO 数据包与发布索引不一致",
-            )
-            return raw
+        _unchanged(requested, offer)
 
         # 只使用已安装的打包逻辑。远端文件当成字节读取，不导入远程模块。
         items = {}
