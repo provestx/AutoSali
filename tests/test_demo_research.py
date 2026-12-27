@@ -22,6 +22,7 @@ PREDICTION = {
     "targetEnd": T + DAY,
     "inputStart": T - 26 * HOUR,
     "inputEnd": T - 2 * HOUR,
+    "inputEndExclusive": T - HOUR,
     "generatedAt": T,
     "model": "ProvMO 0.1",
     "modelDigest": "a" * 64,
@@ -80,6 +81,11 @@ def test_maturity_requires_full_public_trade_bars_received_by_cutoff(pg_db, monk
     assert rows[0]["predictionKind"] == "historical_replay" and rows[0]["inputSha256"] == "c" * 64
     assert rows[0]["inputEndExclusive"] == T - HOUR and rows[0]["witnessedAt"] is None
     assert rows[1]["matureAt"] is rows[1]["verifiedAt"] is rows[1]["finalizedAt"] is None
+    evidence = [
+        [T + i * HOUR, "100", "110", "90", "101", "1000", T + (i + 1) * HOUR + 2] for i in range(24)
+    ]
+    digest = hashlib.sha256(json.dumps(evidence, separators=(",", ":")).encode()).hexdigest()
+    assert rows[1]["hours"] == 24 and rows[1]["publicBarsSha256"] == digest
     assert all(row["independent"] is False and row["a13Eligible"] is False for row in rows)
     assert "测试夹具 · 上涨" in str(observe(db, REQ)["decision"])
 
@@ -88,7 +94,7 @@ def test_replay_is_marked_even_with_mature_labels_and_never_treated_as_a_new_for
     db, _, _ = pg_db
     write(
         db,
-        {**PREDICTION, "result": "research_only"},
+        {**PREDICTION, "result": "research_only", "dataSource": "provmo_holdout24"},
         {
             **PREDICTION,
             "generatedAt": T + 1,
@@ -165,6 +171,33 @@ def test_a13_local_fee_sign_delay_and_absent_values_never_create_a_paper_event(p
     assert cost["observedDelayMs"] == 5 and rebate["observedDelayMs"] is None
     assert missing["fillUtc"].endswith("00:00:00.000000Z")
     assert all(r["kind"] == "fill" and not r["a13Eligible"] for r in (cost, rebate, missing))
+
+
+def test_a13_runtime_diagnostics_allow_known_issues_only_and_no_legacy_upgrade(pg_db):
+    db, _, _ = pg_db
+    issues = ["venue", "independent_witness", "source_manifests", "fixture", "input_window"]
+    report = {
+        "target": "provmo-a13-readonly-1",
+        "eligible": False,
+        "independent": False,
+        "missingOrIncompatible": issues,
+        "other": "notAllowed",
+    }
+    early = {
+        **PREDICTION,
+        "model": "fixture",
+        "dataSource": "fixture",
+        "generatedAt": T - 100,
+        "a13": report,
+        "inputEndExclusive": None,
+    }
+    write(db, early, start=T - 10)
+    page, (row,) = export(db)
+    assert row["a13Issues"] == sorted(issues) and "notAllowed" not in str(page)
+    assert row["inputEndExclusive"] is row["predictionKind"] is None
+    write(db, {**early, "a13": {**report, "eligible": True}})
+    with pytest.raises(Rejected, match="A13"):
+        export(db)
 
 
 def test_early_bar_never_counts_as_confirmed_and_historical_rows_show_labels(pg_db):

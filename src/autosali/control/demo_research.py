@@ -132,12 +132,14 @@ def slippage_bps(row, price):
 def market_label(conn, row, cutoff):
     """目标期左闭右开。已收满整日且全部小时线在查询截止前确认，才产生独立行情标签。"""
     start, end = time_ms(row.get("targetStart")), time_ms(row.get("targetEnd"))
+    if row.get("source") != "fixture" and row.get("dataSource") not in ("provmo_holdout24", MARKET):
+        return "unknown", None
     if not start or start % DAY or end != start + DAY or start != time_ms(row.get("signalAt")):
         return "unknown", None
     if cutoff < end:
         return "pending", None
     bars = conn.execute(
-        """SELECT start_ms, o, c, received_ms FROM bars
+        """SELECT start_ms, o, h, l, c, quote_volume, received_ms FROM bars
            WHERE symbol=%s AND kind='trade' AND confirmed AND quote_volume>0 AND interval_ms=%s
            AND start_ms>=%s AND start_ms<%s AND received_ms>=start_ms+interval_ms
            AND received_ms<=%s ORDER BY start_ms""",
@@ -145,15 +147,21 @@ def market_label(conn, row, cutoff):
     ).fetchall()
     if [b[0] for b in bars] != list(range(start, end, HOUR)):
         return "missing", None
-    open_price, close_price = bars[0][1], bars[-1][2]
-    if not all(x.is_finite() and x > 0 for x in (open_price, close_price)):
+    open_price, close_price = bars[0][1], bars[-1][4]
+    if not all(x.is_finite() and x > 0 for b in bars for x in b[1:-1]):
         return "missing", None
+    evidence = [[b[0], *(format(x, "f") for x in b[1:-1]), b[-1]] for b in bars]
+    raw = json.dumps(
+        evidence, sort_keys=True, separators=(",", ":"), ensure_ascii=True, allow_nan=False
+    )
     return "mature", {
         "kind": "market_label",
         "source": "fixture" if row["source"] == "fixture" else MARKET,
         "targetStart": start,
         "targetEnd": end,
-        "availableAt": max(b[3] for b in bars),
+        "availableAt": max(b[-1] for b in bars),
+        "hours": len(evidence),
+        "publicBarsSha256": hashlib.sha256(raw.encode("ascii")).hexdigest(),
         "targetOpen": format(open_price, "f"),
         "targetClose": format(close_price, "f"),
         "labelUp": close_price > open_price,
@@ -186,6 +194,7 @@ def record(conn, key, at, row, cutoff):
     }
     if kind in ("decision", "order", "fill"):
         event.update(
+            a13Issues=demo_a13.issues(row),
             instId=symbol,
             decisionId=stable_id("decision", row.get("decisionId")),
             clOrdId=stable_id("client", row.get("clOrdId")),
@@ -202,6 +211,7 @@ def record(conn, key, at, row, cutoff):
         status, label = market_label(conn, row, cutoff)
         value = row.get("probabilityUp")
         event.update(
+            inputEndExclusive=demo_a13.window_end(row),
             predictionId=stable_id("prediction", row.get("predictionId")),
             model=model_name(row.get("model")),
             ruleVersion=rule_version(row),

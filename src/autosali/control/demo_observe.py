@@ -436,13 +436,13 @@ def observe(conn, req: dict) -> dict:
             if row["kind"] != "decision":
                 return event
             reference = tuple(
-                row.get(k) for k in ("instId", "signalAt", "targetStart", "targetEnd")
+                row.get(k) for k in ("instId", "dataSource", "signalAt", "targetStart", "targetEnd")
             )
             if reference not in labels:
                 labels[reference] = research.market_label(conn, row, at)
             status, label = labels[reference]
             value = {
-                "unknown": "目标期未记录",
+                "unknown": "目标期未记录或输入来源待核实",
                 "pending": "目标期尚未结束",
                 "missing": "已到期，缺少完整公开小时线",
             }.get(status)
@@ -454,6 +454,9 @@ def observe(conn, req: dict) -> dict:
             if label:
                 event["facts"].append(
                     {"label": "行情收齐（UTC）", "value": iso_utc(label["availableAt"])}
+                )
+                event["facts"].append(
+                    {"label": "24 小时行情摘要", "value": label["publicBarsSha256"]}
                 )
             return event
 

@@ -4,6 +4,44 @@ from datetime import UTC, datetime
 from decimal import Decimal
 
 from autosali.market import DAY, HOUR
+from autosali.settings import Rejected
+
+ISSUES = {
+    "venue",
+    "independent_witness",
+    "source_manifests",
+    "logged_utc",
+    "fixture",
+    "dual_models_and_references",
+    "training_timeline",
+    "before_target",
+    "input_window",
+    "input_evidence",
+    "modelSha256",
+    "modelDigest",
+    "p",
+    "paper_event_chain",
+    "unit_dictionary",
+    "position_before_after",
+}
+
+
+def issues(row):
+    """只转写运行层已知的无资格原因代码。旧账本没有 A13 明细时保持未知。"""
+    report = row.get("a13")
+    if report is None:
+        return None
+    if (
+        isinstance(report, dict)
+        and report.get("target") == "provmo-a13-readonly-1"
+        and report.get("eligible") is False
+        and report.get("independent") is False
+        and isinstance(items := report.get("missingOrIncompatible"), list)
+        and all(isinstance(item, str) and item in ISSUES for item in items)
+        and {"venue", "independent_witness", "source_manifests"} <= set(items)
+    ):
+        return sorted(set(items))
+    raise Rejected("A13 来源或独立资格记录异常")
 
 
 def window_end(row):
@@ -17,6 +55,7 @@ def window_end(row):
         and row.get("targetEnd") == target + DAY
         and row.get("inputStart") == target - 26 * HOUR
         and row.get("inputEnd") == target - 2 * HOUR
+        and row.get("inputEndExclusive") == target - HOUR
     ):
         return target - HOUR
     return None
@@ -65,7 +104,7 @@ def observation(event):
     else:
         extra["recordedUtc"] = utc(event["recordedAt"])
     if event["kind"] == "decision":
-        extra.update(inputEndExclusive=window_end(event), witnessedAt=None)
+        extra["witnessedAt"] = None
     if event["kind"] == "fill":
         time = event.get("fillTime")
         fee = event.get("fee")

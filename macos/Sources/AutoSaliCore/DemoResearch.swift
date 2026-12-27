@@ -66,6 +66,7 @@ public enum DemoResearch {
   private static let fields: Set<String> = [
     "independent", "a13Eligible", "recordedUtc", "fillUtc", "observedDelayMs", "feeCost",
     "inputEndExclusive", "witnessedAt", "finalizedAt", "verifiedAt", "matureAt",
+    "publicBarsSha256", "hours", "a13Issues",
     "schema", "kind", "source", "recordedAt", "sessionId", "eventId",
     "instId", "decisionId", "clOrdId", "side", "referencePx", "ordId", "reason",
     "predictionId", "model", "ruleVersion", "inputCloses", "dataSource", "referenceAt",
@@ -86,6 +87,18 @@ public enum DemoResearch {
     }
     return event.allSatisfy { key, value in
       guard fields.contains(key) else { return false }
+      if key == "a13Issues", !(value is NSNull) {
+        guard let issues = value as? [String], ["decision", "order", "fill"].contains(kind) else {
+          return false
+        }
+        let known: Set<String> = [
+          "venue", "independent_witness", "source_manifests", "logged_utc", "fixture",
+          "dual_models_and_references", "training_timeline", "before_target", "input_window",
+          "input_evidence", "modelSha256", "modelDigest", "p", "paper_event_chain",
+          "unit_dictionary", "position_before_after",
+        ]
+        return known.isSuperset(of: issues)
+      }
       if key == "positions", !(value is NSNull) {
         guard kind == "account", let items = value as? [[String: Any]] else { return false }
         return items.allSatisfy {
