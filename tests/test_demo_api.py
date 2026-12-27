@@ -501,7 +501,7 @@ def test_duplicate_conflicting_and_paginated_fills(exchange):
             {"fillSz": "0"},
             {"tradeId": "0"},
         ]:
-            exchange.data["trade/fills"] = [FILL, dict(FILL, **bad)]
+            exchange.data["trade/fills"] = [FILL, {**FILL, "billId": "99", **bad}]
             with pytest.raises(DemoError):
                 api.fills(BTC, "82")
 
@@ -801,3 +801,128 @@ def test_funding_conflict_never_yields_a_cost(exchange, override):
     with exchange.api() as api, pytest.raises(DemoError):
         api.funding(BTC, at - 1000, at + 100)
     assert not exchange.posts
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"clOrdId": "other"},
+        {"state": "filled"},
+        {"state": "mismatch"},
+        {"ordId": "83"},
+        {"side": "sell"},
+        {"px": "111"},
+        {"ordId": "0"},
+        {"tdMode": "cross"},
+        {"sz": "50"},
+    ],
+)
+def test_reject_mismatched_order_evidence(exchange, bad):
+    with exchange.api() as api:
+        api.start()
+        api.place(ENTRY)
+        exchange.data["trade/order"] = [{**ORDER, **bad}]
+        with pytest.raises(DemoError):
+            api.order(BTC, CLIENT)
+        assert len(exchange.posts) == 1
+
+
+def test_order_and_fill_ids_must_agree_in_both_directions(exchange):
+    with exchange.api() as api:
+        api.order(BTC, CLIENT)
+        exchange.data["trade/order"] = [dict(ORDER, clOrdId="different")]
+        with pytest.raises(DemoError, match="冲突"):
+            api.order(BTC, "different")
+        for change in ({"clOrdId": "other"}, {"ordId": "85"}):
+            exchange.data["trade/fills"] = [{**FILL, **change}]
+            with pytest.raises(DemoError, match="归属"):
+                api.fills(BTC)
+        assert not exchange.posts
+
+
+def test_expired_clock_requires_new_identity_before_query(exchange):
+    with exchange.api() as api:
+        api.verify()
+        api._reader._synced_at -= 61
+        exchange.data["account/config"] = [dict(CONFIG, uid="345")]
+        with pytest.raises(DemoError) as err:
+            api.positions()
+        assert err.value.kind == "account" and exchange.paths[-2:] == [
+            "public/time",
+            "account/config",
+        ]
+        assert "account/positions" not in exchange.paths
+    assert api._reader.keys is None
+
+
+def test_keychain_read_back_and_environment_guards(exchange, keychain, monkeypatch):
+    items, store = keychain
+    store.set_password.side_effect = lambda *_: None
+    with pytest.raises(DemoError, match="写入"):
+        demo_vault.save(KEYS)
+    items[demo_vault.SERVICE, demo_vault.SLOT] = '["incomplete"]'
+    with pytest.raises(DemoError, match="损坏"):
+        demo_vault.load()
+    store.delete_password.side_effect = lambda *_: None
+    with pytest.raises(DemoError, match="删除"):
+        demo_vault.delete()
+    monkeypatch.setenv("AUTOSALI_ENV", "live")
+    with pytest.raises(DemoError) as err:
+        demo_vault.configured()
+    assert err.value.kind == "environment" and not exchange.posts
+
+
+def test_network_before_submission_is_distinct_from_unknown_write(exchange):
+    exchange.data["public/time"] = Mock(side_effect=httpx.ConnectError(KEYS.secret))
+    with exchange.api() as api:
+        with pytest.raises(DemoError) as err:
+            api.start()
+        assert err.value.kind == "network" and not err.value.unknown
+        assert KEYS.secret not in repr(err.value) and not exchange.posts
+        exchange.data["public/time"] = lambda _: response([], "50004", 400)
+        with pytest.raises(DemoError) as err:
+            api.start()
+        assert err.value.kind == "timeout" and not err.value.unknown
+
+
+def test_invalid_or_missing_write_codes_cannot_fake_success(exchange):
+    exchange.post = lambda _: response([dict(ACK, sCode=KEYS.secret)])
+    exchange.data["trade/order"] = lambda _: response([], "50101", 401)
+    with exchange.api() as api:
+        api.start()
+        with pytest.raises(DemoError) as err:
+            api.place(ENTRY)
+        assert err.value.unknown and KEYS.secret not in str(err.value)
+        assert err.value.evidence.order is None and err.value.evidence.fills is None
+        assert exchange.paths[-1] == "trade/order" and len(exchange.posts) == 1
+        with pytest.raises(DemoError, match="启动"):
+            api.place(ENTRY)
+
+
+def test_incomplete_intent_and_off_tick_price_do_not_reach_exchange(exchange):
+    with exchange.api() as api:
+        api.start()
+        for body in ({}, dict(ENTRY, px="100.00001"), dict(ENTRY, sz="0.0001")):
+            with pytest.raises(DemoError):
+                api.place(body)
+        assert not exchange.posts
+
+
+def test_invalid_secret_bearing_input_and_bad_response_codes_are_not_echoed(exchange):
+    with pytest.raises(DemoError) as absent:
+        DemoAPI(None, transport=exchange.transport)
+    assert absent.value.kind == "authentication"
+    with exchange.api() as api:
+        api.start()
+        with pytest.raises(DemoError) as invalid:
+            api.place({"unexpected": {KEYS.secret}})
+        assert invalid.value.kind == "protocol" and KEYS.secret not in repr(invalid.value)
+        exchange.data["account/positions"] = [dict(POSITION, ccy=KEYS.secret)]
+        with pytest.raises(DemoError) as bad_currency:
+            api.positions()
+        assert KEYS.secret not in repr(bad_currency.value)
+        exchange.data["account/config"] = lambda _: response([], code=KEYS.secret)
+        with pytest.raises(DemoError) as bad_code:
+            api.verify()
+        assert not bad_code.value.code and KEYS.secret not in repr(bad_code.value)
+        assert not exchange.posts

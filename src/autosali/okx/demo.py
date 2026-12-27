@@ -289,6 +289,8 @@ class DemoAPI:
     def close(self) -> None:
         self.pause()
         with self._lock:
+            self._reader.keys = None
+            self._verified = False
             self._client.close()
 
     def pause(self) -> None:
@@ -397,6 +399,13 @@ class DemoAPI:
     def stops(self, symbol: str | None = None) -> list[dict]:
         return self._pending(symbol, Endpoint.ALGOS, "algoId", ordType="conditional,oco")
 
+    def _bind_id(self, client_id: str, oid: str):
+        if self._ids.get(client_id, oid) != oid or any(
+            value == oid and key != client_id for key, value in self._ids.items()
+        ):
+            raise DemoError("protocol", "交易所委托编号存在冲突")
+        self._ids[client_id] = oid
+
     @_operation
     def order(self, symbol: str, client_id: str) -> dict:
         query = {"instId": check_symbol(symbol), "clOrdId": identifier(client_id)}
@@ -406,7 +415,6 @@ class DemoAPI:
         oid = _exchange_id(row.get("ordId"))
         if (
             row.get("clOrdId") != client_id
-            or oid != self._ids.get(client_id, oid)
             or row.get("tdMode") != "isolated"
             or row.get("posSide") != "net"
             or row.get("side") not in ("buy", "sell")
@@ -433,8 +441,9 @@ class DemoAPI:
             or ("px" in prior and Decimal(prior["px"]) != number(row.get("px"), positive=True))
         ):
             raise DemoError("protocol", "查询结果与原始委托不符")
-        self._ids[client_id] = oid
-        return self._project(row, fields.ORDER)
+        result = self._project(row, fields.ORDER)
+        self._bind_id(client_id, oid)
+        return result
 
     @_operation
     def fills(self, symbol: str, order_id: str | None = None) -> list[dict]:
@@ -444,12 +453,15 @@ class DemoAPI:
         self._ready()
         rows = all_pages(self._reader, Endpoint.FILLS, "billId", **query)
         found = {}
+        known = {oid: key for key, oid in self._ids.items()}
         for row in rows:
             _instrument(row, symbol)
             oid = _exchange_id(row.get("ordId"))
             tid = _exchange_id(row.get("tradeId"))
             if (
                 (order_id is not None and order_id != oid)
+                or (oid in known and row.get("clOrdId") != known[oid])
+                or self._ids.get(row.get("clOrdId"), oid) != oid
                 or row.get("posSide") != "net"
                 or row.get("side") not in ("buy", "sell")
                 or row.get("feeCcy") != "USDT"
@@ -607,12 +619,8 @@ class DemoAPI:
             response = self._client.send(request, auth=None, follow_redirects=False)
             row = single(_rows(response, client_id))
             oid = _exchange_id(row.get("ordId"))
-            if self._ids.get(client_id, oid) != oid or oid in (
-                value for key, value in self._ids.items() if key != client_id
-            ):
-                raise DemoError("protocol", "交易所委托编号存在冲突")
             receipt = self._project(row, fields.ACK)
-            self._ids[client_id] = oid
+            self._bind_id(client_id, oid)
             if not cancel:
                 self._owned.add(client_id)
             return receipt
