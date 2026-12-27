@@ -278,7 +278,10 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
 /// 错误仅取已知类别或欧易代码，不回显后台正文、请求头、账户标识或系统路径。
 public enum DemoSessionFault: Error, Sendable, Equatable {
   case environment, clock, passphrase, network, permissions, identity, auth, keychain, model
-  case conflict, unknown, missing, limited, timeout
+  case conflict, unknown, missing, limited, timeout, balanceData
+  case accountUID, accountType, accountMode, positionMode, autoLoan, copyRole
+  case assetCurrency, assetTime, assetDebt, assetBusy, assetUnverified
+  case usdtMissing, usdtEquity, usdtAvailable
 
   public init(kind: String?, code: String?) {
     switch code {
@@ -295,7 +298,22 @@ public enum DemoSessionFault: Error, Sendable, Equatable {
       case "environment": self = .environment
       case "clock": self = .clock
       case "permission": self = .permissions
-      case "account", "balance", "identity": self = .identity
+      case "account", "identity": self = .identity
+      case "balance": self = .balanceData
+      case "account_uid": self = .accountUID
+      case "account_type": self = .accountType
+      case "account_mode": self = .accountMode
+      case "position_mode": self = .positionMode
+      case "auto_loan": self = .autoLoan
+      case "copy_role": self = .copyRole
+      case "asset_currency": self = .assetCurrency
+      case "asset_time": self = .assetTime
+      case "asset_debt": self = .assetDebt
+      case "asset_busy": self = .assetBusy
+      case "asset_unverified": self = .assetUnverified
+      case "usdt_missing": self = .usdtMissing
+      case "usdt_equity": self = .usdtEquity
+      case "usdt_available": self = .usdtAvailable
       case "authentication", "auth": self = .auth
       case "ip", "network": self = .network
       case "keychain": self = .keychain
@@ -319,7 +337,22 @@ public enum DemoSessionFault: Error, Sendable, Equatable {
     case .passphrase: return "口令不符。请核对创建这组模拟 API 时设置的 Passphrase。"
     case .network: return "连接受限。请检查网络和模拟 API 的 IP 白名单，再验证连接。"
     case .permissions: return "权限不符。请只授予模拟 API 读取和交易权限，关闭提币。"
-    case .identity: return "专户核验未通过。请核对模拟账户 UID、合约模式、单向持仓和 USDT 余额，其他币种须无占用或负债。"
+    case .identity: return "模拟账户身份未核实。请核对原账户与未决记录，使用同一组模拟 API 重新验证。"
+    case .balanceData: return "模拟账户余额响应不完整。请刷新模拟盘资产后重新验证。"
+    case .accountUID: return "模拟账户 UID 不匹配或缺失。请核对同一组模拟凭据。首次配置普通账户可留空 UID。"
+    case .accountType: return "未核实普通模拟账户身份。请确认 API 来自本人模拟交易页面，无需创建子账户。"
+    case .accountMode: return "未核实合约模式。请在欧易模拟交易的「交易设置 → 账户模式」核对是否为合约模式。"
+    case .positionMode: return "未核实单向持仓。请在欧易模拟交易的合约设置中核对持仓模式。本版不支持双向持仓。"
+    case .autoLoan: return "未确认自动借币已关闭。请在欧易模拟账户核对借币设置。"
+    case .copyRole: return "未核实普通交易角色。请核对模拟账户是否正在带单或跟单。"
+    case .assetCurrency: return "余额明细缺少币种或有重复记录。请稍后重新验证，不必移除闲置虚拟币。"
+    case .assetTime: return "余额更新时间缺失或晚于服务器时间。请检查系统自动校时，稍后重新验证。"
+    case .assetDebt: return "检测到负债、利息或负余额。请在模拟账户资产明细中核对借款和利息。"
+    case .assetBusy: return "其他币种有冻结、占用或持仓风险。请在模拟盘核对挂单、仓位和策略。闲置虚拟币可保留。"
+    case .assetUnverified: return "余额明细不足以核实占用。请刷新模拟盘资产后重新验证。无需卖出闲置虚拟币。"
+    case .usdtMissing: return "余额明细中没有 USDT。请核对模拟交易账户中的虚拟 USDT 余额。"
+    case .usdtEquity: return "未核实正数 USDT 权益。请查看模拟账户的 USDT 币种权益，其他虚拟币不计入。"
+    case .usdtAvailable: return "USDT 可用余额缺失或异常。请在模拟交易账户核对 USDT 可用金额后重新验证。"
     case .auth: return "认证未通过。请将同一组模拟 API 的三项凭据重新填入，并核对有效期。"
     case .keychain: return "无法访问本机钥匙串。请解锁登录钥匙串，并核对 AutoSali 的访问权限。"
     case .model: return "模型尚未核实。请在 ProvMO 页面检查本机版本与完整性。"

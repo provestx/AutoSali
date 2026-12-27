@@ -11,6 +11,7 @@ from autosali import demo_vault
 from autosali.demo_experiment import CONTRACT
 from autosali.demo_session import MODEL, MODEL_ERROR, RESEARCH_ONLY, DemoSession
 from autosali.demo_session_journal import CHECKPOINT
+from autosali.okx.account import ACCOUNT_CHECKS
 from autosali.okx.demo import DemoError
 from autosali.okx.wire import DemoKeys, DemoLookup, Rejected, check_environment, now_ms
 
@@ -84,6 +85,8 @@ def _error(exc):
         code = (
             exc.code if isinstance(exc.code, str) and re.fullmatch(r"[0-9]{5}", exc.code) else None
         )
+        if exc.kind in ("account", "balance") and exc.diagnostic in ACCOUNT_CHECKS:
+            return {"kind": exc.diagnostic, "code": None}
         known = {
             "keychain",
             "missing",

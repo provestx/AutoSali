@@ -103,6 +103,55 @@ def test_demo_asset_details_count_only_usdt_and_reject_ambiguous_exposure():
         funds({"details": [passive, DETAIL, passive]}, 200)
 
 
+def test_idle_demo_assets_use_account_time_and_explicit_exposure_fields_only():
+    idle = {
+        "ccy": "ETH",
+        "eq": "1.2",
+        "availBal": "1.19999999999999",
+        "frozenBal": "0",
+        "ordFrozen": "0",
+        "isoEq": "0",
+        "uTime": "",
+        "upl": "",
+        "isoUpl": "",
+        "crossLiab": "",
+        "liab": "",
+    }
+
+    def snapshot(other):
+        return funds({"details": [other, DETAIL], "uTime": "195", "totalEq": "999999"}, 200)
+
+    assert snapshot(idle) == snapshot(dict(idle, availBal="")) == funds({"details": [DETAIL]}, 200)
+    assert snapshot(dict(idle, eq="", cashBal="1.2")).updated_ms == 100
+    for key in (
+        "frozenBal",
+        "ordFrozen",
+        "isoEq",
+        "upl",
+        "isoUpl",
+        "stgyEq",
+        "fixedBal",
+        "liab",
+        "isoLiab",
+        "crossLiab",
+        "uplLiab",
+        "interest",
+    ):
+        with pytest.raises(Rejected):
+            snapshot(dict(idle, **{key: "0.01"}))
+    for change in (
+        {"eq": "-1"},
+        {"uTime": "201"},
+        {"ordFrozen": ""},
+        {"liab": False},
+        {"isoUpl": "NaN"},
+    ):
+        with pytest.raises(Rejected):
+            snapshot(idle | change)
+    with pytest.raises(Rejected):
+        funds({"details": [idle, DETAIL]}, 200)
+
+
 def test_balance_currency_equity():
     assert verify_config({**CONFIG, "perm": "read_only,trade"}, "21")
     snapshot = funds({"totalEq": "22222", "details": [DETAIL]}, 200)

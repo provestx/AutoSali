@@ -52,21 +52,49 @@ class Preflight:
         }
 
 
+# 界面只接收本地固定类别。禁止用返回的字段值或异常正文拼出诊断。
+ACCOUNT_CHECKS = {
+    "account_uid": "模拟账户 UID 未核实",
+    "account_type": "模拟账户类型与身份关系不符",
+    "account_mode": "未核实合约模式",
+    "position_mode": "未核实单向持仓",
+    "auto_loan": "未核实自动借币已关闭",
+    "copy_role": "未核实普通用户角色",
+    "asset_currency": "余额币种缺失或重复",
+    "asset_time": "账户或币种时间无效",
+    "asset_debt": "存在负债、利息或负余额",
+    "asset_busy": "其他币种存在冻结、占用或持仓风险",
+    "asset_unverified": "其他币种的余额或占用信息不足",
+    "usdt_missing": "缺少 USDT 余额记录",
+    "usdt_equity": "未核实正数 USDT 权益",
+    "usdt_available": "未核实 USDT 可用余额",
+}
+
+
+class AccountCheck(Rejected):
+    def __init__(self, diagnostic: str):
+        super().__init__(ACCOUNT_CHECKS[diagnostic])
+        self.diagnostic = diagnostic
+
+
 def verify_config(row: dict, expected: str, *, read_only_key: bool = False) -> bool:
     main = row.get("mainUid")
+    if not (isinstance(expected, str) and UID.fullmatch(expected) and row.get("uid") == expected):
+        raise AccountCheck("account_uid")
     if not (
-        isinstance(expected, str)
-        and UID.fullmatch(expected)
-        and row.get("uid") == expected
-        and isinstance(main, str)
+        isinstance(main, str)
         and UID.fullmatch(main)
         and row.get("type") == ("0" if main == expected else "1")
     ):
-        raise Rejected("模拟账户 UID 或账户类型不匹配")
-    if row.get("acctLv") != "2" or row.get("posMode") != "net_mode":
-        raise Rejected("当前仅验证合约模式与净持仓，禁止自动切换")
-    if row.get("autoLoan") is not False or row.get("roleType") != "0":
-        raise Rejected("自动借币或跟单状态异常")
+        raise AccountCheck("account_type")
+    if row.get("acctLv") != "2":
+        raise AccountCheck("account_mode")
+    if row.get("posMode") != "net_mode":
+        raise AccountCheck("position_mode")
+    if row.get("autoLoan") is not False:
+        raise AccountCheck("auto_loan")
+    if row.get("roleType") != "0":
+        raise AccountCheck("copy_role")
     perm = row.get("perm")
     if not isinstance(perm, str):
         raise Rejected("无法核实权限")
@@ -78,34 +106,90 @@ def verify_config(row: dict, expected: str, *, read_only_key: bool = False) -> b
     return "trade" in permissions
 
 
+def _balance_time(value: object, at_ms: int) -> None:
+    try:
+        updated = timestamp(value)
+    except Rejected:
+        raise AccountCheck("asset_time") from None
+    if updated > at_ms:
+        raise AccountCheck("asset_time")
+
+
+def _amount(item: dict, field: str) -> Decimal | None:
+    value = item.get(field)
+    if value in ("", None):
+        return None
+    try:
+        return number(value, signed=True)
+    except Rejected:
+        raise AccountCheck("asset_unverified") from None
+
+
+def _idle(item: dict) -> None:
+    # OKX 将权益、现金、可用余额和冻结金额分别列示。非 USDT 永不纳入预算。
+    markers = {
+        field: _amount(item, field)
+        for field in ("frozenBal", "ordFrozen", "isoEq", "upl", "isoUpl", "stgyEq", "fixedBal")
+    }
+    if any(markers.values()):
+        raise AccountCheck("asset_busy")
+    equity, available, cash = (_amount(item, field) for field in ("eq", "availBal", "cashBal"))
+    if any(value is not None and value < 0 for value in (equity, available, cash)):
+        raise AccountCheck("asset_debt")
+    # 余额可直接核对时兼容精简快照。否则只接受有独立冻结、挂单和逐仓核对依据的记录。
+    if equity is not None and equity == available:
+        return
+    if (equity is None and cash is None) or not all(
+        markers[k] == 0 for k in ("frozenBal", "ordFrozen", "isoEq")
+    ):
+        raise AccountCheck("asset_unverified")
+
+
 def usdt_detail(row: dict, at_ms: int) -> dict:
-    """模拟盘可能附带闲置虚拟币。只取唯一 USDT，不折算其他币种的账户总值。"""
+    """仅使用 USDT 自身的时间和金额。闲置币种不会进入资金快照。"""
     currencies = {}
+    account_at = row.get("uTime")
+    if account_at not in (None, ""):
+        _balance_time(account_at, at_ms)
     for item in objects(row.get("details")):
         ccy = item.get("ccy")
-        if not isinstance(ccy, str) or not re.fullmatch("[A-Z0-9]{1,40}", ccy) or ccy in currencies:
-            raise Rejected("余额币种缺失或重复")
-        if timestamp(item.get("uTime")) > at_ms or any(
-            number(item.get(k) or "0") != 0 for k in ("liab", "isoLiab", "crossLiab")
+        if (
+            not isinstance(ccy, str)
+            or not re.fullmatch("[A-Za-z0-9]{1,40}", ccy)
+            or ccy.upper() in currencies
+            or (ccy.upper() == "USDT" and ccy != "USDT")
         ):
-            raise Rejected("账户快照来自未来或存在负债")
-        if ccy != "USDT" and (
-            number(item.get("eq")) != number(item.get("availBal"))
-            or any(number(item.get(k) or "0") for k in ("frozenBal", "ordFrozen", "upl", "isoEq"))
+            raise AccountCheck("asset_currency")
+        # 闲置币种未列单币更新时间时，仅借账户时间检查快照，不回填或伪造单币时间。
+        updated = item.get("uTime")
+        if ccy != "USDT" and updated in (None, ""):
+            updated = account_at
+        _balance_time(updated, at_ms)
+        # 合约模式不适用的负债字段可能为空。有明确负债或利息时始终拒绝。
+        if any(
+            _amount(item, field)
+            for field in ("liab", "isoLiab", "crossLiab", "uplLiab", "interest")
         ):
-            raise Rejected("非 USDT 资产有占用或风险，须先核对")
-        currencies[ccy] = item
+            raise AccountCheck("asset_debt")
+        if ccy != "USDT":
+            _idle(item)
+        currencies[ccy.upper()] = item
     if "USDT" not in currencies:
-        raise Rejected("模拟账户须有 USDT 余额")
+        raise AccountCheck("usdt_missing")
     return currencies["USDT"]
 
 
 def funds(row: dict, at_ms: int) -> Funds:
     item = usdt_detail(row, at_ms)
-    equity = number(item.get("eq"), positive=True)
-    available = number(item.get("availBal"))
-    updated = timestamp(item.get("uTime"))
-    return Funds(equity, available, updated)
+    try:
+        equity = number(item.get("eq"), positive=True)
+    except Rejected:
+        raise AccountCheck("usdt_equity") from None
+    try:
+        available = number(item.get("availBal"))
+    except Rejected:
+        raise AccountCheck("usdt_available") from None
+    return Funds(equity, available, timestamp(item.get("uTime")))
 
 
 def pending(reader: Reader) -> bool:
