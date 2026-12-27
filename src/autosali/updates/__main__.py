@@ -36,7 +36,12 @@ def perform(request):
                 if isinstance(exc, Rejected)
                 else "操作未完成。请核查压缩包、可用空间、文件权限及安装版本。"
             )
-            if request.get("op") not in ("status", "predict"):
+            # 写入结果不明时，绝不因补记失败事件再次覆盖本机状态。
+            if isinstance(exc, Rejected) and request.get("op") not in (
+                "status",
+                "predict",
+                "verifyAccess",
+            ):
                 with suppress(OSError, ValueError):
                     manager.commit(channel, "操作未完成 · " + message)
             emit(ok=False, message=message, state=manager.report())

@@ -1,3 +1,11 @@
+# 开发进度 · 0.5.3 私有模型更新
+
+在 [0.5.2](https://github.com/provestx/AutoSali/commit/cdc9493ed6ca60661d05a81fb0010bb8bf06592d) 上独立验证私有模型通道。模型包仍来自已签名主线，版本与用户确认保持不变。见[用户操作与授权范围](docs/ProvMO.md)、[两种环境的验证区别](docs/验收记录.md)。未修改 ProvMO、策略和交易权限。正式版本须符合[发布约定](docs/更新与迁移.md)。
+
+为 Git、GitHub API 和资产读取加入共享的重试预算。只允许重新执行可以丢弃结果的只读操作。下载期间发生重试时，返回前再次核对签名提交和文件树。版本或摘要变化必须重新确认。手动检查、验证权限和确认下载各自独立。回归入口为 `python -I -m pytest -q tests/test_read_retry.py tests/test_model_source.py`。
+
+补充 `~/.local/bin/gh` 的固定路径查找。授予模型读取权限前先查询专用钥匙串，仅在系统明确返回条目不存在时选择 gh。软件 API 的备用 CLI 入口复用相同的路径和环境检查。回归入口为 `python -I -m pytest -q tests/test_github_cli.py`。Mac 上已用原版 0.5.2 的本地 Python 环境读取 0.5.3 候选代码，经已授权的 gh 完成私有包下载与校验，四次断连后恢复。只读核验未安装或切换模型。UI 及正式发布后的线上升级另验。
+
 # 开发进度 · 0.5.2
 
 新增访达启动器与 DMG 打包。桌面入口只选择公开模式，复用本机 Python 与 SwiftUI 构建，更新后按已核实记录切换版本。已移除 ProvMO 输入框使用的 State 宏。见[安装说明](docs/Mac使用与更新.md)、[验收边界](docs/验收记录.md)与[打包说明](docs/更新与迁移.md)。

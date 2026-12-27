@@ -32,7 +32,7 @@ from autosali.settings import Rejected
 from autosali.store import select_path
 
 from .archive import SOFTWARE_PATHS
-from .delivery import fetch
+from .delivery import fetch, verify_model_access
 from .payload import (
     LEGACY_PIN,
     PIN,
@@ -377,9 +377,12 @@ class Manager:
                 "请输入保留期样本标识",
             )
             return "已用本机权重完成离线复算", None
+        if op == "verifyAccess" and channel == "model":
+            self.progress("正在通过本机授权核对 ProvMO 并试读完整模型，不会安装")
+            return verify_model_access(progress=self.progress), None
         if op == "check":
             self.progress("正在核对 GitHub 发布提交和 SHA-256")
-            info = fetch(channel)
+            info = fetch(channel, progress=self.progress)
             message = "已核对发布来源和摘要 · " + info["version"]
             self.commit(channel, message, **{channel + "Offer": info})
             return message, info
@@ -444,7 +447,7 @@ class Manager:
             if channel == "software":
                 require(version(offer["version"]) > version(VERSION), "已有相同或更高的软件版本")
             self.progress("正在复核发布提交、下载并自动校验 SHA-256")
-            raw = fetch(channel, offer)
+            raw = fetch(channel, offer, progress=self.progress)
         self.progress("正在核对 SHA-256、格式、用途和版本兼容性")
         if channel == "model":
             return self.import_model(raw, pin, offer=offer), None
