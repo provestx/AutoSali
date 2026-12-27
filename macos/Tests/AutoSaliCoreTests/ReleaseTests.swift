@@ -7,7 +7,7 @@ final class ReleaseTests: XCTestCase {
     func state(_ installed: String = "null") throws -> UpdateStatus {
       let data = Data(
         """
-        {"software":"0.5.1","installed":\(installed),"events":[],"running":false,"canRevertModel":false}
+        {"software":"0.5.2","installed":\(installed),"events":[],"running":false,"canRevertModel":false}
         """.utf8)
       return try JSONDecoder().decode(UpdateStatus.self, from: data)
     }
@@ -20,12 +20,12 @@ final class ReleaseTests: XCTestCase {
         """.utf8)
       return try JSONDecoder().decode(Offer.self, from: data)
     }
-    let next = try offer("0.5.2")
+    let next = try offer("0.5.3")
     XCTAssertTrue(try next.canInstall(.software, on: state()))
     XCTAssertTrue(try next.canInstall(.software, on: state("\"0.5.0\"")))
-    XCTAssertFalse(try next.canInstall(.software, on: state("\"0.5.2\"")))
-    XCTAssertFalse(try offer("0.5.1").canInstall(.software, on: state()))
-    XCTAssertFalse(try offer("0.5.2", "invalid").canInstall(.software, on: state()))
+    XCTAssertFalse(try next.canInstall(.software, on: state("\"0.5.3\"")))
+    XCTAssertFalse(try offer("0.5.2").canInstall(.software, on: state()))
+    XCTAssertFalse(try offer("0.5.3", "invalid").canInstall(.software, on: state()))
     XCTAssertTrue(try offer("0.1").canInstall(.model, on: state()))
     var action = UpdateRequest(op: "install", channel: .software)
     action.offer = next
@@ -61,7 +61,7 @@ final class ReleaseTests: XCTestCase {
     for damaged in [true, false] {
       let data = Data(
         """
-        {"software":"0.5.1","events":[],"running":false,"canRevertModel":false,"damaged":\(damaged)}
+        {"software":"0.5.2","events":[],"running":false,"canRevertModel":false,"damaged":\(damaged)}
         """.utf8)
       let status = try JSONDecoder().decode(UpdateStatus.self, from: data)
       XCTAssertNil(status.model)
