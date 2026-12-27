@@ -1,0 +1,111 @@
+"""模拟会话同步落账，不使用离线账本。观察端只读 snapshots 中的 demo_events。
+
+事件的 id、at_ms 使用表中字段。payload 是平铺字典，包含 sessionId、kind、source。
+其余字段按事件类型提供，金额与张数为十进制字符串，时间为 UTC 毫秒整数。
+
+session   state, model
+decision  instId, signalAt, probabilityUp, side, reason, referencePx
+order     instId, clOrdId, ordId, state, side, sz, accFillSz, reduceOnly
+fill      instId, clOrdId, ordId, tradeId, side, fillTime, fillSz, fillPx,
+          fee, feeCcy, fillPnl, referencePx
+account   equity, available, upl, positions[{instId, pos, avgPx, markPx, upl}]
+risk/error reason
+
+source 为 fixture、local 或 okx_demo。只有实际适配器确认的回执使用 okx_demo。
+恢复记录独立使用 demo_checkpoint，含未决委托及账户隔离标志，不供观察端读取。
+"""
+
+from uuid import uuid4
+
+from psycopg.pq import TransactionStatus
+from psycopg.types.json import Jsonb
+
+from .settings import Rejected
+
+EVENTS = "demo_events"
+CHECKPOINT = "demo_checkpoint"
+LOCK = 5736155
+
+
+class Journal:
+    """只在会话专用的自动提交连接上运行，写意图须先于网络操作独立提交。"""
+
+    def __init__(self, conn, account: str, *, fixture: bool):
+        self.conn = conn
+        self.account = account
+        self.fixture = fixture
+        self.session_id = uuid4().hex
+        self.owned = False
+
+    def _idle(self):
+        if not self.conn.autocommit or self.conn.info.transaction_status != TransactionStatus.IDLE:
+            raise Rejected("模拟会话须使用独立的自动提交连接")
+
+    def _held(self):
+        return self.conn.execute(
+            """SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype='advisory'
+               AND pid=pg_backend_pid() AND classid=%s::oid AND objid=1
+               AND objsubid=2 AND granted)""",
+            (LOCK,),
+        ).fetchone()[0]
+
+    def acquire(self) -> dict | None:
+        self._idle()
+        if (
+            self.owned
+            or self._held()
+            or not self.conn.execute("SELECT pg_try_advisory_lock(%s,1)", (LOCK,)).fetchone()[0]
+        ):
+            raise Rejected("已有模拟会话在运行")
+        self.owned = True
+        try:
+            row = self.conn.execute(
+                """SELECT payload FROM snapshots WHERE category=%s
+                   AND payload->>'account'=%s ORDER BY id DESC LIMIT 1""",
+                (CHECKPOINT, self.account),
+            ).fetchone()
+            if row is None:
+                return None
+            checkpoint = row[0]
+            if checkpoint["fixture"] is not self.fixture or checkpoint["version"] != 1:
+                raise Rejected("模拟会话记录版本或来源异常")
+            return checkpoint["state"]
+        except BaseException:
+            self.release()
+            raise
+
+    def release(self):
+        if self.owned:
+            self.owned = False
+            if not self.conn.closed:
+                self.conn.execute("SELECT pg_advisory_unlock(%s,1)", (LOCK,))
+
+    def check(self):
+        self._idle()
+        if not self.owned or not self._held():
+            raise Rejected("已失去模拟会话执行权")
+
+    def record(self, at_ms: int, state: dict, *events: dict):
+        self.check()
+        checkpoint = {
+            "version": 1,
+            "fixture": self.fixture,
+            "account": self.account,
+            "state": state,
+        }
+        with self.conn.transaction():
+            self.conn.execute("SET LOCAL synchronous_commit=on")
+            for data in events:
+                event = {**data, "sessionId": self.session_id}
+                if self.fixture:
+                    event["source"] = "fixture"
+                else:
+                    event.setdefault("source", "local")
+                self.conn.execute(
+                    "INSERT INTO snapshots(at_ms,category,payload) VALUES(%s,%s,%s)",
+                    (at_ms, EVENTS, Jsonb(event)),
+                )
+            self.conn.execute(
+                "INSERT INTO snapshots(at_ms,category,payload) VALUES(%s,%s,%s)",
+                (at_ms, CHECKPOINT, Jsonb(checkpoint)),
+            )
