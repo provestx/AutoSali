@@ -1,4 +1,4 @@
-"""仅所有者可访问的本机 Unix 套接字。服务没有对公网监听或交易所写入选项。"""
+"""仅所有者可访问的本机 Unix 套接字。公开模式托管独立的模拟专户核验。"""
 
 import asyncio
 import json
@@ -7,6 +7,7 @@ import secrets
 import stat
 import sys
 import time
+from contextlib import ExitStack
 from dataclasses import replace
 from pathlib import Path
 from uuid import uuid4
@@ -15,12 +16,16 @@ import psycopg
 from psycopg.types.json import Jsonb
 
 from autosali.ledger.repository import Journal
+from autosali.okx.demo import DemoError
 from autosali.okx.wire import Rejected, now_ms
 from autosali.ops import Lease
 from autosali.settings import data_home
 from autosali.store import MarketStore, database
+from autosali.updates.payload import decode
 
 from .account import AccountView
+from .demo import DemoController
+from .demo_observe import observe
 from .drill import rehearse
 from .params import validate
 from .practice import SCOPE, initial, scenario
@@ -57,6 +62,7 @@ class Control:
         self.stopping = False
         self.managed = False
         self.account = None
+        self.demo = None
         self.challenge = None
         self.task = None
         if not conn.execute("SELECT 1 FROM offline_accounts WHERE account=%s", (SCOPE,)).fetchone():
@@ -151,8 +157,18 @@ class Control:
     def handle(self, req: dict):
         self.lease.heartbeat()
         cmd = req.get("op")
+        if isinstance(cmd, str) and cmd.startswith("demo"):
+            if self.demo is None or self.account is not None or not self.managed or self.stopping:
+                raise DemoError("conflict", "此启动模式不接受模拟会话操作")
+            if cmd == "demoObserve":
+                return {"observation": observe(self.conn, req)}
+            return self.demo.accept(req)
         if cmd == "snapshot":
+            if set(req) != {"op"}:
+                raise Rejected("快照不接受其他参数")
             data = snapshot(MarketStore(self.conn), self.reports, self.journal.read(SCOPE))
+            if self.demo is not None:
+                data["demo"] = self.demo.snapshot()
             data["account"] = self.account.public_view() if self.account else None
             data["accountVerified"] = data["account"] is not None
             data["accountRequested"] = self.account is not None
@@ -264,14 +280,28 @@ class Control:
         try:
             try:
                 line = await asyncio.wait_for(reader.readline(), 5)
-                req = json.loads(line)
+                if not line.endswith(b"\n") or len(line) > 8192:
+                    raise Rejected("管理请求过长或不完整")
+                req = decode(line)
                 if not isinstance(req, dict):
                     raise Rejected("管理请求格式异常")
                 reply = {"ok": True, **self.handle(req)}
+            except DemoError as exc:
+                reply = {"ok": False, "kind": exc.kind, "message": "请核对模拟盘配置和会话状态"}
             except Rejected as exc:
                 reply = {"ok": False, "message": str(exc)}
-            except (ValueError, TypeError, KeyError, AttributeError, OSError, psycopg.Error):
+            except (
+                ValueError,
+                TypeError,
+                KeyError,
+                AttributeError,
+                OSError,
+                psycopg.Error,
+                RecursionError,
+            ):
                 reply = {"ok": False, "message": "无法完成，检查账本状态、运行日志与连接"}
+            finally:
+                line = req = None
             writer.write(json.dumps(reply, ensure_ascii=False, allow_nan=False).encode() + b"\n")
             await asyncio.wait_for(writer.drain(), 5)
         finally:
@@ -281,7 +311,7 @@ class Control:
 
 async def serve(dsn: str, archive: Path, reports: Path, *, keys=None, managed=False):
     path = directory() / "control.sock"
-    with database(dsn) as conn, Lease(conn, SCOPE) as lease:
+    with database(dsn) as conn, Lease(conn, SCOPE) as lease, ExitStack() as stack:
         control = Control(conn, lease, reports, archive)
         control.managed = managed
         if path.exists() or path.is_symlink():
@@ -303,14 +333,19 @@ async def serve(dsn: str, archive: Path, reports: Path, *, keys=None, managed=Fa
             account_task = asyncio.create_task(control.account.run())
         try:
             async with server:
+                if managed and keys is None:
+                    control.demo = DemoController(stack.enter_context(database(dsn)), path.parent)
                 while not control.stopping:
                     lease.heartbeat()
-                    await asyncio.sleep(5)
+                    await asyncio.sleep(1)
         finally:
+            control.stopping = True
+            path.unlink(missing_ok=True)
+            if control.demo:
+                await control.demo.close()
             if account_task:
                 account_task.cancel()
                 await asyncio.gather(account_task, return_exceptions=True)
             if control.task:
                 control.task.cancel()
                 await asyncio.gather(control.task, return_exceptions=True)
-            path.unlink(missing_ok=True)

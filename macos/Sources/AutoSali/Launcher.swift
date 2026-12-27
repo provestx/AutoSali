@@ -2,7 +2,20 @@ import AutoSaliCore
 import Foundation
 
 #if os(macOS)
+  import AppKit
   import SwiftUI
+
+  /// 用原生窗口拖动保留跨屏操作。只覆盖标识和留白，不拦截按钮、表格或输入框。
+  struct WindowDragHandle: NSViewRepresentable {
+    final class Handle: NSView {
+      override func mouseDown(with event: NSEvent) {
+        window?.performDrag(with: event)
+      }
+    }
+
+    func makeNSView(context: Context) -> Handle { Handle() }
+    func updateNSView(_ view: Handle, context: Context) {}
+  }
 
   @main
   struct AutoSaliApp: App {
@@ -26,7 +39,11 @@ import Foundation
             Button("查看 ProvMO 模型…") { model.page = .provmo }
           }
           CommandMenu("运行") {
+            Button("模拟盘会话") { model.page = .demoSession }.keyboardShortcut("1")
+            Button("模拟盘观察") { model.page = .demoObserve }.keyboardShortcut("2")
             Button("刷新状态") { Task { await model.refresh() } }.keyboardShortcut("r")
+            Divider()
+            Button("将窗口移到屏幕中央") { NSApp.mainWindow?.center() }
           }
         }
     }
@@ -44,7 +61,8 @@ import Foundation
       } else {
         s = try Snapshot.archived()
       }
-      print("管理协议 \(s.schema) · 研究区间 \(s.studies.count) · 交易所下单已禁用")
+      let summary = s.demo.map { $0.source.title + " · " + $0.title } ?? "无模拟会话状态"
+      print("管理协议 \(s.schema) · 研究区间 \(s.studies.count) · " + summary)
     }
   }
 #endif

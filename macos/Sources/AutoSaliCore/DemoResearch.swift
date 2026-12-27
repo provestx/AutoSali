@@ -1,0 +1,233 @@
+import Foundation
+
+#if os(macOS)
+  import CryptoKit
+  import Darwin
+#else
+  import Glibc
+#endif
+
+/// 主动保存到本地。控制服务只返回白名单 JSONL，永远收不到目标文件路径。
+public enum DemoResearch {
+  public struct Cursor: Encodable, Hashable, Sendable {
+    let through, before, at: Int?
+    public init() {
+      through = nil
+      before = nil
+      at = nil
+    }
+    fileprivate init(_ page: Page) {
+      through = page.through
+      before = page.before
+      at = page.at
+    }
+  }
+
+  public struct Page: Decodable, Sendable {
+    let schema, sessionId, sha256: String
+    let lines: [String]
+    let through, at: Int
+    let before: Int?
+  }
+
+  private struct Block: Encodable {
+    let count: Int
+    let sha256: String
+  }
+
+  private struct Manifest: Encodable {
+    let schema = "autosali.provmo.v1"
+    let kind = "manifest"
+    let timeUnit = "UTC_ms"
+    let currency = "USDT"
+    let unknown = "null"
+    let labelRule = "close[t+23h] > open[t]"
+    let excluded = [
+      "account_identity", "credentials", "private_requests", "errors_raw", "checkpoint",
+    ]
+    let independent = false
+    let a13Eligible = false
+    let a13Exclusions = [
+      "unsupported_venue", "missing_D_V_and_baselines", "no_independent_witness",
+      "missing_source_manifests", "missing_native_unit_evidence", "no_custodian_finality",
+    ]
+    let sessionId, source: String
+    let at: Int
+    var cutoffUtcMs = 0
+    var counts: [String: Int] = [:]
+    var blocks: [Block] = []
+    var sha256: String?
+  }
+
+  public struct Summary: Sendable {
+    public let count, labels, fills: Int
+  }
+
+  /// 即使本机后台意外带上额外的私有列，也不能将未经审查的字段原封不动写入文件。
+  private static let fields: Set<String> = [
+    "independent", "a13Eligible", "recordedUtc", "fillUtc", "observedDelayMs", "feeCost",
+    "inputEndExclusive", "witnessedAt", "finalizedAt", "verifiedAt", "matureAt",
+    "receivedAt", "experimentSha256", "forecastKeySha256", "requestSha256", "recordSha256",
+    "readerSha256", "manifestSha256", "startedAt", "nextTargetAt", "sampledAt",
+    "changeAmount", "changePercent", "netTransfers", "tradingFees", "fundingTotal", "billsThrough",
+    "publicBarsSha256", "hours", "a13Issues",
+    "schema", "kind", "source", "recordedAt", "sessionId", "eventId",
+    "instId", "decisionId", "clOrdId", "side", "referencePx", "ordId", "reason",
+    "predictionId", "model", "ruleVersion", "inputCloses", "dataSource", "referenceAt",
+    "predictionKind", "labelStatus", "probabilityUp", "result", "inputSha256", "modelDigest",
+    "modelSha256", "signalAt", "generatedAt", "inputStart", "inputEnd", "targetStart", "targetEnd",
+    "availableAt", "targetOpen", "targetClose", "labelUp", "state", "ordType", "reduceOnly",
+    "createdAt", "updatedAt", "sz", "px", "accFillSz", "tradeId", "fillTime", "fillPx", "fillSz",
+    "fee", "feeCcy", "fillPnl", "slippageBps", "slippageSource", "equity", "available", "upl",
+    "realizedPnl", "fees", "fundingFee", "balanceAt", "positions", "openOrders", "stops",
+  ]
+
+  private static func reviewed(_ event: [String: Any], kind: String) -> Bool {
+    let positions: Set<String> = [
+      "symbol", "net", "average", "mark", "upl", "realizedPnl", "fee", "fundingFee", "updatedAt",
+    ]
+    func scalar(_ value: Any) -> Bool {
+      value is NSNull || value is NSNumber || value is String
+    }
+    return event.allSatisfy { key, value in
+      guard fields.contains(key) else { return false }
+      if key == "a13Issues", !(value is NSNull) {
+        guard let issues = value as? [String], ["decision", "order", "fill"].contains(kind) else {
+          return false
+        }
+        let known: Set<String> = [
+          "venue", "independent_witness", "source_manifests", "logged_utc", "fixture",
+          "dual_models_and_references", "training_timeline", "before_target", "input_window",
+          "input_evidence", "modelSha256", "modelDigest", "p", "paper_event_chain",
+          "unit_dictionary", "position_before_after",
+        ]
+        return known.isSuperset(of: issues)
+      }
+      if key == "positions", !(value is NSNull) {
+        guard kind == "account", let items = value as? [[String: Any]] else { return false }
+        return items.allSatisfy {
+          positions.isSuperset(of: $0.keys) && $0.values.allSatisfy(scalar)
+        }
+      }
+      if key == "inputCloses", !(value is NSNull) {
+        guard kind == "decision", let closes = value as? [String] else { return false }
+        return closes.count == 25
+      }
+      return scalar(value)
+    }
+  }
+
+  private static func block(
+    _ page: Page, session: DemoObservation.Session, manifest: inout Manifest
+  )
+    throws -> Data
+  {
+    guard page.schema == manifest.schema, page.sessionId == manifest.sessionId,
+      page.at == manifest.at, page.at > 0, !page.lines.isEmpty, page.lines.count <= 240,
+      [page.sessionId, page.sha256].allSatisfy({
+        $0.range(of: #"\A[0-9a-f]{64}\z"#, options: .regularExpression) != nil
+      })
+    else { throw ClientError.mismatch }
+    var data = Data()
+    for line in page.lines {
+      let bytes = Data(line.utf8)
+      guard !line.contains("\n"), !line.contains("\r"),
+        let event = try JSONSerialization.jsonObject(with: bytes) as? [String: Any],
+        event["schema"] as? String == page.schema, event["sessionId"] as? String == page.sessionId,
+        event["independent"] as? Bool == false, event["a13Eligible"] as? Bool == false,
+        let kind = event["kind"] as? String, let source = event["source"] as? String,
+        reviewed(event, kind: kind),
+        [
+          "session", "decision", "order", "fill", "account", "risk", "error", "protection",
+          "market_label",
+        ].contains(kind)
+      else { throw ClientError.mismatch }
+      if session.source == .fixture {
+        guard source == "fixture" else { throw ClientError.mismatch }
+      } else if kind == "market_label" {
+        guard source == "okx_public_history_candles_1H" else { throw ClientError.mismatch }
+      } else {
+        guard source == "local" || source == session.source.rawValue,
+          source != "local" || !["fill", "account"].contains(kind),
+          source != "okx_demo" || ["account", "order", "fill", "protection"].contains(kind),
+          event["dataSource"] as? String != "fixture"
+        else {
+          throw ClientError.mismatch
+        }
+      }
+      manifest.counts[kind, default: 0] += 1
+      data.append(bytes)
+      data.append(10)
+    }
+    #if os(macOS)
+      let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+      guard digest == page.sha256 else { throw ClientError.mismatch }
+    #endif
+    manifest.blocks.append(Block(count: page.lines.count, sha256: page.sha256))
+    return data
+  }
+
+  public static func save(
+    session: DemoObservation.Session, to file: URL,
+    load: @Sendable (DemoObserveQuery) async throws -> DemoObservation
+  ) async throws -> Summary {
+    let folder = file.deletingLastPathComponent()
+    guard file.isFileURL, file.pathExtension.lowercased() == "jsonl",
+      file.lastPathComponent.lowercased() != "redacted-simulation.jsonl"
+    else {
+      throw ClientError.mismatch
+    }
+    #if os(macOS)
+      let attributes = try folder.resourceValues(forKeys: [.volumeIsLocalKey, .isUbiquitousItemKey])
+      guard attributes.volumeIsLocal == true, attributes.isUbiquitousItem != true else {
+        throw ClientError.mismatch
+      }
+    #endif
+    let temp = folder.appendingPathComponent(".autosali-" + UUID().uuidString)
+    let fd = open(temp.path, O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW, mode_t(0o600))
+    guard fd >= 0 else { throw ClientError.unavailable }
+    let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+    defer { _ = unlink(temp.path) }
+
+    var cursor = Cursor()
+    var result = Manifest(sessionId: "", source: session.source.rawValue, at: 0)
+    #if os(macOS)
+      var sha = SHA256()
+    #endif
+    while true {
+      try Task.checkCancellation()
+      let query = DemoObserveQuery(sessionId: session.id, export: cursor)
+      let data = try await load(query)
+      guard data.sessionId == session.id, data.session?.source == session.source,
+        let page = data.export, page.at <= data.at, page.through > 0,
+        cursor.through == nil || page.through == cursor.through,
+        page.before.map({ $0 > 0 && $0 <= page.through && $0 < (cursor.before ?? Int.max) }) ?? true
+      else { throw ClientError.mismatch }
+      if cursor.through == nil {
+        result = Manifest(sessionId: page.sessionId, source: session.source.rawValue, at: page.at)
+      }
+      let bytes = try block(page, session: session, manifest: &result)
+      #if os(macOS)
+        sha.update(data: bytes)
+      #endif
+      try handle.write(contentsOf: bytes)
+      if page.before == nil { break }
+      cursor = Cursor(page)
+    }
+    #if os(macOS)
+      result.sha256 = sha.finalize().map { String(format: "%02x", $0) }.joined()
+    #endif
+    result.cutoffUtcMs = result.at
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+    try handle.write(contentsOf: encoder.encode(result) + Data([10]))
+    try handle.synchronize()
+    try handle.close()
+    try Task.checkCancellation()
+    // 文件名冲突或通信中断均保留已有文件，不留下不完整的正式导出。
+    guard link(temp.path, file.path) == 0 else { throw ClientError.unavailable }
+    return Summary(
+      count: result.counts.values.reduce(0, +),
+      labels: result.counts["market_label"] ?? 0, fills: result.counts["fill"] ?? 0)
+  }
+}

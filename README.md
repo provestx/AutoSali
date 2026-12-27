@@ -1,12 +1,12 @@
 # AutoSali
 
-面向 OKX 全球站独立模拟子账户的 USDT 本位永续合约研究系统。Python 后台负责只读接入、行情和离线账本，PostgreSQL 保存可回放记录，SwiftUI 管理端单独运行。
+面向 OKX 全球站独立模拟子账户的 USDT 本位永续合约研究系统。Python 后台负责行情、模拟专户接入与隔离账本，PostgreSQL 保存可回放记录，SwiftUI 管理端单独运行。
 
-**AutoSali 0.5.4 支持软件增量更新、启动组件复用和[私有模型验证](docs/ProvMO.md)。正式版本以更新中心核实的签名主线和发布标签为准。第一阶段尚缺真实模拟专户验收。** 网络适配器只发往模拟环境的只读接口。仓库不包含交易所写入客户端，不会在后台发送订单、改杠杆、取消保护、切换到实盘或自动启用研究参数。
+**AutoSali 0.5.5 · 官方模拟盘与运行记录。** 新首页支持[官方模拟专户核验与观察](docs/模拟盘会话界面.md)、[会话记录与追踪](docs/模拟盘观察.md)及[主动脱敏导出](docs/模拟盘研究导出.md)。默认仅观察。经用户在本机明确确认后，可用 ProvMO 0.1 同权重的独立实验契约开展 BTC 永续自动模拟。原历史包和清单不变。尚待用户自行在官方虚拟专户验收。没有实盘、转账或提款入口。
 
 [开发进度](DEVELOPMENT.md) · [系统架构](ARCHITECTURE.md) · [验收与故障处置](docs/运行与验收.md) · [研究结果](docs/组合研究.md) · [Mac 验收](macos/README.md) · [版本记录](CHANGELOG.md)
 
-## 新版入口
+## 已发布版本入口
 
 - **ProvMO** 从 [独立模型仓库](https://github.com/provestx/ProvMO) 获取纯数据包，查看真实权重、评估和校准曲线，按历史样本离线推理。首次打开可检查版本或导入已核实的 ZIP。私有仓库的联网更新需要 GitHub 访问权限，离线使用不需要登录。
 - **更新中心** 核对签名主线、发布标签和本机清单，列出差异与预计下载量。优先获取变化文件，复验整包、备份数据库、在独立目录准备新版，原版保留供回退。
@@ -16,16 +16,16 @@
 
 [安装、模拟 API 配置与更新](docs/Mac使用与更新.md) · [本轮交接清单](DEVELOPMENT.md)
 
-**已安装 0.5.3 或 0.5.2** 的用户打开「更新中心 → 检查版本」，核对 0.5.4 后点一次「确认下载安装」。本次由旧版完整下载。退出并重新打开后，0.5.4 会优先复用摘要相同的启动组件。首次仍需在本机编译原生界面。此后由 0.5.4 发起的更新可按文件下载，并在切换前准备依赖和界面。原有模型保持不变。
+**已安装 0.5.4** 的用户打开「更新中心 → 检查版本」，核对软件为 0.5.5 后点一次「确认下载安装」。更新器优先复用已验证文件并重建完整包，校验通过后备份，保留旧版供回退。完成后退出并重新打开。首次仍需在本机编译。软件更新不更换模型，不自动启用模拟实验。
 
-全新安装使用 macOS 14 及以上。请从 [0.5.4 发布页](https://github.com/provestx/AutoSali/releases/tag/v0.5.4) 取得正式附件 `AutoSali-0.5.4.zip`，按[安装说明](docs/Mac使用与更新.md)核实摘要并解压到新目录，双击 `start.command`。首次需要网络和 Apple 命令行开发工具（Swift 5.10 以上）。GitHub 自动生成的 Source code 压缩包缺少正式清单，不能用于更新。
+全新安装使用 macOS 14 及以上。请从 [0.5.5 发布页](https://github.com/provestx/AutoSali/releases/tag/v0.5.5) 取得页首的正式包 `AutoSali-0.5.5.zip`，按[安装说明](docs/Mac使用与更新.md)核实摘要并解压到新目录，双击 `start.command`。首次需要网络和 Apple 命令行开发工具（Swift 5.10 以上）。GitHub 自动生成的 Source code 压缩包缺少正式清单，不能用于更新。
 
 本次提供更新中心和完整源码 ZIP，未提供新版 DMG 或 Apple 公证。已装的访达启动器可继续使用，原有启动面板不会随源码更新。
 
 - 无密钥即可使用“总览 → 发单准备”“币池评分 → 本轮观察”“风险与演练 → 运行双向检查”。在交易所执行的订单数为零。
-- 源码包的只读模拟专户可选。停掉原后台，用 `api.command` 在本机配置，再用 `account.command` 启动。禁止使用实盘 API，切勿分享凭证。
+- 官方模拟实验请在首页「设置模拟盘 API」配置。另保留旧版只读入口。停掉原后台，用 `api.command` 在本机配置，再用 `account.command` 启动。禁止使用实盘 API，切勿分享凭证。
 - 源码包可按需运行 `history.command` 安装历史研究数据。以后在“更新中心”或“ProvMO → 版本与更新”检查版本，发现新版后点一次“确认下载安装”。两条通道均自动核对 SHA-256。新安装使用 `~/.autosali`。有旧数据时沿用 `~/.autookx`、原库和原钥匙串条目，避免复制凭证。
-- 本版继承用户上传的 Mac v3 界面。已核实 Swift 协议层与 Python 后台连接。新版 SwiftUI 原生构建、钥匙串和专户联调待 Mac 验收。
+- 本版继承用户上传的 Mac v3 界面。已核实 Swift 协议层与 Python 后台连接。新版 SwiftUI 已在 Apple Silicon Mac 构建。钥匙串、专户和实际模拟回执须由用户在本机核验。
 
 ## 开发者验证路径
 
@@ -65,7 +65,7 @@ uv run --locked --extra local --extra research autosali watch BTC-USDT-SWAP ETH-
 - `watch` 订阅四类模拟行情，校验收盘、补缺、去重并写入心跳。传 `--seconds 0` 持续运行，按 Control-C 停止。最多支持同时观察 36 个合约，容纳 30 币、BTC 和池外余仓时应按实际去重数量分配订阅。
 - `audit` 汇总当次只读证据。未配置专户时执行 `uv run --locked --extra local --extra research autosali audit` 应返回待核实和退出码 1。真实模拟只读核查步骤见[运行说明](docs/运行与验收.md)。
 - 另开终端，在同样的数据库环境中执行 `uv run --locked --extra local --extra research autosali manage`。默认只使用本机 Unix 套接字，管理进程不托管行情进程。使用 `uv run --locked --extra local --extra research autosali guard --once --market` 核查两者心跳，邮件默认关闭。
-- Mac 原生入口为 [Swift 包](macos/Package.swift)。无后台时可查看脱敏研究快照。连接后台后以当前服务数据为准。应用不接收交易所凭证。
+- Mac 原生入口为 [Swift 包](macos/Package.swift)。无后台时可查看脱敏研究快照。连接后台后以当前服务数据为准。只有专用设置表单接收模拟盘专用凭据，单独保存在本机钥匙串。
 
 ## 复跑历史研究
 

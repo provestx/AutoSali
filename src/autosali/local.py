@@ -329,7 +329,7 @@ def run(mode):
                     return desktop.show(home, app, procs)
                 subprocess.run(["/usr/bin/open", "-n", app], check=True)
                 print("后台运行中。行情首次补齐需要几分钟。关闭应用不会停止后台。", flush=True)
-                print("停止请在本终端按 Ctrl+C。实盘和模拟盘发单均未启用。", flush=True)
+                print("停止请在本终端按 Ctrl+C。模拟专户仅供核验与观察，未启用委托。", flush=True)
                 while all(p.poll() is None for p in procs):
                     time.sleep(1)
                 if procs[0].returncode == 0:

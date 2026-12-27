@@ -1,0 +1,293 @@
+import Foundation
+import XCTest
+
+@testable import AutoSaliCore
+
+final class DemoSessionTests: XCTestCase {
+  private let time = 1_800_000_000_000
+
+  func testUTCDisplaysExactMillisecondsAndMarksMissingTimes() {
+    XCTAssertEqual(DemoSessionStatus.eventTime(time + 123), "2027-01-15 08:00:00.123 UTC")
+    XCTAssertEqual(DemoSessionStatus.eventTime(time + 1), "2027-01-15 08:00:00.001 UTC")
+    XCTAssertEqual(DemoSessionStatus.eventTime(0), "时间待核实")
+    XCTAssertEqual(DemoSessionStatus.eventTime(.max), "时间待核实")
+  }
+
+  private func status(_ changes: [String: Any] = [:]) throws -> DemoSessionStatus {
+    let values: [String: Any] = [
+      "source": "okx_demo", "state": "paused", "configured": true, "verified": true,
+      "verifiedAt": time, "observedAt": time, "canStart": true, "model": "ProvMO 0.1",
+    ]
+    let data = try JSONSerialization.data(withJSONObject: values.merging(changes) { _, new in new })
+    return try JSONDecoder().decode(DemoSessionStatus.self, from: data).checked()
+  }
+
+  func testAccountOriginAndRevisionAreBoundToFreshConsent() throws {
+    let revision = String(repeating: "c", count: 32)
+    let funds: [String: Any] = [
+      "source": "okx_demo", "equity": "10000.30", "available": "8400", "upl": "-0.16",
+      "openOrders": 0, "stops": 0,
+    ]
+    let value: [String: Any] = [
+      "account": funds, "lastAccountAt": time, "orderAccess": false, "revision": revision,
+      "sessionId": "test-only",
+    ]
+    let observed = try status(value)
+    XCTAssertEqual(observed.account?.upl, "-0.16")
+    for changes: [String: Any] in [
+      ["source": "local"], ["source": "fixture"], ["lastAccountAt": 0],
+      ["revision": "broken"], ["orderAccess": true],
+      ["account": funds.merging(["upl": "NaN"]) { _, new in new }],
+      ["account": funds.merging(["openOrders": -1]) { _, new in new }],
+    ] {
+      XCTAssertThrowsError(try status(value.merging(changes) { _, new in new }))
+    }
+    var controls = DemoSessionControls()
+    controls.selected = true
+    controls.receive(observed, at: time)
+    controls.prepare(.start, at: time, modelReady: true)
+    let consent = try XCTUnwrap(controls.confirming)
+    let next = value.merging(["revision": String(repeating: "a", count: 32)]) { _, new in new }
+    controls.receive(try status(next), at: time)
+    XCTAssertNil(controls.confirm(consent, at: time, modelReady: true))
+    let body = try DemoSessionRequest.start.encode(revision: revision)
+    let object = try JSONSerialization.jsonObject(with: body) as? [String: Any]
+    XCTAssertEqual(object?["revision"] as? String, revision)
+    XCTAssertNil(object?["orderAccess"])
+  }
+
+  func testOldSnapshotDoesNotUnlockDemoOrOverrideOfflineRestrictions() throws {
+    let archive = try Snapshot.archived()
+    XCTAssertNil(archive.demo)
+    XCTAssertFalse(archive.orderAccess)
+    var controls = DemoSessionControls()
+    controls.receive(archive.demo, at: time)
+    XCTAssertNil(controls.current(at: time))
+    XCTAssertFalse(controls.allows(.start, at: time, modelReady: true))
+    for changes: [String: Any] in [
+      ["source": "live"], ["environment": "live"], ["state": "other"],
+      ["model": "research-candidate"],
+      ["configured": false], ["verified": false], ["verifiedAt": 0],
+      ["state": "running"], ["sessionId": "untrusted/value"],
+    ] {
+      XCTAssertThrowsError(try status(changes))
+    }
+  }
+
+  func testStartRequiresOfficialSourceCurrentStateChoiceAndOneTimeConsent() throws {
+    var controls = DemoSessionControls()
+    controls.receive(try status(), at: time)
+    controls.prepare(.start, at: time, modelReady: true)
+    XCTAssertNil(controls.confirming)
+    controls.selected = true
+    XCTAssertFalse(controls.allows(.start, at: time, modelReady: false))
+    XCTAssertFalse(controls.allows(.start, at: time - 1, modelReady: true))
+    XCTAssertFalse(controls.allows(.start, at: time + 20_000, modelReady: true))
+    for changes: [String: Any] in [
+      ["source": "fixture"], ["source": "local"], ["canStart": false],
+      ["kind": "environment"], ["code": "50101"],
+    ] {
+      controls.receive(try status(changes), at: time)
+      controls.prepare(.start, at: time, modelReady: true)
+      XCTAssertNil(controls.confirming)
+    }
+    controls.receive(try status(), at: time)
+    controls.prepare(.start, at: time, modelReady: true)
+    let consent = try XCTUnwrap(controls.confirming)
+    // SwiftUI 收起确认框时可在执行按钮回调前先写 nil。
+    controls.confirming = nil
+    let once = try XCTUnwrap(controls.confirm(consent, at: time, modelReady: true))
+    guard case .start = once else { return XCTFail("未取得开始会话动作") }
+    XCTAssertNil(controls.confirm(consent, at: time, modelReady: true))
+  }
+
+  func testDisconnectCancelTimeoutAndReverificationInvalidateApproval() throws {
+    var controls = DemoSessionControls()
+    controls.selected = true
+    let ready = try status()
+    controls.receive(ready, at: time)
+    controls.prepare(.start, at: time, modelReady: true)
+    var proposal = try XCTUnwrap(controls.confirming)
+    controls.cancel()
+    XCTAssertNil(controls.confirm(proposal, at: time, modelReady: true))
+    controls.prepare(.start, at: time, modelReady: true)
+    proposal = try XCTUnwrap(controls.confirming)
+    controls.receive(ready, at: time + 60_000)
+    XCTAssertNil(controls.confirm(proposal, at: time + 60_000, modelReady: true))
+    controls.prepare(.start, at: time + 60_000, modelReady: true)
+    proposal = try XCTUnwrap(controls.confirming)
+    controls.receive(try status(["verifiedAt": time + 60_000]), at: time + 60_000)
+    XCTAssertNil(controls.confirm(proposal, at: time + 60_000, modelReady: true))
+    controls.configuring = true
+    controls.prepare(.start, at: time + 60_000, modelReady: true)
+    proposal = try XCTUnwrap(controls.confirming)
+    controls.receive(nil, at: 0)
+    XCTAssertFalse(controls.configuring)
+    XCTAssertFalse(controls.selected)
+    XCTAssertNil(controls.confirm(proposal, at: time + 60_000, modelReady: true))
+    XCTAssertNil(controls.confirming)
+  }
+
+  func testRunningAndPausedSessionsKeepCredentialsAndUnsettledState() throws {
+    var controls = DemoSessionControls()
+    let active = try status(["state": "running", "sessionId": "active-1", "canStart": false])
+    controls.receive(active, at: time)
+    XCTAssertTrue(active.canPause)
+    XCTAssertFalse(active.canEdit)
+    XCTAssertFalse(active.canVerify)
+    XCTAssertFalse(controls.allows(.delete, at: time, modelReady: true))
+    controls.prepare(.end, at: time, modelReady: false)
+    let proposal = try XCTUnwrap(controls.confirming)
+    let paused = try status(["sessionId": "active-1"])
+    controls.receive(paused, at: time)
+    XCTAssertFalse(paused.canEdit)
+    XCTAssertFalse(paused.canPause)
+    XCTAssertTrue(paused.canEnd)
+    XCTAssertNil(controls.confirm(proposal, at: time, modelReady: true))
+    controls.receive(try status(["state": "ended"]), at: time)
+    XCTAssertTrue(controls.allows(.delete, at: time, modelReady: false))
+  }
+
+  func testResearchRecoveryAndUnsettledStatesCannotMasqueradeAsTrading() throws {
+    var controls = DemoSessionControls()
+    controls.selected = true
+    let initial = try status([
+      "configured": NSNull(), "canStart": NSNull(), "source": "local", "verified": false,
+      "verifiedAt": NSNull(), "model": NSNull(), "pending": false, "hasPosition": false,
+    ])
+    controls.receive(initial, at: time)
+    XCTAssertFalse(initial.canEdit)
+    XCTAssertFalse(controls.allows(.start, at: time, modelReady: true))
+    for phase in ["research_only", "recovering"] {
+      let value = try status(["state": phase, "sessionId": "session", "canStart": false])
+      controls.receive(value, at: time)
+      XCTAssertTrue(value.canPause)
+      XCTAssertFalse(value.canEdit)
+      XCTAssertFalse(value.canVerify)
+      XCTAssertFalse(controls.allows(.start, at: time, modelReady: true))
+      XCTAssertEqual(value.canEnd, phase == "research_only")
+    }
+    let research: [String: Any] = [
+      "state": "blocked", "reason": "historical", "canStart": false, "sessionId": "readonly",
+      "decisions": [["result": "research_only", "reason": "historical"]],
+    ]
+    let readOnly = try status(research)
+    XCTAssertTrue(readOnly.researchOnly && readOnly.canPause)
+    let laterFault = try status(research.merging(["reason": "new issue"]) { _, new in new })
+    XCTAssertFalse(laterFault.researchOnly)
+    for field in ["pending", "hasPosition"] {
+      let value = try status(["state": "paused", "sessionId": "session", field: true])
+      controls.receive(value, at: time)
+      XCTAssertFalse(value.canEdit)
+      for action: DemoSessionControls.Action in [.start, .end, .delete] {
+        XCTAssertFalse(controls.allows(action, at: time, modelReady: true))
+      }
+    }
+    let fixture = try status(["source": "fixture", "model": "测试夹具", "sessionId": "mock"])
+    XCTAssertFalse(fixture.canEdit || fixture.canVerify || fixture.canPause || fixture.canEnd)
+  }
+
+  func testDashboardAndFinishPreserveOutstandingObservation() throws {
+    let funds: [String: Any] = [
+      "source": "okx_demo", "equity": "9970.90", "available": "9500", "upl": "-2.1",
+      "openOrders": 1, "stops": 0,
+      "positions": [
+        ["instId": "BTC-USDT-SWAP", "pos": "1", "upl": "0.2"],
+        ["instId": "ETH-USDT-SWAP", "pos": "-3", "upl": "-2.3"],
+      ],
+    ]
+    let common: [String: Any] = [
+      "account": funds, "lastAccountAt": time, "sessionId": "test", "orderAccess": false,
+      "hasPosition": true, "pending": true, "canStart": false, "model": NSNull(),
+    ]
+    func view(_ changes: [String: Any]) throws -> DemoSessionStatus {
+      try status(common.merging(changes) { _, new in new })
+    }
+    var controls = DemoSessionControls()
+    let ready = try view(["canObserve": true])
+    controls.receive(ready, at: time)
+    XCTAssertFalse(controls.allows(.start, at: time, modelReady: true))
+    controls.prepare(.monitor, at: time, modelReady: false)
+    let approval = try XCTUnwrap(controls.confirming)
+    guard case .monitor = controls.confirm(approval, at: time, modelReady: false) else {
+      return XCTFail("缺少已确认的观察请求")
+    }
+    XCTAssertNil(controls.confirm(approval, at: time, modelReady: false))
+    let points: [[String: Any]] = [
+      ["at": time - 50_000, "equity": "10000"], ["at": time - 49_000, "equity": "9990"],
+      ["at": time, "equity": "9970.90"],
+    ]
+    let active = try view([
+      "state": "observing", "startedAt": time - 50_000, "series": points,
+      "change": ["since": time - 50_000, "amount": "-29.10", "percent": "-0.291000"]
+        as [String: Any],
+    ])
+    XCTAssertEqual(active.trend.map(\.segment), [0, 0, 1])
+    XCTAssertEqual(active.account?.positions?.last?.pos, "-3")
+    XCTAssertEqual(active.change?.percent, "-0.291000")
+    XCTAssertNil(active.bills)
+    XCTAssertTrue(active.canEnd && active.canPause)
+    XCTAssertThrowsError(try view(["series": points.reversed().map { $0 }]))
+    XCTAssertThrowsError(
+      try view([
+        "bills": [
+          "source": "fixture", "through": time, "funding": "0", "transfers": "0",
+          "tradingFees": "0",
+        ] as [String: Any]
+      ]))
+    let finishing = try view(["state": "finishing", "finishing": true])
+    XCTAssertTrue(finishing.unresolved)
+    XCTAssertFalse(
+      finishing.canEdit || finishing.canEnd || finishing.canPause || finishing.canVerify)
+    XCTAssertEqual(finishing.title, "收尾中")
+  }
+
+  func testOnlyConfigureCanContainPrivateFieldsAndEveryCommandFitsLocalTransport() throws {
+    var input = DemoSessionInput()
+    XCTAssertThrowsError(try DemoSessionRequest.configure(input).encode())
+    input.uid = "42"
+    input.key = String(repeating: "/", count: 512)
+    input.secret = String(repeating: "\\", count: 512)
+    input.passphrase = String(repeating: "\"", count: 512)
+    input.acknowledged = true
+    let requests: [(DemoSessionRequest, String, Set<String>)] = [
+      (.configure(input), "demoConfigure", ["uid", "key", "secret", "passphrase", "confirmed"]),
+      (.verify, "demoVerify", []), (.delete, "demoDelete", ["confirmed"]),
+      (.start, "demoStart", ["model", "confirmed"]), (.pause, "demoPause", []),
+      (.monitor, "demoMonitor", ["confirmed"]),
+      (.end, "demoEnd", ["confirmed"]),
+    ]
+    for (command, op, fields) in requests {
+      let data = try command.encode()
+      XCTAssertLessThan(data.count, 8192)
+      XCTAssertEqual(data.last, 10)
+      let values = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+      XCTAssertEqual(Set(values.keys), fields.union(["op"]))
+      XCTAssertEqual(values["op"] as? String, op)
+      if fields.contains("confirmed") { XCTAssertEqual(values["confirmed"] as? Bool, true) }
+      if fields.contains("model") { XCTAssertEqual(values["model"] as? String, "ProvMO 0.1") }
+    }
+  }
+
+  func testRejectionsOnlyProvideLocalRemediation() async throws {
+    for (kind, code, expected) in [
+      ("", "50101", DemoSessionFault.environment), ("", "50110", .network),
+      ("", "50105", .passphrase), ("", "50102", .clock), ("permission", "", .permissions),
+      ("", "50011", .limited), ("", "50004", .timeout), ("timeout", "", .timeout),
+      ("keychain", "", .keychain), ("account", "", .identity), ("unexpected", "", .unknown),
+    ] {
+      do {
+        try await DemoSessionRequest.verify.send { _ in
+          let result: [String: Any] = [
+            "ok": false, "kind": kind, "code": code, "message": "fixture-private",
+          ]
+          return try JSONSerialization.data(withJSONObject: result)
+        }
+        XCTFail("模拟盘拒绝被误判成成功")
+      } catch let issue as DemoSessionFault {
+        XCTAssertEqual(issue, expected)
+        XCTAssertFalse(issue.guidance.contains("fixture-private"))
+      }
+    }
+  }
+}
