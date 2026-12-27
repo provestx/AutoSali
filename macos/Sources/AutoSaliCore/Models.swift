@@ -121,6 +121,8 @@ public struct Account: Decodable, Sendable {
 
 public struct Snapshot: Decodable, Sendable {
   public let schema, at, marketAt, cooldown: Int
+  /// 旧后台和随包离线快照没有该字段。旧只读专户不能替代模拟会话。
+  public let demo: DemoSessionStatus?
   public let board: Observation?
   public let checks: [CheckItem]?
   public let drill: Drill?
@@ -150,6 +152,7 @@ public struct Snapshot: Decodable, Sendable {
       })
     else { throw ClientError.mismatch }
     try validateObservations()
+    _ = try demo?.checked()
     return self
   }
 

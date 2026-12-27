@@ -71,6 +71,12 @@ public struct Client: Sendable {
     }.value
   }
 
+  /// 只接受本机服务的受理结果。验证、启停结果随后从独立的 snapshot.demo 核对。
+  public func demoSession(_ request: DemoSessionRequest) async throws {
+    guard unambiguous else { throw ClientError.mismatch }
+    try await request.send { try self.exchange($0) }
+  }
+
   private func exchange(_ request: Data) throws -> Data {
     let file = directory.appendingPathComponent("control.sock")
     for (url, kind) in [(directory, FileAttributeType.typeDirectory), (file, .typeSocket)] {
