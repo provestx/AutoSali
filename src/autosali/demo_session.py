@@ -17,6 +17,7 @@ from uuid import uuid4
 
 import psycopg
 
+from . import demo_assessment as assessment
 from . import demo_experiment as xp
 from . import demo_session_a13 as a13
 from .demo_history import read_history
@@ -141,6 +142,7 @@ class DemoSession:
         self._plan = None
         self._attempt = 0
         self._retry_at = 0
+        self._assess_at = 0
 
     def snapshot(self) -> dict:
         view = deepcopy(self._view)
@@ -174,10 +176,10 @@ class DemoSession:
             and type(self._binding.api) is DemoAPI
             and not self._closing.is_set()
             and not self._active.is_set()
-            and (not view["startedAt"] or self._binding.experiment)
+            and (not view["startedAt"] or view.get("experiment"))
         )
-        if self._binding and self._binding.experiment:
-            view["canStart"] = False
+        if view.get("experiment"):
+            view["canStart"] = view["canObserve"] = False
         return view
 
     def _now(self):
@@ -307,16 +309,17 @@ class DemoSession:
                 return self.pause()
             if not self._view["startedAt"]:
                 self._view.update(startedAt=now_ms(), series=[], decisions=[])
+            self._assess_at = 0
+            self._labels_after = now_ms() + 60_000
             self._view.update(
                 model=MODEL,
                 verifiedAt=proof["at_ms"],
                 experiment=True,
-                experimentStatus="模拟实验运行中，等待前瞻发报时段。",
+                experimentStatus="正在回读已确认行情，启动不强制成交。",
+                assessment=None,
                 nextTargetAt=xp.target(now_ms()),
             )
-            self._status(
-                "running", "已确认仅使用模拟虚拟资金。等待发报窗口及合格信号，启动不强制成交。"
-            )
+            self._status("running", "已确认仅使用模拟虚拟资金。立即评估，未满足日频条件不下单。")
             return self.tick()
 
     def request_finish(self):
@@ -326,6 +329,38 @@ class DemoSession:
             binding.api.finish()
         else:
             self.request_pause()
+
+    def _assess(self, account):
+        at = now_ms()
+
+        def active():
+            return self._active.is_set() and not self._closing.is_set()
+
+        if at < self._assess_at or not active() or self._view["state"] != "running":
+            return
+        point, shadow = assessment.evaluate(
+            self._binding.api,
+            self._journal,
+            self._home or data_home(),
+            account,
+            at,
+            pending=self._state["pending"],
+            holding=self._state["holding"],
+            plan=self._plan,
+            active=active,
+            offset=self._offset,
+        )
+        if not active():
+            return
+        self._assess_at = point["nextAt"]
+        # 每轮只记一次评估，复用同一输入时引用原预测键和实际生成时间。
+        events = [{"kind": "risk", "evaluation": True, "instId": xp.SYMBOL, **point}]
+        if shadow:
+            events.insert(0, shadow)
+        self._save(*events)
+        self._view["assessment"] = point
+        if point["status"] in ("shadow", "data_gap", "no_funds") and not self._plan:
+            self._view["experimentStatus"] = point["reason"]
 
     def _experiment_step(self, account):
         at = now_ms()
@@ -368,6 +403,7 @@ class DemoSession:
             if (
                 not self._binding.fixture
                 and at >= self._labels_after
+                and at < self._assess_at
                 and at < t - HOUR
                 and at % DAY >= xp.ENTRY_MS
             ):
@@ -502,9 +538,29 @@ class DemoSession:
                         "exitBlocked": False,
                     }
                 )
+                restored = {}
+                if (
+                    model is None
+                    and previous
+                    and not any(
+                        previous.get(k)
+                        for k in (
+                            "pending",
+                            "holding",
+                            "openOrders",
+                            "hasPosition",
+                            "finishing",
+                            "exitBlocked",
+                        )
+                    )
+                ):
+                    restored = self._journal.resume_flat(xp.CONTRACT, MODEL, now_ms())
+                    if restored:
+                        restored["nextTargetAt"] = xp.target(now_ms())
                 self._view = {
                     **self._view,
                     "model": None if binding.executor else model,
+                    **restored,
                     "configured": True,
                     "sessionId": self._journal.session_id,
                 }
@@ -524,7 +580,12 @@ class DemoSession:
                 }
                 if model is None:
                     self.request_pause()
-                    self._status("paused", "专户监测中，尚未启动模型。")
+                    self._status(
+                        "paused",
+                        "已恢复上次实验记录，须重新确认后继续。"
+                        if restored
+                        else "专户监测中，尚未启动模型。",
+                    )
                 return self.tick()
             except DemoError:
                 self._release()
@@ -561,7 +622,9 @@ class DemoSession:
                 "percent": format(delta * 100 / initial, ".6f"),
                 "since": baseline["at"],
             }
-        if not callable(getattr(self._binding.api, "session_bills", None)):
+        if baseline.get("serverAt") is None or not callable(
+            getattr(self._binding.api, "session_bills", None)
+        ):
             return
         try:
             bills = self._binding.api.session_bills(baseline["serverAt"], self._now())
@@ -594,6 +657,7 @@ class DemoSession:
             change = self._view.get("change") or {}
             current.update(
                 sampledAt=sampled,
+                baselineServerAt=(self._view.get("baseline") or {}).get("serverAt"),
                 startedAt=self._view.get("startedAt"),
                 changeAmount=change.get("amount"),
                 changePercent=change.get("percent"),
@@ -929,6 +993,8 @@ class DemoSession:
                                 self._experiment_step(account)
                             else:
                                 self._decide(account)
+                if self._binding and self._binding.experiment:
+                    self._assess(account)
             except (psycopg.Error, LostControl):
                 self.request_pause()
                 self._view = {

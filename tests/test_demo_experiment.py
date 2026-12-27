@@ -24,9 +24,9 @@ from autosali.settings import Rejected
 exchange, keychain = test_demo_api.exchange, test_demo_api.keychain
 
 
-def hours():
+def hours(target=AT):
     return [
-        [str(AT - i * HOUR), "100", "101", "99", "100", "1", "1", "100", "1"]
+        [str(target - i * HOUR), "100", "101", "99", "100", "1", "1", "100", "1"]
         for i in range(26, 1, -1)
     ]
 
@@ -96,8 +96,10 @@ def clock(exchange, monkeypatch):
     monkeypatch.setattr(xp, "check_model", lambda home: None)
 
     def worker(home, request):
-        t, _, digest = xp._inputs(request, now())
-        return {"generated": now(), "t": t, "p": 0.6, "request": digest, "key": xp.forecast_key(t)}
+        shadow = request.get("schema") == xp.SHADOW["schema"]
+        t, _, digest = (xp._shadow_inputs if shadow else xp._inputs)(request, now())
+        key = xp.shadow_key(t) if shadow else xp.forecast_key(t)
+        return {"generated": now(), "t": t, "p": 0.6, "request": digest, "key": key}
 
     monkeypatch.setattr(xp, "_run", worker)
 
@@ -109,8 +111,10 @@ def clock(exchange, monkeypatch):
         if path.startswith("market/"):
             assert r.method == "GET" and not any(k.startswith("ok-access") for k in r.headers)
             if path == "market/history-candles":
-                assert r.url.params["after"] == str(AT - HOUR)
-                return response(hours())
+                target = xp.shadow_target(now())
+                assert r.url.params["after"] == str(target - HOUR)
+                assert r.url.params["limit"] == "25" and r.url.params["bar"] == "1H"
+                return response(hours(target))
             assert path == "market/books"
             return response(
                 [
@@ -349,6 +353,10 @@ def test_wait_then_stop_and_never_reuse_forecast(pg_db, clock, exchange):
         view = s.experiment(Event())
         assert view["state"] == "running" and view["startedAt"] == clock[0]
         assert view["nextTargetAt"] == AT and not view["decisions"] and not exchange.posts
+        assert (
+            view["assessment"]["status"] == "shadow"
+            and view["assessment"]["targetStart"] == AT - HOUR
+        )
         clock[0] = AT - 90000
         assert len(s.tick()["decisions"]) == 1
         assert s.finish()["state"] == "ended"
@@ -495,3 +503,129 @@ def test_only_verified_exchange_protection_can_settle(pg_db, clock, exchange, wr
         else:
             assert view["finishing"] and view["hasPosition"] and not view["verified"]
             assert len(view["fills"]) == 1
+
+
+def test_instant_horizon_and_daily_contract_are_disjoint():
+    now = AT - 4 * HOUR + 13245
+    t = xp.shadow_target(now)
+    req = {**xp.SHADOW, "received_utc_ms": now, "candles": hours(t)}
+    assert xp._shadow_inputs(req, now)[0] == t
+    assert xp.shadow_key(t) != xp.forecast_key(t)
+    for wrong in (
+        req | {"schema": xp.FIXED["schema"]},
+        req | {"candles": hours(t + HOUR)},
+        req | {"candles": hours(t - HOUR)},
+        req | {"received_utc_ms": now + 1},
+        req | {"bar": "3m"},
+    ):
+        with pytest.raises(Rejected):
+            xp._shadow_inputs(wrong, now)
+    with pytest.raises(Rejected):
+        xp._inputs(req, now)
+    with pytest.raises(Rejected):
+        xp._shadow_inputs({**req, "received_utc_ms": AT - 1, "candles": hours()}, AT - 1)
+    req["candles"][-1][-1] = "0"
+    with pytest.raises(Rejected):
+        xp._shadow_inputs(req, now)
+
+
+@pytest.mark.postgres
+def test_rolling_dedup_restore_and_missing_price_no_entry(pg_db, clock, exchange):
+    conn = pg_db[0]
+    start = AT - 7 * HOUR + 20133
+    clock[0] = start
+    with closing(runtime.DemoSession(conn, KEYS)) as s:
+        s.connect()
+        initial = s.experiment(Event())
+        sid = initial["sessionId"]
+        point = initial["assessment"]
+        assert point["assessedAt"] == start and point["nextAt"] == start + 180000
+        assert point["status"] == "shadow" and point["targetEnd"] - point["targetStart"] == DAY
+        assert point["probabilityUp"] == "0.6" and point["markPx"] == "100"
+        clock[0] += 179999
+        assert s.tick()["assessment"] == point
+        clock[0] += 1
+        again = s.tick()["assessment"]
+        assert again["assessedAt"] == clock[0] and again["reused"] and again["generatedAt"] == start
+        assert s.pause()["state"] == "paused"
+        clock[0] += 2000
+        resumed = s.experiment(Event())
+        assert resumed["assessment"]["reused"] and resumed["assessment"]["assessedAt"] == clock[0]
+        assert resumed["startedAt"] == start
+        s.pause()
+    # 0.5.7 的资金快照没有单独记录基准服务器时间。
+    conn.execute(
+        "UPDATE snapshots SET payload=payload-'baselineServerAt' WHERE category='demo_events' AND payload->>'kind'='account'"
+    )
+    clock[0] += 10000
+    with closing(runtime.DemoSession(conn, KEYS)) as s:
+        restored = s.connect()
+        assert restored["state"] == "paused" and restored["canExperiment"]
+        assert restored["sessionId"] == sid and restored["startedAt"] == start
+        assert restored["change"]["since"] == start and restored["bills"] is None
+        assert not restored["canObserve"] and not restored["canStart"]
+        assert s.experiment(Event())["assessment"]["generatedAt"] == start
+        mark = exchange.data["public/mark-price"]
+        exchange.data["public/mark-price"] = [{"instId": BTC, "markPx": "100", "ts": str(start)}]
+        clock[0] += 180000
+        gap = s.tick()["assessment"]
+        assert gap["status"] == "data_gap" and "probabilityUp" not in gap
+        exchange.data["public/mark-price"] = mark
+        clock[0] += HOUR
+        latest = s.tick()["assessment"]
+        assert (
+            latest["generatedAt"] == clock[0]
+            and latest["targetStart"] == point["targetStart"] + HOUR
+        )
+        assert s.finish()["state"] == "ended"
+    with closing(runtime.DemoSession(conn, KEYS)) as s:
+        assert s.connect()["sessionId"] != sid
+    events = records(conn)
+    assert not [e for e in events if e["kind"] == "decision"] and not exchange.posts
+    shadows = [e for e in events if e.get("predictionKind") == "hourly_shadow"]
+    assert len(shadows) == 2 and all(
+        not e["trainingEligible"] and e["kind"] == "risk" for e in shadows
+    )
+    assert all(
+        e["inputEndExclusive"] <= e["receivedAt"] <= e["generatedAt"] < e["targetStart"]
+        for e in shadows
+    )
+    assert len([e for e in events if e.get("evaluation")]) == 6
+
+
+@pytest.mark.postgres
+async def test_finder_immediate_evaluation_export(
+    pg_db, tmp_path, monkeypatch, clock, exchange, keychain
+):
+    clock[0] = AT - 4 * HOUR + 451000
+    monkeypatch.setattr(
+        demo.DemoController, "_official", staticmethod(lambda v: v["source"] == "fixture")
+    )
+    async with socket(pg_db, tmp_path, monkeypatch) as request:
+        empty = await settled(request)
+        assert (await request(**CONFIG, revision=empty["revision"]))["ok"]
+        ready = await settled(request)
+        assert (
+            await request(
+                op="demoExperiment",
+                model=runtime.MODEL,
+                contract=xp.CONTRACT,
+                confirmed=True,
+                revision=ready["revision"],
+            )
+        )["ok"]
+        live = await settled(request)
+        assert live["state"] == "running" and live["assessment"]["status"] == "shadow"
+        assert not live["decisions"] and not exchange.posts
+        result = await request(op="demoObserve", sessionId=live["sessionId"], export={})
+        events = [json.loads(line) for line in result["observation"]["export"]["lines"]]
+        shadow = next(e for e in events if e.get("predictionKind") == "hourly_shadow")
+        assert len(shadow["inputCloses"]) == 25 and shadow["labelStatus"] == "excluded"
+        assert (
+            not shadow["trainingEligible"]
+            and not shadow["a13Eligible"]
+            and not shadow["independent"]
+        )
+        assert not any(e["kind"] in ("market_label", "decision", "order") for e in events)
+        assert any(e.get("cadenceMs") == 180000 and e.get("horizonMs") == DAY for e in events)
+        redacted(events)

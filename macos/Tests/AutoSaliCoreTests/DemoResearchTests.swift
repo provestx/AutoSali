@@ -4,7 +4,8 @@ import XCTest
 
 final class DemoResearchTests: XCTestCase {
   private static func page(
-    _ first: Bool, session: String = "s1", source: String = "fixture", extra: String = ""
+    _ first: Bool, session: String = "s1", source: String = "fixture", extra: String = "",
+    shadow: Bool = false
   ) throws
     -> DemoObservation
   {
@@ -19,6 +20,10 @@ final class DemoResearchTests: XCTestCase {
         : "29892dbe5d3740ff70c59611d92691e6726758e72c05ae2a7dd523037414a9b8",
       "lines": [line],
     ]
+    if shadow {
+      block["lines"] = [#"{"schema":"autosali.provmo.v1","sessionId":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","kind":"risk","source":"fixture","independent":false,"a13Eligible":false,"trainingEligible":false,"predictionKind":"hourly_shadow","labelStatus":"excluded","inputCloses":["100","100","100","100","100","100","100","100","100","100","100","100","100","100","100","100","100","100","100","100","100","100","100","100","100"],"probabilityUp":"0.6","horizonMs":86400000,"cadenceMs":180000}"#]
+      block["sha256"] = "154258ea697fe00812db3aaff494664873a84bc39c4c41a0a885fbf7e614c9c6"
+    }
     if first { block["before"] = 9 }
     let raw: [String: Any] = [
       "schema": 1, "mode": "demo", "at": 120,
@@ -72,6 +77,19 @@ final class DemoResearchTests: XCTestCase {
     } catch {}
     XCTAssertEqual(try Data(contentsOf: file), bytes)
     XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: dir.path), ["导出.jsonl"])
+  }
+
+  func testShadowExportPreservesExclusionAndNoOfficialLabels() async throws {
+    let file = try directory().appendingPathComponent("shadow.jsonl")
+    let session = try XCTUnwrap(Self.page(false, shadow: true).session)
+    let summary = try await DemoResearch.save(session: session, to: file) { _ in
+      try Self.page(false, shadow: true)
+    }
+    XCTAssertEqual(summary.labels, 0)
+    XCTAssertEqual(summary.fills, 0)
+    let result = try String(contentsOf: file, encoding: .utf8)
+    XCTAssertTrue(result.contains(#""trainingEligible":false"#))
+    XCTAssertTrue(result.contains(#""predictionKind":"hourly_shadow""#))
   }
 
   func testA13FilenameRejectedBeforeLoadingAnyRecords() async throws {

@@ -71,6 +71,44 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
   public let finishing, canObserve: Bool?
   public let canExperiment, experiment: Bool?
   public let nextTargetAt: Int?
+  public let assessment: Assessment?
+
+  public static func beijingTime(_ ms: Int) -> String {
+    guard ms > 0, ms < 253_402_300_800_000 else { return "时间待核实" }
+    let format = DateFormatter()
+    format.locale = Locale(identifier: "zh_CN")
+    format.timeZone = TimeZone(identifier: "Asia/Shanghai")
+    format.dateFormat = "MM-dd HH:mm:ss"
+    return format.string(from: Date(timeIntervalSince1970: Double(ms / 1000)))
+  }
+
+  public struct Assessment: Decodable, Equatable, Sendable {
+    public let assessedAt, nextAt, horizonMs, cadenceMs, barMs, inputCount: Int
+    public let status, model: String
+    public let markPx, probabilityUp: String?
+    public let generatedAt, targetStart, targetEnd, inputEndExclusive, markAt: Int?
+    public let reused: Bool?
+    let trainingEligible: Bool
+
+    public var signal: String? {
+      guard let probabilityUp, let p = Double(probabilityUp), (0...1).contains(p) else { return nil }
+      let side = p > 0.5 ? "偏多" : p < 0.5 ? "偏空" : "中性"
+      return side + " · 24 小时上涨概率 " + String(format: "%.2f%%", p * 100)
+    }
+
+    public var explanation: String {
+      switch status {
+      case "shadow": return "滚动预测仅供观察，不触发委托，不计入正式训练。"
+      case "daily_ready": return "日频预测已记录，入场时仍须核对盘口和风控。"
+      case "daily_skip": return "没有可执行的日频计划，不补单。"
+      case "daily_wait": return "日频输入尚未核实，等待完整数据。"
+      case "holding": return "已有仓位或挂单，继续核对保护和退出条件。"
+      case "pending": return "原委托正在核对，不重复提交。"
+      case "no_funds": return "模拟账户无可用资金，不新增。"
+      default: return "本轮行情、时钟或模型输入未核实，不采用旧信号。"
+      }
+    }
+  }
   private let contract, experimentStatus: String?
 
   public var runExportID: String? {
@@ -222,6 +260,24 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
   public func checked() throws -> Self {
     func amount(_ value: String) -> Bool {
       value.range(of: #"\A-?[0-9]{1,70}(?:\.[0-9]{1,32})?\z"#, options: .regularExpression) != nil
+    }
+    if let point = assessment {
+      guard experiment == true, point.model == Self.modelName,
+        point.cadenceMs == 180_000, point.horizonMs == 86_400_000,
+        point.barMs == 3_600_000, point.inputCount == 25, !point.trainingEligible,
+        point.assessedAt > 0, point.assessedAt < 253_402_300_800_000,
+        point.nextAt == point.assessedAt + point.cadenceMs,
+        point.markPx.map({ amount($0) && (Double($0) ?? 0) > 0 }) ?? true
+      else { throw ClientError.mismatch }
+      if let probability = point.probabilityUp {
+        guard amount(probability), point.signal != nil, let t = point.targetStart,
+          let end = point.targetEnd, let generated = point.generatedAt,
+          t > 3_600_000, t < 253_402_300_800_000, t % point.barMs == 0,
+          end == t + point.horizonMs, point.inputEndExclusive == t - point.barMs,
+          generated >= t - point.barMs, generated < t,
+          ["shadow", "daily_ready", "daily_skip", "no_funds"].contains(point.status)
+        else { throw ClientError.mismatch }
+      }
     }
     if let account {
       guard verified, source != .local, account.source == source, (lastAccountAt ?? 0) > 0,

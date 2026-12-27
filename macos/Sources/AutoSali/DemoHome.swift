@@ -28,12 +28,26 @@
             if let at = status.bills?.through {
               Text("模拟交易账单截至 " + DemoSessionStatus.eventTime(at) + "，支出为负。")
             }
-            if status.experiment == true, status.matchesExperiment, status.state == .running,
-              let at = status.nextTargetAt
-            {
-              Text("下次预测目标起点 " + DemoSessionStatus.eventTime(at))
-            }
-            if let at = status.modelAt, let probability = status.probability,
+            if status.experiment == true, status.matchesExperiment, status.state == .running {
+              Text("北京时间 · 每 3 分钟评估 · ProvMO 0.1 预测 24 小时")
+              if let point = status.assessment {
+                Text("本轮 " + DemoSessionStatus.beijingTime(point.assessedAt)
+                  + "   ·   下次 " + DemoSessionStatus.beijingTime(point.nextAt))
+                if let price = point.markPx { Text("BTC 标记价格 " + price + " USDT") }
+                if let signal = point.signal, let stamp = point.generatedAt,
+                  let t = point.targetStart, let end = point.targetEnd {
+                  Text(signal).fontWeight(.semibold).foregroundStyle(.primary)
+                  Text((point.reused == true ? "沿用预测 " : "模型生成 ")
+                    + DemoSessionStatus.beijingTime(stamp) + " · 25 根已确认小时线")
+                  Text("目标 " + DemoSessionStatus.beijingTime(t) + " 至 "
+                    + DemoSessionStatus.beijingTime(end))
+                }
+                Text(point.explanation).fixedSize(horizontal: false, vertical: true)
+              } else { Text("正在核对标记价格和最近完整小时线…") }
+              if let at = status.nextTargetAt {
+                Text("日频委托复核起点 " + DemoSessionStatus.beijingTime(at))
+              }
+            } else if let at = status.modelAt, let probability = status.probability,
               let p = Decimal(string: probability, locale: Locale(identifier: "en_US_POSIX"))
             {
               let percent = NSDecimalNumber(decimal: p * 100).stringValue

@@ -83,10 +83,31 @@ def _weights(home):
     return model
 
 
+# 滚动观察与正式日频契约分开。两者都以真实的 1H 成交线组成 24h 输入。
+SHADOW = {**FIXED, "schema": "autosali.okx_demo.hourly_shadow.v1"}
+
+
+def shadow_target(at):
+    return (at // HOUR + 1) * HOUR
+
+
+def shadow_key(t):
+    return sha(encoded({**identity(t), "experiment": SHADOW["schema"]}))
+
+
 def _inputs(req, start):
-    require(type(req) is dict and set(req) == set(FIXED) | {"received_utc_ms", "candles"})
-    require(all(type(req[k]) is type(v) and req[k] == v for k, v in FIXED.items()))
-    t = target(start)
+    return _window(req, start, target(start), FIXED)
+
+
+def _shadow_inputs(req, start):
+    t = shadow_target(start)
+    require(t % DAY != 0)
+    return _window(req, start, t, SHADOW)
+
+
+def _window(req, start, t, schema):
+    require(type(req) is dict and set(req) == set(schema) | {"received_utc_ms", "candles"})
+    require(all(type(req[k]) is type(v) and req[k] == v for k, v in schema.items()))
     received = req["received_utc_ms"]
     require(
         type(received) is int and 10**12 <= received < 10**13 and t - HOUR <= received <= start < t
@@ -114,11 +135,13 @@ def _inputs(req, start):
 
 def _infer(home, req):
     start = now_ms()
-    t, closes, digest = _inputs(req, start)
+    shadow = req.get("schema") == SHADOW["schema"]
+    t, closes, digest = (_shadow_inputs if shadow else _inputs)(req, start)
+    key = shadow_key(t) if shadow else forecast_key(t)
     p = probability(_weights(home), [float(x) for x in closes])
     end = now_ms()
     require(start <= end < t and type(p) is float and 0 <= p <= 1)
-    return {"generated": end, "t": t, "key": forecast_key(t), "request": digest, "p": p}
+    return {"generated": end, "t": t, "key": key, "request": digest, "p": p}
 
 
 def _run(home, req):
@@ -143,6 +166,45 @@ def _run(home, req):
 
 def check_model(home):
     require(_run(home, None) == {"contract": CONTRACT, "model": WEIGHTS, "release": PIN})
+
+
+def shadow_prediction(home, rows, received, *, fixture):
+    """仅生成隔离的风险观察记录，不构造可执行 Forecast 或正式预测记录。"""
+    req = {**SHADOW, "candles": rows, "received_utc_ms": received}
+    start = now_ms()
+    t, closes, digest = _shadow_inputs(req, start)
+    output = _run(home, req)
+    p, generated = output["p"], output["generated"]
+    require(output["t"] == t and output["key"] == shadow_key(t) and output["request"] == digest)
+    require(type(generated) is int and start <= generated <= now_ms() < t)
+    require(type(p) is float and 0 <= p <= 1)
+    return {
+        "kind": "risk",
+        "predictionKind": "hourly_shadow",
+        "trainingEligible": False,
+        "result": "skip",
+        "reason": "滚动观察仅供研究，不进入日频委托或训练。",
+        "instId": SYMBOL,
+        "model": "ProvMO 0.1",
+        "modelDigest": PIN,
+        "modelSha256": WEIGHTS,
+        "manifestSha256": MANIFEST,
+        "dataSource": "fixture" if fixture else "okx_public_history_candles_1H",
+        "signalAt": t,
+        "targetStart": t,
+        "targetEnd": t + DAY,
+        "receivedAt": received,
+        "generatedAt": generated,
+        "forecastKeySha256": shadow_key(t),
+        "requestSha256": digest,
+        "inputStart": t - 26 * HOUR,
+        "inputEnd": t - 2 * HOUR,
+        "inputEndExclusive": t - HOUR,
+        "inputSha256": sha(encoded(closes)),
+        "inputCloses": list(closes),
+        "probabilityUp": format(Decimal(str(p)), "f"),
+        "referencePx": closes[-1],
+    }
 
 
 def predict(home, rows, received):

@@ -262,6 +262,16 @@ def _event(key, at, row):
             add(name, balance[field] + " USDT" if balance[field] is not None else None)
         for pos in positions or []:
             add(pos["symbol"], f"净持仓 {pos['net']} 张 · 浮动盈亏 {pos['upl'] or '—'} USDT")
+    elif kind == "risk" and row.get("predictionKind") == "hourly_shadow":
+        title = "即时滚动预测 · 仅观察"
+        probability = number(row.get("probabilityUp"))
+        if probability > 1:
+            raise Rejected("概率记录异常")
+        add("未来 24 小时上涨概率", f"{probability:.2%}")
+        add("研究资格", "排除训练，不生成委托")
+    elif kind == "risk" and row.get("evaluation") is True:
+        title = "三分钟评估 · 沿用原预测" if row.get("reused") else "三分钟评估"
+        add("标记价格", research.amount(row, "markPx", positive=True))
     elif kind == "session":
         title = "会话 · " + STATES.get(row.get("state"), "待核实")
         detail = detail or "仅记录会话状态"
