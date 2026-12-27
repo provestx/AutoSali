@@ -77,7 +77,7 @@ public struct DemoObservation: Decodable, Sendable {
     public let originAt: Int?
     public let source: Source
     public let kind: Kind
-    public let symbol, orderId, tradeId, quantity, price: String?
+    public let symbol, decisionId, clientId, orderId, tradeId, quantity, price: String?
     public let title, detail: String
     public let facts: [Fact]
 
@@ -98,6 +98,8 @@ public struct DemoObservation: Decodable, Sendable {
   public struct Balance: Decodable, Identifiable, Sendable {
     public let at: Int
     public let equity, available, upl: String?
+    public let realizedPnl, fees, fundingFee: String?
+    public let holdings: [String: String]?
     public var id: Int { at }
     public var date: Date { Date(timeIntervalSince1970: Double(at) / 1000) }
   }
@@ -141,9 +143,13 @@ public struct DemoObservation: Decodable, Sendable {
         event.source == session.source || event.source == .local,
         event.originAt.map({ $0 > 0 && $0 <= at }) ?? true
       else { return false }
+      if event.source == .official && ![Kind.account, .order, .fill, .risk].contains(event.kind) {
+        return false
+      }
       if event.kind == .fill {
         guard event.source != .local, event.symbol != nil, event.orderId != nil,
-          event.tradeId != nil, let size = event.quantity, let price = event.price
+          event.tradeId != nil, event.tradeId != "0", event.originAt != nil,
+          let size = event.quantity, let price = event.price
         else { return false }
         return amount(size) && amount(price) && (Double(size) ?? 0) > 0 && (Double(price) ?? 0) > 0
       }
@@ -157,8 +163,11 @@ public struct DemoObservation: Decodable, Sendable {
         amount($0.net) && amount($0.average) && amount($0.mark) && amount($0.upl)
       }),
       zip(curve, curve.dropFirst()).allSatisfy({ $0.at < $1.at }),
-      curve.allSatisfy({
-        $0.at > 0 && $0.at <= at && amount($0.equity) && amount($0.available) && amount($0.upl)
+      curve.allSatisfy({ sample in
+        sample.at > 0 && sample.at <= at
+          && [sample.equity, sample.available, sample.upl, sample.realizedPnl, sample.fees,
+              sample.fundingFee].allSatisfy(amount)
+          && (sample.holdings?.values.allSatisfy { amount($0) } ?? true)
       }),
       decision.map({ $0.kind == .decision && valid($0) }) ?? true,
       zip(events, events.dropFirst()).allSatisfy({ $0.id > $1.id }),

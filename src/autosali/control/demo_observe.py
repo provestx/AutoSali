@@ -1,0 +1,423 @@
+"""模拟盘会话的只读投影。仅信任运行层 demo_events，绝不读取恢复点或离线账本。"""
+
+import re
+from datetime import UTC, datetime
+from decimal import Decimal, localcontext
+
+from autosali.okx.contracts import identifier
+from autosali.okx.wire import Rejected, check_symbol, now_ms, number, objects
+from autosali.updates.payload import PIN
+
+PAGE = 40
+SAMPLES = 240
+SESSIONS = 100
+SESSION_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
+KINDS = ("decision", "order", "fill", "account", "risk", "session")
+STATES = {
+    "running": "运行中",
+    "started": "已启动",
+    "paused": "已暂停",
+    "stopped": "已停止",
+    "ended": "已结束",
+    "blocked": "已阻止",
+    "research_only": "仅历史研究",
+    "error": "异常",
+    "recovering": "对账中",
+}
+ORDERS = {
+    "intent": "委托意图",
+    "reserved": "已预占",
+    "submitting": "等待受理",
+    "accepted": "已受理，成交待核实",
+    "live": "挂单中",
+    "partially_filled": "部分成交",
+    "filled": "委托已全成",
+    "canceled": "委托已撤销",
+    "rejected": "委托被拒",
+    "unknown": "委托结果待核实",
+}
+SIDES = {"buy": "买入", "sell": "卖出", "long": "做多", "short": "做空", "hold": "观望"}
+
+
+def _amount(row, key, *, positive=False):
+    value = row.get(key)
+    if value in (None, ""):
+        return None
+    return format(number(value, positive=positive, signed=True), "f")
+
+
+def _reason(row):
+    # 原始异常、凭证字段和自由格式的英文消息均不转发。只允许简短中文运行说明。
+    reason = row.get("reason")
+    if not reason:
+        return None
+    if (
+        isinstance(reason, str)
+        and re.fullmatch(
+            r"[\u4e00-\u9fff0-9 ，。、：；（）·%+./-]{1,120}",
+            re.sub(r"ProvMO|USDT|OKX|IOC|ATR|API|BTC|UTC|K", "", reason),
+        )
+        and not re.search(r"[0-9]{9}|密钥|凭证|口令|密码|令牌", reason)
+    ):
+        return reason
+    return "原因已隐藏，请核对会话状态"
+
+
+def _positions(row):
+    if row.get("positions") is None:
+        return None
+    positions = {}
+    for item in objects(row["positions"]):
+        symbol = check_symbol(item.get("instId"))
+        net = number(item.get("pos"), signed=True)
+        if not net:
+            continue
+        if symbol in positions:
+            raise Rejected("同一合约持仓重复，待核实")
+        positions[symbol] = {
+            "symbol": symbol,
+            "net": format(net, "f"),
+            "average": _amount(item, "avgPx", positive=True),
+            "mark": _amount(item, "markPx", positive=True),
+            "upl": _amount(item, "upl"),
+        }
+    return list(positions.values())
+
+
+def _balance(at, row):
+    positions = _positions(row)
+    return {
+        "at": at,
+        "holdings": {p["symbol"]: p["net"] for p in positions} if positions is not None else None,
+        **{
+            key: _amount(row, key)
+            for key in ("equity", "available", "upl", "realizedPnl", "fees", "fundingFee")
+        },
+    }
+
+
+def _model_name(model):
+    if isinstance(model, dict):
+        model = model.get("version")
+    if isinstance(model, str) and re.fullmatch(
+        r"(?:ProvMO[ -]?)?[0-9]{1,3}(?:\.[0-9]{1,3}){1,2}", model
+    ):
+        return model
+    return None
+
+
+def _model_facts(row, add):
+    model = row.get("model")
+    metadata = model if isinstance(model, dict) else {}
+    name = _model_name(model)
+    if name:
+        add("模型版本", name)
+    digest = row.get("modelDigest") or metadata.get("digest")
+    if isinstance(digest, str) and re.fullmatch("[0-9a-f]{64}", digest):
+        add("模型摘要", digest)
+    elif name == "ProvMO 0.1" and row["source"] == "local":
+        add("0.1 冻结包基准摘要", PIN)
+    else:
+        add("模型摘要", "未记录")
+    start, end = row.get("inputStart"), row.get("inputEnd")
+    if all(type(t) is int and 0 < t < 253402300800000 for t in (start, end)) and start <= end:
+        window = " 至 ".join(
+            datetime.fromtimestamp(t // 1000, UTC).strftime("%Y-%m-%d %H:%M") for t in (start, end)
+        )
+        add("输入窗口（UTC）", window)
+    else:
+        add("输入窗口", "未记录")
+    rule = row.get("ruleVersion")
+    add(
+        "规则版本",
+        rule if isinstance(rule, str) and re.fullmatch(r"[A-Za-z0-9_.-]{1,32}", rule) else "未记录",
+    )
+    result = {
+        "skip": "跳过",
+        "blocked": "未执行",
+        "hold": "观望",
+        "intent": "形成委托意图",
+        "research_only": "历史复算，未发单",
+    }.get(row.get("result"))
+    add("规则结果", result)
+
+
+def _slippage(row, price):
+    reference = _amount(row, "referencePx", positive=True)
+    if not reference or row.get("side") not in ("buy", "sell"):
+        return "缺少同笔信号参考价或方向，未计算"
+    with localcontext() as ctx:
+        ctx.prec = 80
+        change = (Decimal(price) - Decimal(reference)) / Decimal(reference)
+        bps = change * (10000 if row["side"] == "buy" else -10000)
+        return f"{bps:+.2f} 基点 · 相对 {reference}，正值为不利"
+
+
+def _event(key, at, row):
+    kind, source = row["kind"], row["source"]
+    symbol = check_symbol(row["instId"]) if row.get("instId") else None
+    side = SIDES.get(row.get("side"), "")
+    facts = []
+    event = {"id": key, "at": at, "kind": kind, "source": source, "symbol": symbol, "facts": facts}
+
+    def add(label, value):
+        if value is not None:
+            facts.append({"label": label, "value": value})
+
+    if row.get("decisionId"):
+        if not isinstance(row["decisionId"], str) or not SESSION_ID.fullmatch(row["decisionId"]):
+            raise Rejected("决策编号异常")
+        add("决策号", row["decisionId"])
+        event["decisionId"] = row["decisionId"]
+    if kind in ("fill", "order"):
+        if not symbol:
+            raise Rejected("委托或成交缺少合约")
+        if row.get("clOrdId"):
+            add("本机委托号", identifier(row["clOrdId"]))
+            event["clientId"] = row["clOrdId"]
+        if row.get("ordId"):
+            add("平台委托号", identifier(row["ordId"]))
+            event["orderId"] = row["ordId"]
+
+    detail = _reason(row)
+    if kind == "decision":
+        event["originAt"] = row.get("signalAt")
+        title = "信号判断" + (" · " + side if side else "")
+        if row.get("probabilityUp") is not None:
+            probability = number(str(row["probabilityUp"]))
+            if probability > 1:
+                raise Rejected("概率记录异常")
+            add("模型上涨概率", f"{probability:.2%} · 研究输出")
+        add("信号参考价", _amount(row, "referencePx", positive=True))
+        _model_facts(row, add)
+        detail = detail or "未记录执行原因，请核对委托回执"
+    elif kind == "order":
+        state = row.get("state")
+        title = ORDERS.get(state, "委托状态待核实")
+        requested = _amount(row, "sz", positive=True)
+        filled = _amount(row, "accFillSz")
+        if filled is not None:
+            value = number(filled)
+            if requested and value > Decimal(requested):
+                raise Rejected("累计成交量超出委托")
+            if state == "canceled":
+                title = "部分成交，余单撤销" if value else "已撤销，零成交"
+        if state in ("partially_filled", "filled") and (
+            not filled
+            or not requested
+            or Decimal(filled) <= 0
+            or (state == "filled") != (Decimal(filled) == Decimal(requested))
+        ):
+            title = "成交数量待核实"
+        if (source == "local" or not event.get("orderId")) and state not in (
+            "intent",
+            "reserved",
+            "submitting",
+            "unknown",
+            "rejected",
+        ):
+            title = "本机委托记录，回执待核实"
+        add("限价", _amount(row, "px", positive=True))
+        add("只减仓", {True: "是", False: "否"}.get(row.get("reduceOnly")))
+        detail = (
+            " · ".join(
+                filter(
+                    None,
+                    (
+                        side,
+                        f"委托 {requested} 张" if requested else None,
+                        f"累计成交 {filled} 张"
+                        if filled is not None and source != "local"
+                        else None,
+                        detail,
+                    ),
+                )
+            )
+            or "未取得逐笔成交证据"
+        )
+    elif kind == "fill":
+        size = _amount(row, "fillSz", positive=True)
+        price = _amount(row, "fillPx", positive=True)
+        if (
+            source == "local"
+            or not size
+            or not price
+            or not event.get("orderId")
+            or not row.get("fillTime")
+            or row.get("tradeId") in (None, "", "0")
+            or row.get("side") not in ("buy", "sell")
+        ):
+            raise Rejected("逐笔成交证据不足")
+        trade = identifier(row["tradeId"])
+        event.update(tradeId=trade, quantity=size, price=price, originAt=row.get("fillTime"))
+        title = f"{side}成交"
+        detail = f"{size} 张 · 成交价 {price}"
+        add("成交号", trade)
+        fee = _amount(row, "fee") if row.get("feeCcy") == "USDT" else None
+        pnl = _amount(row, "fillPnl")
+        add("手续费与返佣", "待核实" if fee is None else f"{fee} USDT · 负为扣费，正为返佣")
+        add("本笔平仓损益", "待核实" if pnl is None else f"{pnl} USDT · 未扣费")
+        add("滑点估算", _slippage(row, price))
+    elif kind == "account":
+        if source == "local":
+            raise Rejected("资金来源未核实")
+        title = "资金与持仓快照"
+        balance = _balance(at, row)
+        positions = _positions(row)
+        detail = "权益 " + (balance["equity"] or "—") + " USDT · "
+        detail += "持仓待核实" if positions is None else f"持仓 {len(positions)} 个合约"
+        add("可用余额（USDT）", balance["available"])
+        add("浮动盈亏（USDT）", balance["upl"])
+        for pos in positions or []:
+            add(pos["symbol"], f"净持仓 {pos['net']} 张 · 浮动盈亏 {pos['upl'] or '—'} USDT")
+    elif kind == "session":
+        title = "会话 · " + STATES.get(row.get("state"), "待核实")
+        detail = detail or "仅记录会话状态"
+    else:
+        event["kind"] = "risk"
+        title = "运行异常" if kind == "error" else "风险检查"
+        detail = detail or "原因待核实"
+    if "originAt" in event and event["originAt"] is not None:
+        origin = event["originAt"]
+        if isinstance(origin, str) and re.fullmatch(r"[0-9]{1,16}", origin):
+            origin = int(origin)
+        if type(origin) is not int or origin <= 0:
+            raise Rejected("事件时间待核实")
+        event["originAt"] = origin
+    return dict(event, title=title, detail=detail)
+
+
+def _sessions(conn, at):
+    # 所有页面共用同一数据库快照。只有同一会话内的本机决策和官方回执可并列。
+    rows = conn.execute(
+        """WITH recent AS (
+            SELECT payload->>'sessionId' AS sid, min(at_ms) AS started, max(at_ms) AS updated,
+                max(id) AS last_id,
+                max(id) FILTER (WHERE payload->>'kind'='session') AS state_id,
+                max(id) FILTER (WHERE payload->>'kind'='session' AND payload ? 'model') AS model_id,
+                array_agg(DISTINCT payload->>'source') AS sources,
+                bool_and(COALESCE(payload->>'mode','demo') IN ('demo','okx_demo')
+                    AND (payload->>'source'<>'okx_demo' OR payload->>'kind' IN ('account','order','fill','protection'))
+                    AND COALESCE(payload->>'environment','demo')='demo'
+                    AND COALESCE(payload->>'x-simulated-trading','1')='1') AS allowed
+            FROM snapshots WHERE category='demo_events'
+            GROUP BY payload->>'sessionId' ORDER BY max(id) DESC LIMIT %s
+        )
+        SELECT sid,started,updated,sources,allowed,s.payload->>'state',m.payload->'model'
+        FROM recent LEFT JOIN snapshots s ON s.id=state_id LEFT JOIN snapshots m ON m.id=model_id
+        ORDER BY last_id DESC""",
+        (SESSIONS,),
+    )
+    sessions = []
+    for sid, start, last, sources, allowed, state, model in rows:
+        if (
+            not allowed
+            or not isinstance(sid, str)
+            or not SESSION_ID.fullmatch(sid)
+            or not 0 < start <= last <= at
+            or not (set(sources) == {"fixture"} or set(sources) <= {"okx_demo", "local"})
+        ):
+            raise Rejected("会话环境、来源或时间待核实")
+        source = "okx_demo" if "okx_demo" in sources else sources[0]
+        sessions.append(
+            {
+                "id": sid,
+                "startedAt": start,
+                "lastAt": last,
+                "source": source,
+                "status": STATES.get(state, "待核实"),
+                "model": _model_name(model),
+            }
+        )
+    return sessions
+
+
+def _timeline(conn, sid, kind, before):
+    # 受理、累计数量不产生逐笔成交。同一合约成交号重复时只展示首次，跨页规则相同。
+    kinds = [kind] if kind else list(KINDS)
+    if "risk" in kinds:
+        kinds.append("error")
+    rows = conn.execute(
+        """WITH trades AS (
+             SELECT min(id) AS first_id, count(DISTINCT (
+                 payload->>'ordId',payload->>'side',payload->>'fillTime',payload->>'fillSz',
+                 payload->>'fillPx',payload->>'fee',payload->>'feeCcy',payload->>'fillPnl'
+             )) AS variants FROM snapshots
+             WHERE category='demo_events' AND payload->>'sessionId'=%s AND payload->>'kind'='fill'
+             GROUP BY payload->>'instId',payload->>'tradeId'
+        )
+        SELECT id,at_ms,payload,variants FROM snapshots LEFT JOIN trades ON id=first_id
+        WHERE category='demo_events' AND payload->>'sessionId'=%s
+          AND payload->>'kind'=ANY(%s) AND id < %s
+          AND (payload->>'kind' <> 'fill' OR first_id IS NOT NULL)
+        ORDER BY id DESC LIMIT %s""",
+        (sid, sid, kinds, before, PAGE + 1),
+    ).fetchall()
+    if any(variants and variants > 1 for _, _, _, variants in rows):
+        raise Rejected("重复成交记录冲突，待核实")
+    return [_event(key, at, row) for key, at, row, _ in rows[:PAGE]], len(rows) > PAGE
+
+
+def observe(conn, req: dict) -> dict:
+    """只响应 demoObserve。筛选只作用于时间线，概览和资金图始终来自选中会话。"""
+    sid, kind = req.get("sessionId"), req.get("kind")
+    before = req.get("before", 2**63 - 1)
+    if (
+        set(req) - {"op", "sessionId", "kind", "before"}
+        or req.get("op") != "demoObserve"
+        or ("sessionId" in req and (not isinstance(sid, str) or not SESSION_ID.fullmatch(sid)))
+        or ("kind" in req and kind not in KINDS)
+        or type(before) is not int
+        or not 0 < before < 2**63
+        or ("before" in req and not sid)
+    ):
+        raise Rejected("模拟盘观察查询无效")
+    with conn.transaction():
+        conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+        conn.execute("SET LOCAL statement_timeout='1500ms'")
+        at = now_ms()
+        sessions = _sessions(conn, at)
+        result = {
+            "schema": 1,
+            "mode": "demo",
+            "at": at,
+            "sessions": sessions,
+            "sessionId": None,
+            "curve": [],
+            "positions": None,
+            "positionsAt": None,
+            "decision": None,
+            "events": [],
+            "more": False,
+        }
+        if sid is None:
+            if not sessions:
+                return result
+            sid = sessions[0]["id"]
+        if not any(s["id"] == sid for s in sessions):
+            raise Rejected("本机未找到此模拟会话")
+        result["sessionId"] = sid
+        decision = conn.execute(
+            """SELECT id, at_ms, payload FROM snapshots WHERE category='demo_events'
+               AND payload->>'sessionId'=%s AND payload->>'kind'='decision'
+               ORDER BY id DESC LIMIT 1""",
+            (sid,),
+        ).fetchone()
+        if decision:
+            result["decision"] = _event(*decision)
+        samples = conn.execute(
+            """SELECT DISTINCT ON (at_ms) at_ms, payload FROM snapshots
+               WHERE category='demo_events' AND payload->>'sessionId'=%s AND payload->>'kind'='account'
+               ORDER BY at_ms DESC,id DESC LIMIT %s""",
+            (sid, SAMPLES),
+        ).fetchall()
+        if samples:
+            if any(row["source"] == "local" for _, row in samples):
+                raise Rejected("资金快照来源待核实")
+            result["curve"] = [_balance(t, row) for t, row in reversed(samples)]
+            t, latest = samples[0]
+            result["positions"] = _positions(latest)
+            if result["positions"] is not None:
+                result["positionsAt"] = t
+        result["events"], result["more"] = _timeline(conn, sid, kind, before)
+        return result
