@@ -444,7 +444,8 @@ def test_recording_observation_fields_and_missing_values(setup):
     api.clock = AT
     start = session.start(confirmed=True)
     event = start["decisions"][0]
-    assert event["predictionKind"] == "prospective"
+    assert event["predictionKind"] == "late"
+    assert not event["a13"]["eligible"] and "fixture" in event["a13"]["missingOrIncompatible"]
     assert event["generatedAt"] == AT and event["targetEnd"] == AT + DAY
     assert len(event["inputCloses"]) == 25 and len(event["modelSha256"]) == 64
     assert event["dataSource"] == "fixture" and event["predictionId"]

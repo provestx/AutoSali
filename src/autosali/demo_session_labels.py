@@ -2,6 +2,7 @@
 
 import httpx
 
+from . import demo_session_a13 as a13
 from .demo_session_journal import EVENTS
 from .market import DAY, HOUR, candle
 from .okx.contracts import identifier
@@ -49,7 +50,25 @@ def _target(store: MarketStore, decision: dict, at: int) -> dict:
         raise Rejected("缺少完整已确认的公开成交行情，标签待核实")
     if bars is not existing:
         # 共用存储拒绝覆盖已确认的冲突历史。导出端可从这 24 根原始小时线独立复核。
+        at = now_ms()
         store.write(bars, "trade", at)
+    receipts = store.conn.execute(
+        """SELECT start_ms,received_ms FROM bars WHERE symbol=%s AND kind='trade'
+           AND interval_ms=%s AND start_ms>=%s AND start_ms<%s AND confirmed
+           AND received_ms>=start_ms+interval_ms AND received_ms<=%s ORDER BY start_ms""",
+        (symbol, HOUR, start, end, at),
+    ).fetchall()
+    if [item[0] for item in receipts] != list(range(start, end, HOUR)):
+        raise Rejected("真实行情尚未收齐或接收时刻异常，不能生成方向标签")
+    # 仅为 OKX 本地原始公开小时线及其采集时刻的摘要，不代填独立见证。
+    evidence = [
+        [
+            bar.start_ms,
+            *(format(x, "f") for x in (bar.open, bar.high, bar.low, bar.close, bar.quote_volume)),
+            received,
+        ]
+        for bar, (_, received) in zip(bars, receipts, strict=True)
+    ]
     return {
         "source": "okx_public_history_candles_1H",
         "kind": "direction_24h",
@@ -60,6 +79,9 @@ def _target(store: MarketStore, decision: dict, at: int) -> dict:
         "targetEnd": end,
         "targetOpen": format(bars[0].open, "f"),
         "targetClose": format(bars[-1].close, "f"),
+        "availableAt": max(item[1] for item in receipts),
+        "hours": len(evidence),
+        "publicBarsSha256": a13.digest(evidence),
         "labelUp": bars[-1].close > bars[0].open,
     }
 
@@ -68,9 +90,10 @@ def mature_labels(conn) -> int:
     """限量处理到期预测。按预测编号幂等追加标签，缺口和断线留待下一轮。"""
     at = now_ms()
     rows = conn.execute(
-        """SELECT DISTINCT ON (payload->>'predictionId') payload FROM snapshots d
+        """SELECT DISTINCT ON (payload->>'predictionId') payload, at_ms FROM snapshots d
            WHERE category=%s AND payload->>'kind'='decision'
            AND payload->>'source'='local' AND payload ? 'predictionId'
+           AND payload->>'dataSource' IN ('provmo_holdout24','okx_public_history_candles_1H')
            AND payload->>'predictionKind' IN ('prospective','late','historical_replay')
            AND jsonb_typeof(payload->'targetEnd')='number'
            AND payload->'targetEnd' <= to_jsonb(%s::bigint)
@@ -81,8 +104,9 @@ def mature_labels(conn) -> int:
     ).fetchall()
     store = MarketStore(conn)
     count = 0
-    for (decision,) in rows:
+    for decision, logged in rows:
         try:
+            decision["predictionKind"] = a13.timing(decision, logged)
             label = _target(store, decision, at)
         except (KeyError, ValueError, ArithmeticError, TypeError, OSError, httpx.HTTPError):
             continue
@@ -95,6 +119,10 @@ def mature_labels(conn) -> int:
                 (LABELS, label["predictionId"]),
             ).fetchone():
                 continue
-            store.snapshot(now_ms(), LABELS, label)
+            appended = now_ms()
+            if appended < label["availableAt"]:
+                continue
+            label["a13"] = a13.check(label, appended)
+            store.snapshot(appended, LABELS, label)
             count += 1
     return count

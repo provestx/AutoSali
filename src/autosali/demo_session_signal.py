@@ -41,7 +41,7 @@ class Forecast:
         kind = (
             "historical_replay"
             if historical
-            else ("prospective" if self.at_ms - HOUR <= generated <= self.at_ms else "late")
+            else ("prospective" if self.at_ms - HOUR <= generated < self.at_ms else "late")
         )
         digest = (
             sha(json.dumps(self.inputs, separators=(",", ":")).encode()) if self.inputs else None
@@ -55,7 +55,9 @@ class Forecast:
             "generatedAt": generated,
             "modelSha256": self.model_sha256,
             "inputStart": self.at_ms - 26 * HOUR,
+            # 兼容观察端原有的末根开盘时刻，另记真实窗口右界（不含）。
             "inputEnd": self.at_ms - 2 * HOUR,
+            "inputEndExclusive": self.at_ms - HOUR,
             "inputSha256": digest,
             "inputCloses": list(self.inputs) or None,
             "targetStart": self.at_ms,

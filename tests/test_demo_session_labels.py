@@ -16,7 +16,7 @@ T = 20_000 * DAY
 BTC = "BTC-USDT-SWAP"
 
 
-def prediction(*, at=T, historical=False):
+def prediction(*, at=T - 1, historical=False):
     signal = Forecast(BTC, T, 0.89, D(12), "a" * 64, ("12",) * 25)
     return {
         "kind": "decision",
@@ -41,12 +41,13 @@ def test_confirmed_public_outcome_only_after_maturity(pg_db, monkeypatch, price,
     store = MarketStore(conn)
     event = prediction()
     assert event["predictionKind"] == "prospective"
+    assert prediction(at=T)["predictionKind"] == "late"
     assert prediction(at=T + 1)["predictionKind"] == "late"
     assert prediction(at=T + 2 * DAY, historical=True)["predictionKind"] == "historical_replay"
     assert event["inputStart"] == T - 26 * HOUR and event["inputEnd"] == T - 2 * HOUR
     assert event["inputSha256"] and event["modelSha256"]
     assert event["targetEnd"] == T + DAY and event["dataSource"].startswith("okx_public")
-    store.snapshot(T, EVENTS, event)
+    store.snapshot(T - 1, EVENTS, event)
     store.snapshot(T + 1, EVENTS, dict(event, sessionId="next", decisionId="again"))
     store.snapshot(
         T + 2, EVENTS, {"kind": "fill", "fillPnl": "999", "predictionId": event["predictionId"]}
@@ -75,6 +76,8 @@ def test_confirmed_public_outcome_only_after_maturity(pg_db, monkeypatch, price,
     ).fetchone()
     assert result["predictionId"] == event["predictionId"]
     assert result["labelUp"] is up
+    assert result["hours"] == 24 and result["availableAt"] == T + DAY
+    assert len(result["publicBarsSha256"]) == 64 and not result["a13"]["eligible"]
     assert result["targetOpen"] == "12" and result["targetClose"] == str(price)
     assert "fillPnl" not in result and "probabilityUp" not in result
 

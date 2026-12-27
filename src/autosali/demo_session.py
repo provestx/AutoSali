@@ -16,6 +16,7 @@ from uuid import uuid4
 
 import psycopg
 
+from . import demo_session_a13 as a13
 from .demo_session_journal import Journal, LostControl
 from .demo_session_labels import mature_labels
 from .demo_session_orders import (
@@ -139,7 +140,18 @@ class DemoSession:
     def _save(self, *events: dict, **changes):
         checkpoint = {**self._state, **changes}
         at = now_ms()
-        self._journal.record(at, checkpoint, *events)
+        records = []
+        for data in events:
+            item = dict(data)
+            if self._binding.fixture:
+                item["source"] = "fixture"
+            item.setdefault("source", "local")
+            if item["kind"] == "decision":
+                item["predictionKind"] = a13.timing(item, at)
+            if item["kind"] in ("decision", "order", "fill"):
+                item["a13"] = a13.check(item, at)
+            records.append(item)
+        self._journal.record(at, checkpoint, *records)
         self._state = checkpoint
         view = {
             **self._view,
@@ -149,11 +161,8 @@ class DemoSession:
                 checkpoint["holding"] or (self._view["account"] or {}).get("positions")
             ),
         }
-        for event in events:
+        for event in records:
             item = dict(event, at=at)
-            if self._binding.fixture:
-                item["source"] = "fixture"
-            item.setdefault("source", "local")
             kind = item["kind"]
             if kind == "session":
                 view.update(state=item["state"], reason=item["reason"])
