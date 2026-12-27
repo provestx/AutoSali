@@ -232,7 +232,7 @@
     }
 
     private var connection: some View {
-      Panel("1   模拟盘 API", "欧易全球站 · 独立标准模拟子账户") {
+      Panel("1   模拟盘 API", "欧易全球站 · 模拟账户") {
         Label(connectionTitle, systemImage: configured ? "key.fill" : "key")
           .fontWeight(.medium)
         if let stamp = status?.verifiedAt, stamp > 0 {

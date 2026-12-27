@@ -72,6 +72,37 @@ def test_fail_closed(update):
         verify_config({**CONFIG, **update}, "21")
 
 
+def test_ordinary_demo_account_needs_consistent_type_and_uid():
+    main = dict(CONFIG, type="0", mainUid=KEYS.uid)
+    assert verify_config(main, KEYS.uid, read_only_key=True) is False
+    assert verify_config(dict(main, perm="trade,read_only"), KEYS.uid)
+    for update in ({"uid": None}, {"type": "1"}, {"mainUid": "22"}, {"perm": "read_only,withdraw"}):
+        with pytest.raises(Rejected):
+            verify_config(main | update, KEYS.uid)
+    with pytest.raises(Rejected):
+        verify_config(dict(main, perm="read_only,trade"), KEYS.uid, read_only_key=True)
+
+
+def test_demo_asset_details_count_only_usdt_and_reject_ambiguous_exposure():
+    passive = dict(DETAIL, ccy="BTC", eq="0.5", availBal="0.500", frozenBal="0", liab="")
+    assert funds({"details": [passive, DETAIL], "totalEq": "50000"}, 200) == funds(
+        {"details": [DETAIL]}, 200
+    )
+    for update in (
+        {"liab": "1"},
+        {"crossLiab": "2"},
+        {"eq": "1"},
+        {"ordFrozen": "1"},
+        {"upl": "2"},
+        {"isoEq": "1"},
+        {"uTime": "201"},
+    ):
+        with pytest.raises(Rejected):
+            funds({"details": [DETAIL, passive | update]}, 200)
+    with pytest.raises(Rejected):
+        funds({"details": [passive, DETAIL, passive]}, 200)
+
+
 def test_balance_currency_equity():
     assert verify_config({**CONFIG, "perm": "read_only,trade"}, "21")
     snapshot = funds({"totalEq": "22222", "details": [DETAIL]}, 200)

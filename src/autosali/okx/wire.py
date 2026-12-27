@@ -95,6 +95,36 @@ def now_ms() -> int:
     return time.time_ns() // 1_000_000
 
 
+def _signature(secret: str, stamp: str, target: bytes, body: bytes = b"") -> str:
+    raw = stamp.encode("ascii") + (b"POST" if body else b"GET") + target + body
+    return base64.b64encode(hmac.digest(secret.encode(), raw, "sha256")).decode("ascii")
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class DemoLookup:
+    """只用于首次绑定，未核实 UID 的凭据不能签署余额查询或委托。"""
+
+    key: str
+    secret: str
+    passphrase: str
+
+    def __post_init__(self):
+        if not all(
+            isinstance(s, str)
+            and s.isascii()
+            and s.isprintable()
+            and s.strip() == s
+            and 0 < len(s) <= 512
+            for s in (self.key, self.secret, self.passphrase)
+        ):
+            raise Rejected("模拟账户凭证缺失、格式不符")
+
+    def signature(self, stamp: str, target: bytes) -> str:
+        if target != b"/api/v5/account/config":
+            raise Rejected("身份核验只允许查询模拟账户配置")
+        return _signature(self.secret, stamp, target)
+
+
 @dataclass(frozen=True, slots=True, repr=False)
 class DemoKeys:
     uid: str
@@ -103,19 +133,9 @@ class DemoKeys:
     passphrase: str
 
     def __post_init__(self):
-        if (
-            not isinstance(self.uid, str)
-            or not UID.fullmatch(self.uid)
-            or not all(
-                isinstance(s, str)
-                and s.isascii()
-                and s.isprintable()
-                and s.strip() == s
-                and 0 < len(s) <= 512
-                for s in (self.key, self.secret, self.passphrase)
-            )
-        ):
-            raise Rejected("模拟专户 UID 或凭证缺失、格式不符")
+        if not isinstance(self.uid, str) or not UID.fullmatch(self.uid):
+            raise Rejected("模拟账户 UID 缺失、格式不符")
+        DemoLookup(self.key, self.secret, self.passphrase)
 
     @classmethod
     def from_env(cls):
@@ -129,8 +149,7 @@ class DemoKeys:
     def signature(self, stamp: str, target: bytes, *, body: bytes = b"") -> str:
         if body and target not in (b"/api/v5/trade/order", b"/api/v5/trade/cancel-order"):
             raise Rejected("禁止签署其他模拟写入")
-        raw = stamp.encode("ascii") + (b"POST" if body else b"GET") + target + body
-        return base64.b64encode(hmac.digest(self.secret.encode(), raw, "sha256")).decode("ascii")
+        return _signature(self.secret, stamp, target, body)
 
 
 def iso_utc(ms: int) -> str:
@@ -143,7 +162,11 @@ class Reader:
     """一个同步读会话。只有校时后才能访问私有接口，私有请求从不自动重试。"""
 
     def __init__(
-        self, client: httpx.Client, keys: DemoKeys | None = None, *, read_only_key: bool = False
+        self,
+        client: httpx.Client,
+        keys: DemoKeys | DemoLookup | None = None,
+        *,
+        read_only_key: bool = False,
     ):
         check_environment()
         self.client = client
@@ -196,6 +219,8 @@ class Reader:
         return self._decode(response)
 
     def _decode(self, response: httpx.Response) -> list:
+        if response.headers.get("x-simulated-trading", "1") != "1":
+            raise Rejected("服务器响应与模拟环境不匹配")
         # 欧易在 HTTP 400/401 中也会给出业务码。保留公开行情下载器对 429/5xx 的处理。
         if response.status_code not in (200, 400, 401):
             response.raise_for_status()

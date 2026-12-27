@@ -12,12 +12,12 @@ final class DemoSessionInputTests: XCTestCase {
     return input
   }
 
-  func testRequiresFourValidInputsAndExplicitDemoAcknowledgement() {
+  func testRequiresThreeCredentialsAndExplicitDemoAcknowledgement() {
     var input = complete()
     XCTAssertNil(input.issue)
     input.acknowledged = false
     XCTAssertNil(input.take())
-    for field in [\DemoSessionInput.uid, \.key, \.secret, \.passphrase] {
+    for field in [\DemoSessionInput.key, \.secret, \.passphrase] {
       for invalid in ["", " ", "a ", " b", "\n", "ab\tcd", "中", String(repeating: "x", count: 513)]
       {
         var invalidInput = complete()
@@ -25,11 +25,22 @@ final class DemoSessionInputTests: XCTestCase {
         XCTAssertNil(invalidInput.take())
       }
     }
-    for invalid in ["0", "000123", "-1", "１２３", "1e3", String(repeating: "1", count: 33)] {
+    for invalid in [" ", "0", "000123", "-1", "１２３", "1e3", String(repeating: "1", count: 33)] {
       input = complete()
       input.uid = invalid
       XCTAssertNil(input.take())
     }
+  }
+
+  func testOptionalUIDRequiresConfirmedDemoCredentials() throws {
+    var input = complete()
+    input.uid = ""
+    input.acknowledged = false
+    XCTAssertNil(input.take())
+    input.acknowledged = true
+    let submission = try XCTUnwrap(input.take())
+    XCTAssertTrue(submission.uid.isEmpty)
+    XCTAssertNil(input.take())
   }
 
   func testSubmissionClearsAllInputsAndCannotRepeat() throws {

@@ -4,8 +4,8 @@ import json
 from contextlib import contextmanager
 from threading import RLock
 
-from .okx.demo import DemoAPI, DemoError, DemoKeys
-from .okx.wire import Rejected, check_environment
+from .okx.demo import DemoAPI, DemoError, DemoKeys, resolve_main
+from .okx.wire import DemoLookup, Rejected, check_environment
 from .vault import keychain
 
 SERVICE = "local.autosali.demo.trading"
@@ -58,9 +58,11 @@ def verify() -> dict:
         return api.verify()
 
 
-def save(keys: DemoKeys) -> dict:
+def save(keys: DemoKeys | DemoLookup) -> dict:
     """只读校验完成后才替换本机条目。返回验证摘要，严禁向前端回填密钥。"""
     with _store() as vault:
+        if isinstance(keys, DemoLookup):
+            keys = resolve_main(keys)
         with DemoAPI(keys) as api:
             result = api.verify()
         value = json.dumps([keys.uid, keys.key, keys.secret, keys.passphrase])

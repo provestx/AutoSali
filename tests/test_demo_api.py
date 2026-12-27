@@ -17,8 +17,8 @@ from autosali import demo_vault, vault
 from autosali.ledger.types import Order
 from autosali.models import Side
 from autosali.okx.contracts import order_shape
-from autosali.okx.demo import DemoAPI, DemoError, DemoKeys
-from autosali.okx.wire import Rejected, now_ms
+from autosali.okx.demo import DemoAPI, DemoError, DemoKeys, resolve_main
+from autosali.okx.wire import DemoLookup, Rejected, now_ms
 
 ENTRY = order_shape(opening(Side.LONG))
 CLIENT = ENTRY["clOrdId"]
@@ -516,8 +516,79 @@ def keychain(exchange, monkeypatch):
     )
     store.delete_password.side_effect = lambda service, slot: items.pop((service, slot))
     monkeypatch.setattr(demo_vault, "keychain", lambda: store)
+    monkeypatch.setattr(
+        demo_vault, "resolve_main", partial(resolve_main, transport=exchange.transport)
+    )
     monkeypatch.setattr(demo_vault, "DemoAPI", partial(DemoAPI, transport=exchange.transport))
     return items, store
+
+
+MAIN = dict(CONFIG, type="0", mainUid=KEYS.uid, perm="read_only,trade")
+LOOKUP = DemoLookup(KEYS.key, KEYS.secret, KEYS.passphrase)
+
+
+def test_lookup_is_read_only_then_bind_and_reverify_before_saving(exchange, keychain):
+    exchange.data["account/config"] = [MAIN]
+    passive = dict(DETAIL, ccy="ETH", eq="3", availBal="3", frozenBal="0")
+    exchange.data["account/balance"] = [{"totalEq": "90000", "details": [passive, DETAIL]}]
+    with pytest.raises(Rejected):
+        LOOKUP.signature("stamp", b"/api/v5/trade/order")
+    with pytest.raises(DemoError):
+        DemoAPI(LOOKUP, transport=exchange.transport)
+    summary = demo_vault.save(LOOKUP)
+    assert exchange.paths == [
+        "public/time",
+        "account/config",
+        "public/time",
+        "account/config",
+        "account/balance",
+    ]
+    assert "uid" not in summary and demo_vault.load() == KEYS
+    with exchange.api() as api:
+        assert record(api.balance()) == {"details": [DETAIL]}
+    exchange.data["account/config"] = [dict(MAIN, uid="23", mainUid="23")]
+    with pytest.raises(DemoError):
+        demo_vault.verify()
+    assert demo_vault.load() == KEYS and not exchange.posts
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"type": "1", "mainUid": "22"},
+        {"uid": "99"},
+        {"uid": None, "mainUid": None},
+        {"type": "2"},
+        {"perm": "read_only"},
+        {"perm": "trade"},
+        {"perm": "read_only,trade,withdraw"},
+    ],
+)
+def test_lookup_never_binds_unverified_or_subaccount_identity(exchange, keychain, overrides):
+    exchange.data["account/config"] = [MAIN | overrides]
+    with pytest.raises(DemoError):
+        demo_vault.save(LOOKUP)
+    assert not keychain[1].set_password.called and not exchange.posts
+    assert exchange.paths == ["public/time", "account/config"]
+
+
+def test_lookup_rejects_conflicting_environment_and_identity_change(exchange, keychain):
+    def wrong_environment(_):
+        result = response([MAIN])
+        result.headers["x-simulated-trading"] = "0"
+        return result
+
+    exchange.data["account/config"] = wrong_environment
+    for keys in (LOOKUP, KEYS):
+        with pytest.raises(DemoError) as error:
+            demo_vault.save(keys)
+        assert error.value.kind == "environment"
+    values = iter([MAIN, dict(MAIN, uid="23", mainUid="23")])
+    exchange.data["account/config"] = lambda _: response([next(values)])
+    with pytest.raises(DemoError) as error:
+        demo_vault.save(LOOKUP)
+    assert error.value.kind == "account"
+    assert not keychain[1].set_password.called and not exchange.posts
 
 
 def test_separate_keychain_verify_before_replacing_and_delete(exchange, keychain, capsys):

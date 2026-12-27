@@ -84,6 +84,27 @@ async def settled(request):
             await asyncio.sleep(0.01)
 
 
+async def test_gui_ordinary_account_auto_uid(pg_db, monkeypatch, tmp_path, exchange, keychain):
+    monkeypatch.setattr(adapter, "DemoAPI", partial(DemoAPI, transport=exchange.transport))
+    async with socket(pg_db, tmp_path, monkeypatch) as request:
+        before = await settled(request)
+        body = dict(CONFIG, uid="", revision=before["revision"])
+        for key in ("key", "secret", "passphrase"):
+            assert not (await request(**(body | {key: ""})))["ok"]
+        exchange.data["account/config"] = lambda _: response([], "50101", 401)
+        assert (await request(**body))["ok"]
+        bad = await settled(request)
+        assert (
+            bad["code"] == "50101" and not bad["verified"] and not keychain[1].set_password.called
+        )
+        exchange.data["account/config"] = [test_demo_api.MAIN]
+        assert (await request(**(body | {"revision": bad["revision"]})))["ok"]
+        view = await settled(request)
+        assert view["verified"] and view["state"] == "paused" and not view["orderAccess"]
+        assert view["account"]["available"] == "8400" and "uid" not in str(view).lower()
+        assert demo.demo_vault.load() == KEYS and not exchange.posts
+
+
 async def test_configure_observe_pause_end_restart_delete(
     pg_db, monkeypatch, tmp_path, exchange, keychain
 ):
