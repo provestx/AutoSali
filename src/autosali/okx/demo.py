@@ -585,6 +585,9 @@ class DemoAPI:
             except DemoError as exc:
                 if not self._verified or exc.kind == "rate_limit":
                     break
+        if evidence.fills is not None:
+            # 未拿到 ordId 时成交接口只能按合约查，不能把同合约其他单的成交归给本次意图。
+            evidence.fills = [row for row in evidence.fills if row.get("clOrdId") == client_id]
         return evidence
 
     def _submit(self, body: dict, *, cancel: bool) -> dict:

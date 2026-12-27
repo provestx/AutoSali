@@ -926,3 +926,20 @@ def test_invalid_secret_bearing_input_and_bad_response_codes_are_not_echoed(exch
             api.verify()
         assert not bad_code.value.code and KEYS.secret not in repr(bad_code.value)
         assert not exchange.posts
+
+
+def test_missing_order_id_does_not_claim_other_fills_on_same_symbol(exchange):
+    exchange.post = lambda _: response([], "50004", 400)
+    exchange.data["trade/order"] = lambda _: response([], "51603", 200)
+    exchange.data["trade/fills"] = [
+        FILL,
+        dict(FILL, clOrdId="unrelated", ordId="89", tradeId="99", billId="299"),
+    ]
+    with exchange.api() as api:
+        api.start()
+        with pytest.raises(DemoError) as failure:
+            api.place(ENTRY)
+        evidence = failure.value.evidence
+        assert failure.value.unknown and evidence.order is None
+        assert [item["clOrdId"] for item in evidence.fills] == [CLIENT]
+        assert len(exchange.posts) == 1
