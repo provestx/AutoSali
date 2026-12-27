@@ -25,6 +25,17 @@ public struct Client: Sendable {
 
   private let unambiguous: Bool
 
+  /// 只在管理界面出现后回报本次启动。参数不能指定任意文件或路径。
+  public func windowReady(arguments: [String] = CommandLine.arguments) {
+    let prefix = "--autosali-window="
+    guard unambiguous, let arg = arguments.first(where: { $0.hasPrefix(prefix) }),
+      let token = UUID(uuidString: String(arg.dropFirst(prefix.count)))
+    else { return }
+    let file = directory.appendingPathComponent("run", isDirectory: true)
+      .appendingPathComponent("window-" + token.uuidString.lowercased())
+    try? Data("ready".utf8).write(to: file, options: .withoutOverwriting)
+  }
+
   public static func location(
     home: URL = FileManager.default.homeDirectoryForCurrentUser,
     environment: [String: String] = ProcessInfo.processInfo.environment

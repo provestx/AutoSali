@@ -51,6 +51,7 @@ from .payload import (
     version,
 )
 from .reads import CHANGED
+from .runtime import prepare_release
 
 
 def atomic(path, data):
@@ -342,11 +343,16 @@ class Manager:
             write_files(source, files, prior=self.root, reused=plan.reused if plan else ())
             checksum = inventory(source)
             require(checksum == sha(files["SHA256SUMS"]))
-            if previous:
-                require(inventory(self.root) == previous["hash"], "旧版文件已变化，已停止切换")
             require(not os.path.lexists(dest), "目标目录已存在，未覆盖")
+            # 虚拟环境和 Swift 构建记录包含绝对路径。先就位，核验后才原子登记启动目标。
             source.rename(dest)
             try:
+                prepare_release(dest, release, self.progress)
+                require(inventory(dest) == checksum, "准备期间新版文件变化，未切换启动版本")
+                if previous:
+                    require(
+                        inventory(self.root) == previous["hash"], "准备期间旧版文件变化，请重新检查"
+                    )
                 self.commit(
                     "software",
                     f"已并排安装 {release} · 备份 {saved.name}",

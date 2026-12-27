@@ -164,6 +164,7 @@ def test_conflicting_archive_and_integrity(tmp_path):
 
 @pytest.mark.parametrize("via_git", [False, True])
 def test_software_recovery(tmp_path, monkeypatch, github_record, via_git):
+    monkeypatch.setattr(manager, "prepare_release", lambda *a: None)  # 夹具不含原生构建入口
     if not shutil.which("python"):
         pytest.skip("未安装 Python")
     pytest.importorskip("pgserver")

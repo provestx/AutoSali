@@ -66,6 +66,7 @@ def update(tmp_path, monkeypatch, github_record):
     git("tag", "-a", "v0.5.4", "-m", json.dumps(tag))
     github_record(remote)
     monkeypatch.setitem(delivery.REMOTE, "software", remote.as_uri())
+    monkeypatch.setattr(manager, "prepare_release", lambda *a: None)
     backups, waits, steps = [], [], []
     monkeypatch.setattr(manager, "snapshot", lambda d: backups.append(d) or Path("test.dump"))
     monkeypatch.setattr(reads, "time", SimpleNamespace(monotonic=lambda: 0, sleep=waits.append))
@@ -294,3 +295,25 @@ def test_damaged_staged_copy_preserves_prior_and_no_partial_activation(update, m
         app.execute(install(offer))
     assert before == app.index.read_bytes() and inventory(app.root) == app.state["softwareBase"]
     assert not update.target.exists() and not list(app.root.parent.glob(".AutoSali-*"))
+
+
+@pytest.mark.parametrize("failure", ["timeout", "tamper"])
+def test_failed_preflight_preserves_active_version_and_backup(update, monkeypatch, failure):
+    app = update.app
+    _, offer = app.execute(CHECK)
+    before = app.index.read_bytes()
+
+    def prepare(target, release, progress):
+        assert target == update.target and release == "0.5.4" and target.exists()
+        assert "installed" not in Manager(app.home, app.root).state
+        (target / ".venv").mkdir()
+        if failure == "timeout":
+            raise Rejected("准备超时")
+        (target / "api.command").write_bytes(b"tampered")
+
+    monkeypatch.setattr(manager, "prepare_release", prepare)
+    with pytest.raises(Rejected, match="超时|发生变化"):
+        app.execute(install(offer))
+    assert len(update.backups) == 1 and app.index.read_bytes() == before
+    assert not update.target.exists() and not list(app.root.parent.glob(".AutoSali-*"))
+    assert inventory(app.root) == app.state["softwareBase"]

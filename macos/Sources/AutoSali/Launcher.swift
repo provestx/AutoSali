@@ -16,6 +16,8 @@ import Foundation
           .environment(\.locale, Locale(identifier: "zh_CN"))
           #if AUTOSALI_MAC_CHECK
             .preferredColorScheme(MacCheck.requestedScheme)
+          #else
+            .onAppear { Client().windowReady() }
           #endif
       }.defaultSize(width: 1240, height: 800)
         .commands {

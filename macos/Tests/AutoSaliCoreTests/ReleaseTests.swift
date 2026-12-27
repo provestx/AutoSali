@@ -3,6 +3,24 @@ import Foundation
 import XCTest
 
 final class ReleaseTests: XCTestCase {
+  func testWindowReadinessOnlyWritesFreshLocalToken() throws {
+    let fm = FileManager.default
+    let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let run = root.appendingPathComponent("run")
+    try fm.createDirectory(at: run, withIntermediateDirectories: true)
+    defer { try? fm.removeItem(at: root) }
+    let client = Client(directory: root)
+    client.windowReady(arguments: ["--autosali-window=../bad"])
+    XCTAssertTrue(try fm.contentsOfDirectory(atPath: run.path).isEmpty)
+    let token = UUID().uuidString.lowercased()
+    let file = run.appendingPathComponent("window-" + token)
+    client.windowReady(arguments: ["--autosali-window=" + token])
+    XCTAssertEqual(try Data(contentsOf: file), Data("ready".utf8))
+    try Data("preserve".utf8).write(to: file)
+    client.windowReady(arguments: ["--autosali-window=" + token])
+    XCTAssertEqual(try Data(contentsOf: file), Data("preserve".utf8))
+  }
+
   func testOnlyInterruptedConfirmedSoftwareDownloadKeepsOffer() throws {
     let decoder = JSONDecoder()
     func reply(_ retry: String, installed: String = "null") throws -> UpdateReply {
