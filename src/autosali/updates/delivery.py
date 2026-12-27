@@ -15,6 +15,7 @@ from autosali.settings import Rejected
 from .archive import RESEARCH_PREFIX, write
 from .model_source import REPO, ModelSource
 from .payload import MAX, PIN, decode, model, require, safe_name, sha, version
+from .reads import CHANGED, InterruptedRead, ReadBudget, ReadError, check_status, command_failure
 
 REMOTE = {
     "software": "https://github.com/provestx/AutoSali.git",
@@ -22,46 +23,59 @@ REMOTE = {
 }
 BRANCH = {"software": "main", "model": "main"}
 REPOSITORIES = {"software": "provestx/AutoSali", "model": REPO}
-SIGNATURE = "GitHub 未确认仓库所有者的已签名发布提交，或版本已变化，请稍后重新检查"
+SIGNATURE = "GitHub 未确认仓库所有者的有效签名，已停止更新"
 
 
 class AccessRequired(Rejected):
     """匿名检查被拒，允许使用独立的模型读取通道。"""
 
 
-def github_main(channel):
-    """独立向固定的 GitHub API 核对提交身份，禁止跟随重定向或把凭证交给远端仓库。"""
+def github_main(channel, reads=None):
+    """独立向固定 GitHub API 确认身份。传输中断不得误判为认证挑战。"""
+    reads = reads or ReadBudget()
     endpoint = f"repos/{REPOSITORIES[channel]}/branches/main"
-    error = "无法验证 GitHub 发布记录。请检查网络、访问权限或 API 配额，稍后重新检查"
-    try:
+    error = "GitHub 发布记录格式不符，请重新检查"
+
+    def anonymous(timeout):
         with httpx.stream(
-            "GET", f"https://api.github.com/{endpoint}", timeout=15, follow_redirects=False
+            "GET", f"https://api.github.com/{endpoint}", timeout=timeout, follow_redirects=False
         ) as reply:
-            if reply.status_code == 200:
-                data = bytearray()
-                for block in reply.iter_bytes(16384):
-                    data.extend(block)
-                    require(len(data) <= 131072, error)
-            elif channel == "model" and reply.status_code in (401, 403, 404, 429):
-                raise AccessRequired(error)
-            elif reply.status_code in (403, 404, 429) and shutil.which("gh"):
-                # 私有库或匿名额度用尽时，授权由本机 GitHub CLI 管理。禁止交互及输出诊断。
-                data = subprocess.run(
-                    ["gh", "api", "--hostname", "github.com", endpoint],
-                    stdin=subprocess.DEVNULL,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.DEVNULL,
-                    env={**os.environ, "GH_PROMPT_DISABLED": "1", "GH_NO_UPDATE_NOTIFIER": "1"},
-                    timeout=20,
-                    check=True,
-                ).stdout
+            if reply.status_code in (401, 403, 404, 429) and "retry-after" not in reply.headers:
+                if channel == "model":
+                    raise AccessRequired("ProvMO 需要本机授权")
+                if shutil.which("gh"):
+                    return None
+            check_status(reply.status_code, reply.headers)
+            require(reply.status_code == 200, error)
+            data = bytearray()
+            for block in reply.iter_bytes(16384):
+                data.extend(block)
                 require(len(data) <= 131072, error)
-            else:
-                raise Rejected(error)
+                reads.remaining()
+            if not data:
+                raise InterruptedRead
+            return data
+
+    def cli(timeout):
+        try:
+            return subprocess.run(
+                ["gh", "api", "--hostname", "github.com", endpoint],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                env={**os.environ, "GH_PROMPT_DISABLED": "1", "GH_NO_UPDATE_NOTIFIER": "1"},
+                timeout=timeout,
+                check=True,
+            ).stdout
+        except subprocess.CalledProcessError as exc:
+            command_failure(exc)
+
+    data = reads.read(anonymous)
+    if data is None:
+        data = reads.read(cli, timeout=20)
+    require(0 < len(data) <= 131072, error)
+    try:
         return decode(data)["commit"]
-    except AccessRequired:
-        raise
-    except (httpx.HTTPError, OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
+    except (ValueError, KeyError, TypeError, RecursionError):
         raise Rejected(error) from None
 
 
@@ -86,8 +100,11 @@ def verified_commit(record):
         raise Rejected(SIGNATURE) from None
 
 
-def verify_main(channel, commit, tree):
-    require(verified_commit(github_main(channel)) == (commit, tree), SIGNATURE)
+def verify_main(channel, commit, tree, reads=None):
+    require(
+        verified_commit(github_main(channel, reads)) == (commit, tree),
+        "签名提交与 Git 不一致，" + CHANGED,
+    )
 
 
 def software_index(git, latest, commit):
@@ -125,6 +142,8 @@ def software_index(git, latest, commit):
             error,
         )
         return index
+    except ReadError:
+        raise
     except (ValueError, TypeError, Rejected):
         raise Rejected(error) from None
 
@@ -167,7 +186,7 @@ def _model_offer(commit, raw):
 def _unchanged(requested, offer):
     require(
         requested == offer and type(requested["bytes"]) is int,
-        "远程版本或摘要已变更，请重新检查",
+        CHANGED,
     )
 
 
@@ -179,35 +198,39 @@ def _checked_zip(raw, offer):
     return raw
 
 
-def _authenticated_model(requested=None, *, probe=False):
-    source = ModelSource()
+def _authenticated_model(reads, requested=None, *, probe=False):
+    source = ModelSource(reads)
     private = source.identity()
     commit, tree = verified_commit(source.main())
     offer = _model_offer(commit, source.index(tree))
-    if probe:
+    if not probe and requested is not None:
+        _unchanged(requested, offer)
+    raw = None
+    if probe or requested is not None:
         raw = _checked_zip(source.package(offer), offer)
+    if reads.retries:
+        require(verified_commit(source.main()) == (commit, tree), CHANGED)
+    if probe:
         model(raw, offer["digest"], offer=offer)
         result = "私有仓库读取成功" if private else "当前仓库公开，转为私有后请再次验证"
         return f"已通过授权下载并校验 ProvMO {offer['version']}，未安装。{result}"
-    if requested is None:
-        return offer
-    _unchanged(requested, offer)
-    return _checked_zip(source.package(offer), offer)
+    return offer if requested is None else raw
 
 
-def verify_model_access():
+def verify_model_access(*, progress=None):
     """用户单独发起的只读演练。即使仓库仍然公开也强制走授权路径。"""
-    return _authenticated_model(probe=True)
+    return _authenticated_model(ReadBudget(progress), probe=True)
 
 
-def fetch(channel, requested=None):
+def fetch(channel, requested=None, *, progress=None):
     """先检查版本。用户明确选择后单独请求该版本，拒绝检查后换包。"""
     require(channel in BRANCH)
+    reads = ReadBudget(progress)
     if channel == "model":
         try:
-            head = verified_commit(github_main(channel))
+            head = verified_commit(github_main(channel, reads))
         except AccessRequired:
-            return _authenticated_model(requested)
+            return _authenticated_model(reads, requested)
     with tempfile.TemporaryDirectory(prefix="autosali-fetch-") as folder:
         root = Path(folder)
 
@@ -228,8 +251,14 @@ def fetch(channel, requested=None):
                 "SSL_CERT_DIR",
             }
             env = {k: v for k, v in os.environ.items() if k.upper() in keep}
-            env.update(GIT_TERMINAL_PROMPT="0", GIT_LFS_SKIP_SMUDGE="1", GCM_INTERACTIVE="never")
-            try:
+            env.update(
+                GIT_TERMINAL_PROMPT="0",
+                GIT_LFS_SKIP_SMUDGE="1",
+                GCM_INTERACTIVE="never",
+                LC_ALL="C",
+            )
+
+            def run(timeout):
                 return subprocess.run(
                     [
                         "git",
@@ -246,17 +275,26 @@ def fetch(channel, requested=None):
                     cwd=root,
                     env=env,
                     stdin=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    stdout=subprocess.PIPE,
-                    timeout=90,
+                    capture_output=True,
+                    timeout=timeout,
                     check=True,
                 ).stdout
+
+            # 仅 fetch 和可能按需读取远端对象的 cat-file 使用网络重试。
+            # 所有 Git 操作都限定于本次临时裸库，无工作副本或远端写入。
+            if args[0] in ("fetch", "cat-file"):
+
+                def read_remote(timeout):
+                    try:
+                        return run(timeout)
+                    except subprocess.CalledProcessError as exc:
+                        command_failure(exc)
+
+                return reads.read(read_remote, timeout=90)
+            try:
+                return run(reads.remaining())
             except (OSError, subprocess.SubprocessError):
-                raise Rejected(
-                    "未能读取 "
-                    + REMOTE[channel].split("/")[-1].removesuffix(".git")
-                    + " GitHub 仓库，请检查网络与 Git HTTPS 授权，或选择本机 ZIP"
-                ) from None
+                raise ReadError("无法在临时目录读取 Git 文件，请核对本机 Git 和可用空间") from None
 
         git("init", "--bare", "-q")
         git("remote", "add", "origin", REMOTE[channel])
@@ -274,9 +312,14 @@ def fetch(channel, requested=None):
         require(re.fullmatch("[0-9a-f]{40}", commit))
         tree = git("rev-parse", f"{commit}^{{tree}}").decode().strip()
         if channel == "model":
-            require(head == (commit, tree), SIGNATURE)
+            require(head == (commit, tree), "签名提交与 Git 不一致，" + CHANGED)
         else:
-            verify_main(channel, commit, tree)
+            verify_main(channel, commit, tree, reads)
+
+        def finish(value):
+            if reads.retries:
+                verify_main(channel, commit, tree, reads)
+            return value
 
         def blob(path, limit):
             # 路径由本机决定，拒绝符号链接、子模块和超限对象。
@@ -292,10 +335,10 @@ def fetch(channel, requested=None):
         if channel == "model":
             offer = _model_offer(commit, blob("releases/current.json", 4096))
             if requested is None:
-                return offer
+                return finish(offer)
             _unchanged(requested, offer)
             raw = blob(f"releases/ProvMO-{offer['version']}.zip", offer["bytes"])
-            return _checked_zip(raw, offer)
+            return finish(_checked_zip(raw, offer))
 
         spec = tomllib.loads(blob("pyproject.toml", 128 * 1024).decode())
         require(spec["project"]["name"] == "autosali", "远程产品标识不匹配")
@@ -310,7 +353,7 @@ def fetch(channel, requested=None):
             "bytes": index["bytes"],
         }
         if requested is None:
-            return offer
+            return finish(offer)
         _unchanged(requested, offer)
 
         # 只使用已安装的打包逻辑。远端文件当成字节读取，不导入远程模块。
@@ -340,4 +383,4 @@ def fetch(channel, requested=None):
         require(
             len(raw) == offer["bytes"] and sha(raw) == offer["digest"], "软件包与发布摘要不一致"
         )
-        return raw
+        return finish(raw)

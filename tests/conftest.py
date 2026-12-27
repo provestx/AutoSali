@@ -15,7 +15,7 @@ def github_record(monkeypatch):
     """用真实本机 Git 提交和树模拟 GitHub API 的已签名结果，联网联调另行执行。"""
 
     def attach(root):
-        def record(channel):
+        def record(channel, reads=None):
             def resolve(ref):
                 return subprocess.check_output(
                     ["git", "rev-parse", ref], cwd=root, text=True

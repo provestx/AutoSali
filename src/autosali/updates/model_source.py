@@ -5,8 +5,7 @@ import os
 import re
 import subprocess
 import sys
-import time
-from http.client import HTTPException, HTTPSConnection
+from http.client import HTTPException, HTTPSConnection, IncompleteRead
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
@@ -15,13 +14,13 @@ import httpx
 from autosali.settings import Rejected
 
 from .payload import decode, require
+from .reads import InterruptedRead, ReadBudget, check_status
 
 REPO = "provestx/ProvMO"
 API = "api.github.com"
 CDN = {"release-assets.githubusercontent.com", "objects.githubusercontent.com"}
 SERVICE = "local.autosali.provmo.readonly"
 AUTH = "无法读取 ProvMO。请核对专用钥匙串或 Mac 上 gh 的 GitHub 登录和仓库内容只读权限"
-NETWORK = "未能完成 ProvMO 下载。请检查网络、GitHub 配额及授权，本机模型仍可离线使用"
 SOURCE = "ProvMO 的仓库、签名文件树或发布资产不符，请重新检查"
 JSON = "application/vnd.github+json"
 RAW = "application/vnd.github.raw+json"
@@ -72,12 +71,17 @@ def _oid(kind, data):
 
 
 class ModelSource:
-    def __init__(self):
+    def __init__(self, reads=None):
+        self.reads = reads or ReadBudget()
         self._token = _secret()
-        self._end = time.monotonic() + 90
         self._tls = httpx.create_ssl_context(trust_env=False)
 
     def _read(self, host, path, accept, limit, *, asset=False, optional=False):
+        return self.reads.read(
+            lambda timeout: self._request(host, path, accept, limit, asset, optional, timeout)
+        )
+
+    def _request(self, host, path, accept, limit, asset, optional, timeout):
         # 每跳独立、无 Cookie、不自动跳转，不在诊断中暴露请求头或带签名的资产地址。
         require(host == API or host in CDN, SOURCE)
         headers = {"Accept": accept, "User-Agent": "AutoSali-ProvMO", "Accept-Encoding": "identity"}
@@ -86,13 +90,12 @@ class ModelSource:
             path = f"/repos/{REPO}" + path
             headers["Authorization"] = "Bearer " + self._token
             headers["X-GitHub-Api-Version"] = "2022-11-28"
-        remaining = self._end - time.monotonic()
-        require(remaining > 0, NETWORK)
-        conn = HTTPSConnection(host, timeout=min(15, remaining), context=self._tls)
+        conn = HTTPSConnection(host, timeout=timeout, context=self._tls)
         try:
             conn.set_debuglevel(0)
             conn.request("GET", path, headers=headers)
             with conn.getresponse() as response:
+                check_status(response.status, response.headers)
                 if optional and response.status == 404:
                     return None
                 if asset and response.status == 302:
@@ -116,8 +119,12 @@ class ModelSource:
                     require(self._token not in unquote(target), SOURCE)
                     return self._read(url.netloc, target, accept, limit)
                 if host == API and response.status in (401, 403, 404):
+                    if response.status == 404 and path.startswith(f"/repos/{REPO}/git/"):
+                        raise Rejected(SOURCE)
                     raise Rejected(AUTH)
-                require(response.status == 200, NETWORK)
+                if host in CDN and response.status in (403, 404):
+                    raise Rejected("GitHub 资产链接失效，请重新检查版本")
+                require(response.status == 200, SOURCE)
                 require(response.getheader("Content-Encoding", "identity") == "identity", SOURCE)
                 size = response.getheader("Content-Length")
                 require(size is None or (size.isdecimal() and 0 < int(size) <= limit), SOURCE)
@@ -125,13 +132,15 @@ class ModelSource:
                 while block := response.read1(min(65536, limit + 1 - len(body))):
                     body.extend(block)
                     require(len(body) <= limit, SOURCE)
-                    require(time.monotonic() <= self._end, NETWORK)
-                require(body and (size is None or int(size) == len(body)), SOURCE)
+                    self.reads.remaining()
+                if not body or (size is not None and len(body) < int(size)):
+                    raise InterruptedRead
+                require(size is None or int(size) == len(body), SOURCE)
                 return bytes(body)
-        except Rejected:
+        except (Rejected, OSError, IncompleteRead):
             raise
-        except (OSError, HTTPException, ValueError, OverflowError):
-            raise Rejected(NETWORK) from None
+        except (HTTPException, ValueError, OverflowError):
+            raise Rejected(SOURCE) from None
         finally:
             conn.close()
 

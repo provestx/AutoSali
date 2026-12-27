@@ -575,7 +575,7 @@ def test_verified_github_release_only(field, value, monkeypatch):
         },
     }
     (record if field in record else record["commit"])[field] = value
-    monkeypatch.setattr(delivery, "github_main", lambda _: record)
+    monkeypatch.setattr(delivery, "github_main", lambda _, reads=None: record)
     with pytest.raises(Rejected, match="签名"):
         delivery.verify_main("model", "a" * 40, "b" * 40)
 

@@ -130,6 +130,8 @@ class Feed:
                     assert host == CDN and "Authorization" not in headers
                 feed.calls.append((host, path))
                 result = feed.routes[path]
+                if callable(result):
+                    result = result()
                 if isinstance(result, BaseException):
                     raise result
                 if isinstance(result, dict):
@@ -395,7 +397,7 @@ def test_timed_out_or_expired_no_second_credential(feed, monkeypatch):
         delivery.fetch("model")
     assert len(attempts) == 1
     source = ms.ModelSource()
-    source._end = 0
+    source.reads.end = 0
     count = len(feed.calls)
     with pytest.raises(Rejected, match="网络"):
         source.identity()
