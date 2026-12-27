@@ -1,0 +1,346 @@
+"""面向本机研究的结构化白名单。不能读取账户恢复点、调用交易所或接收文件路径。"""
+
+import hashlib
+import json
+import re
+from decimal import Decimal, localcontext
+
+from autosali.market import DAY, HOUR
+from autosali.okx.wire import Rejected, check_symbol, number, objects
+
+SCHEMA = "autosali.provmo.v1"
+EXPORT_PAGE = 120
+BALANCES = ("equity", "available", "upl", "realizedPnl", "fees", "fundingFee")
+ORDER_REPORTS = ("live", "partially_filled", "filled", "canceled", "mmp_canceled")
+MARKET = "okx_public_history_candles_1H"
+
+
+def amount(row, key, *, positive=False):
+    value = row.get(key)
+    if value in (None, ""):
+        return None
+    return format(number(value, positive=positive, signed=True), "f")
+
+
+def reason(row):
+    # 原始异常、凭证字段和自由格式的英文消息均不转发。只允许简短中文运行说明。
+    reason = row.get("reason")
+    if not reason:
+        return None
+    if (
+        isinstance(reason, str)
+        and re.fullmatch(
+            r"[\u4e00-\u9fff0-9 ，。、：；（）·%+./-]{1,120}",
+            re.sub(r"ProvMO|USDT|OKX|IOC|ATR|API|BTC|UTC|K", "", reason),
+        )
+        and not re.search(r"[0-9]{9}|密钥|凭证|口令|密码|令牌", reason)
+    ):
+        return reason
+    return "原因已隐藏，请核对会话状态"
+
+
+def positions(row):
+    if row.get("positions") is None:
+        return None
+    positions = {}
+    for item in objects(row["positions"]):
+        symbol = check_symbol(item.get("instId"))
+        net = number(item.get("pos"), signed=True)
+        if not net:
+            continue
+        if symbol in positions:
+            raise Rejected("同一合约持仓重复，待核实")
+        positions[symbol] = {
+            "symbol": symbol,
+            "net": format(net, "f"),
+            "average": amount(item, "avgPx", positive=True),
+            "mark": amount(item, "markPx", positive=True),
+            "upl": amount(item, "upl"),
+            "realizedPnl": amount(item, "realizedPnl"),
+            "fee": amount(item, "fee"),
+            "fundingFee": amount(item, "fundingFee"),
+            "updatedAt": time_ms(item.get("uTime")),
+        }
+    return list(positions.values())
+
+
+def model_name(model):
+    if model in ("fixture", "测试夹具"):
+        return "测试夹具"
+    if isinstance(model, dict):
+        model = model.get("version")
+    if isinstance(model, str) and re.fullmatch(
+        r"(?:ProvMO[ -]?)?[0-9]{1,3}(?:\.[0-9]{1,3}){1,2}", model
+    ):
+        return model
+    return None
+
+
+def time_ms(value):
+    if isinstance(value, str) and re.fullmatch(r"[1-9][0-9]{0,14}", value):
+        value = int(value)
+    return value if type(value) is int and 0 < value < 253402300800000 else None
+
+
+def digest(value):
+    return value if isinstance(value, str) and re.fullmatch("[0-9a-f]{64}", value) else None
+
+
+def rule_version(row):
+    rule = row.get("ruleVersion")
+    if isinstance(rule, str) and re.fullmatch(r"[A-Za-z0-9_.-]{1,32}", rule):
+        return rule
+    return None
+
+
+def prediction_kind(row):
+    if row.get("result") == "research_only" or row.get("predictionKind") == "historical_replay":
+        return "historical_replay"
+    if row.get("predictionKind") == "late":
+        return "late"
+    generated, start = time_ms(row.get("generatedAt")), time_ms(row.get("targetStart"))
+    if row.get("predictionKind") == "prospective" and generated and start:
+        return "prospective" if start - HOUR <= generated <= start else "late"
+    return None
+
+
+def _inputs(row):
+    closes = row.get("inputCloses")
+    if closes is None:
+        return None
+    target = time_ms(row.get("signalAt"))
+    if not (
+        target
+        and row.get("inputStart") == target - 26 * HOUR
+        and row.get("inputEnd") == target - 2 * HOUR
+        and isinstance(closes, list)
+        and len(closes) == 25
+        and all(number(x, positive=True) for x in closes)
+        and hashlib.sha256(json.dumps(closes, separators=(",", ":")).encode()).hexdigest()
+        == row.get("inputSha256")
+    ):
+        raise Rejected("研究输入窗口或摘要待核实")
+    return closes
+
+
+def slippage_bps(row, price):
+    reference = amount(row, "referencePx", positive=True)
+    if not reference or not price or row.get("side") not in ("buy", "sell"):
+        return None
+    with localcontext() as ctx:
+        ctx.prec = 80
+        change = (Decimal(price) - Decimal(reference)) / Decimal(reference)
+        return change * (10000 if row["side"] == "buy" else -10000)
+
+
+def market_label(conn, row, cutoff):
+    """目标期左闭右开。已收满整日且全部小时线在查询截止前确认，才产生独立行情标签。"""
+    start, end = time_ms(row.get("targetStart")), time_ms(row.get("targetEnd"))
+    if not start or start % DAY or end != start + DAY or start != time_ms(row.get("signalAt")):
+        return "unknown", None
+    if cutoff < end:
+        return "pending", None
+    bars = conn.execute(
+        """SELECT start_ms, o, c, received_ms FROM bars
+           WHERE symbol=%s AND kind='trade' AND confirmed AND quote_volume>0 AND interval_ms=%s
+           AND start_ms>=%s AND start_ms<%s AND received_ms<=%s ORDER BY start_ms""",
+        (check_symbol(row.get("instId")), HOUR, start, end, cutoff),
+    ).fetchall()
+    if [b[0] for b in bars] != list(range(start, end, HOUR)):
+        return "missing", None
+    open_price, close_price = bars[0][1], bars[-1][2]
+    if not all(x.is_finite() and x > 0 for x in (open_price, close_price)):
+        return "missing", None
+    return "mature", {
+        "kind": "market_label",
+        "source": "fixture" if row["source"] == "fixture" else MARKET,
+        "targetStart": start,
+        "targetEnd": end,
+        "availableAt": max(b[3] for b in bars),
+        "targetOpen": format(open_price, "f"),
+        "targetClose": format(close_price, "f"),
+        "labelUp": close_price > open_price,
+    }
+
+
+def stable_id(role, *values):
+    """不同角色使用独立命名空间。绝不以 UID、凭据、账户散列或其他身份字段参与计算。"""
+    if any(x in (None, "") for x in values):
+        return None
+    return hashlib.sha256(
+        json.dumps([SCHEMA, role, *values], separators=(",", ":")).encode()
+    ).hexdigest()
+
+
+def order_count(value):
+    return value if type(value) is int and 0 <= value <= 100000 else None
+
+
+def record(conn, key, at, row, cutoff):
+    kind = row["kind"]
+    symbol = check_symbol(row.get("instId")) if row.get("instId") else None
+    event = {
+        "schema": SCHEMA,
+        "kind": kind,
+        "source": row["source"],
+        "recordedAt": at,
+        "sessionId": stable_id("session", row["sessionId"]),
+        "eventId": stable_id("event", row["sessionId"], key),
+    }
+    if kind in ("decision", "order", "fill"):
+        event.update(
+            instId=symbol,
+            decisionId=stable_id("decision", row.get("decisionId")),
+            clOrdId=stable_id("client", row.get("clOrdId")),
+            side=row.get("side")
+            if row.get("side") in ("buy", "sell", "hold", "long", "short")
+            else None,
+            referencePx=amount(row, "referencePx", positive=True),
+        )
+    if kind in ("order", "fill"):
+        event["ordId"] = stable_id("order", symbol, row.get("ordId"))
+    if kind in ("session", "risk", "error", "decision", "order"):
+        event["reason"] = reason(row)
+    if kind == "decision":
+        status, label = market_label(conn, row, cutoff)
+        value = row.get("probabilityUp")
+        event.update(
+            predictionId=stable_id("prediction", row.get("predictionId")),
+            model=model_name(row.get("model")),
+            ruleVersion=rule_version(row),
+            inputCloses=_inputs(row),
+            dataSource=row.get("dataSource")
+            if row.get("dataSource") in ("fixture", "provmo_holdout24", MARKET)
+            else None,
+            referenceAt=time_ms(row.get("referenceAt")),
+            predictionKind=prediction_kind(row),
+            labelStatus=status,
+            probabilityUp=format(number(str(value)), "f") if value is not None else None,
+            result=row.get("result")
+            if row.get("result") in ("skip", "research_only", "hold", "blocked", "intent")
+            else None,
+            **{k: digest(row.get(k)) for k in ("inputSha256", "modelDigest", "modelSha256")},
+            **{
+                k: time_ms(row.get(k))
+                for k in (
+                    "signalAt",
+                    "generatedAt",
+                    "inputStart",
+                    "inputEnd",
+                    "targetStart",
+                    "targetEnd",
+                )
+            },
+        )
+        if label:
+            return [
+                event,
+                {
+                    **label,
+                    **{
+                        k: event[k]
+                        for k in (
+                            "schema",
+                            "sessionId",
+                            "instId",
+                            "decisionId",
+                            "predictionId",
+                            "predictionKind",
+                        )
+                    },
+                    "eventId": stable_id("label", event["eventId"]),
+                },
+            ]
+    elif kind == "order":
+        event.update(
+            state=row.get("state")
+            if row.get("state")
+            in (
+                "intent",
+                "reserved",
+                "submitting",
+                "accepted",
+                "unknown",
+                "live",
+                "partially_filled",
+                "filled",
+                "canceled",
+                "mmp_canceled",
+                "rejected",
+            )
+            else None,
+            ordType=row.get("ordType") if row.get("ordType") in ("ioc", "market") else None,
+            reduceOnly=row.get("reduceOnly") if type(row.get("reduceOnly")) is bool else None,
+            createdAt=time_ms(row.get("createdAt")),
+            updatedAt=time_ms(row.get("updatedAt")),
+            sz=amount(row, "sz", positive=True),
+            px=amount(row, "px", positive=True),
+            accFillSz=amount(row, "accFillSz")
+            if row.get("state") in ORDER_REPORTS and row["source"] != "local" and event["ordId"]
+            else None,
+        )
+    elif kind == "fill":
+        price = amount(row, "fillPx", positive=True)
+        bps = slippage_bps(row, price)
+        event.update(
+            tradeId=stable_id("trade", symbol, row.get("tradeId")),
+            fillTime=time_ms(row.get("fillTime")),
+            fillPx=price,
+            fillSz=amount(row, "fillSz", positive=True),
+            fee=amount(row, "fee") if row.get("feeCcy") == "USDT" else None,
+            feeCcy="USDT" if row.get("feeCcy") == "USDT" else None,
+            fillPnl=amount(row, "fillPnl"),
+            slippageBps=format(bps, ".8f") if bps is not None else None,
+            slippageSource="fill_vs_reference" if bps is not None else None,
+        )
+    elif kind == "account":
+        event.update(
+            **{field: amount(row, field) for field in BALANCES},
+            balanceAt=time_ms(row.get("balanceAt")),
+            positions=positions(row),
+            openOrders=order_count(row.get("openOrders")),
+            stops=order_count(row.get("stops")),
+        )
+    elif kind == "session":
+        event.update(
+            model=model_name(row.get("model")),
+            state=row.get("state")
+            if row.get("state")
+            in (
+                "running",
+                "paused",
+                "blocked",
+                "research_only",
+                "recovering",
+                "started",
+                "ended",
+                "stopped",
+                "error",
+            )
+            else None,
+        )
+    return [event]
+
+
+def export_page(conn, rows, through, cutoff, more):
+    if not rows or any(at > cutoff for _, at, _ in rows):
+        raise Rejected("研究导出范围无效")
+    lines = [
+        json.dumps(
+            event, ensure_ascii=False, allow_nan=False, sort_keys=True, separators=(",", ":")
+        )
+        for key, at, row in rows
+        for event in record(conn, key, at, row, cutoff)
+    ]
+    raw = ("\n".join(lines) + "\n").encode("utf-8")
+    if len(raw) > 2_000_000:
+        raise Rejected("研究导出页面过大")
+    return {
+        "schema": SCHEMA,
+        "sessionId": stable_id("session", rows[0][2]["sessionId"]),
+        "lines": lines,
+        "sha256": hashlib.sha256(raw).hexdigest(),
+        "through": through,
+        "at": cutoff,
+        "before": rows[-1][0] if more else None,
+    }

@@ -2,11 +2,12 @@
 
 import re
 from datetime import UTC, datetime
-from decimal import Decimal, localcontext
+from decimal import Decimal
 
 from autosali.okx.contracts import identifier
-from autosali.okx.wire import Rejected, check_symbol, now_ms, number, objects
-from autosali.updates.payload import PIN
+from autosali.okx.wire import Rejected, check_symbol, now_ms, number
+
+from . import demo_research as research
 
 PAGE = 40
 SAMPLES = 240
@@ -39,86 +40,50 @@ ORDERS = {
 SIDES = {"buy": "买入", "sell": "卖出", "long": "做多", "short": "做空", "hold": "观望"}
 
 
-def _amount(row, key, *, positive=False):
-    value = row.get(key)
-    if value in (None, ""):
-        return None
-    return format(number(value, positive=positive, signed=True), "f")
-
-
-def _reason(row):
-    # 原始异常、凭证字段和自由格式的英文消息均不转发。只允许简短中文运行说明。
-    reason = row.get("reason")
-    if not reason:
-        return None
-    if (
-        isinstance(reason, str)
-        and re.fullmatch(
-            r"[\u4e00-\u9fff0-9 ，。、：；（）·%+./-]{1,120}",
-            re.sub(r"ProvMO|USDT|OKX|IOC|ATR|API|BTC|UTC|K", "", reason),
-        )
-        and not re.search(r"[0-9]{9}|密钥|凭证|口令|密码|令牌", reason)
-    ):
-        return reason
-    return "原因已隐藏，请核对会话状态"
-
-
-def _positions(row):
-    if row.get("positions") is None:
-        return None
-    positions = {}
-    for item in objects(row["positions"]):
-        symbol = check_symbol(item.get("instId"))
-        net = number(item.get("pos"), signed=True)
-        if not net:
-            continue
-        if symbol in positions:
-            raise Rejected("同一合约持仓重复，待核实")
-        positions[symbol] = {
-            "symbol": symbol,
-            "net": format(net, "f"),
-            "average": _amount(item, "avgPx", positive=True),
-            "mark": _amount(item, "markPx", positive=True),
-            "upl": _amount(item, "upl"),
-        }
-    return list(positions.values())
-
-
 def _balance(at, row):
-    positions = _positions(row)
+    positions = research.positions(row)
     return {
         "at": at,
+        "balanceAt": research.time_ms(row.get("balanceAt")),
+        "openOrders": research.order_count(row.get("openOrders")),
+        "stops": research.order_count(row.get("stops")),
         "holdings": {p["symbol"]: p["net"] for p in positions} if positions is not None else None,
-        **{
-            key: _amount(row, key)
-            for key in ("equity", "available", "upl", "realizedPnl", "fees", "fundingFee")
-        },
+        **{key: research.amount(row, key) for key in research.BALANCES},
     }
-
-
-def _model_name(model):
-    if isinstance(model, dict):
-        model = model.get("version")
-    if isinstance(model, str) and re.fullmatch(
-        r"(?:ProvMO[ -]?)?[0-9]{1,3}(?:\.[0-9]{1,3}){1,2}", model
-    ):
-        return model
-    return None
 
 
 def _model_facts(row, add):
     model = row.get("model")
     metadata = model if isinstance(model, dict) else {}
-    name = _model_name(model)
+    name = research.model_name(model)
     if name:
         add("模型版本", name)
     digest = row.get("modelDigest") or metadata.get("digest")
     if isinstance(digest, str) and re.fullmatch("[0-9a-f]{64}", digest):
         add("模型摘要", digest)
-    elif name == "ProvMO 0.1" and row["source"] == "local":
-        add("0.1 冻结包基准摘要", PIN)
     else:
         add("模型摘要", "未记录")
+    add("权重文件摘要", research.digest(row.get("modelSha256")))
+    add("输入摘要", research.digest(row.get("inputSha256")))
+    if row.get("predictionId"):
+        add("预测号", identifier(row["predictionId"]))
+    add(
+        "预测性质",
+        {"historical_replay": "历史复算", "late": "延迟预测", "prospective": "事前预测"}.get(
+            research.prediction_kind(row)
+        ),
+    )
+    for key, caption in [
+        ("generatedAt", "生成时刻"),
+        ("targetStart", "目标期开始"),
+        ("targetEnd", "目标期结束"),
+    ]:
+        t = research.time_ms(row.get(key))
+        if t:
+            add(
+                caption + "（UTC）",
+                datetime.fromtimestamp(t // 1000, UTC).strftime("%Y-%m-%d %H:%M:%S"),
+            )
     start, end = row.get("inputStart"), row.get("inputEnd")
     if all(type(t) is int and 0 < t < 253402300800000 for t in (start, end)) and start <= end:
         window = " 至 ".join(
@@ -127,11 +92,7 @@ def _model_facts(row, add):
         add("输入窗口（UTC）", window)
     else:
         add("输入窗口", "未记录")
-    rule = row.get("ruleVersion")
-    add(
-        "规则版本",
-        rule if isinstance(rule, str) and re.fullmatch(r"[A-Za-z0-9_.-]{1,32}", rule) else "未记录",
-    )
+    add("规则版本", research.rule_version(row) or "未记录")
     result = {
         "skip": "跳过",
         "blocked": "未执行",
@@ -143,14 +104,11 @@ def _model_facts(row, add):
 
 
 def _slippage(row, price):
-    reference = _amount(row, "referencePx", positive=True)
-    if not reference or row.get("side") not in ("buy", "sell"):
-        return "缺少同笔信号参考价或方向，未计算"
-    with localcontext() as ctx:
-        ctx.prec = 80
-        change = (Decimal(price) - Decimal(reference)) / Decimal(reference)
-        bps = change * (10000 if row["side"] == "buy" else -10000)
-        return f"{bps:+.2f} 基点 · 相对 {reference}，正值为不利"
+    reference = research.amount(row, "referencePx", positive=True)
+    bps = research.slippage_bps(row, price)
+    if bps is None:
+        return "缺少同笔委托参考价或方向，未计算"
+    return f"{bps:+.2f} 基点 · 相对 {reference}，正值为不利"
 
 
 def _event(key, at, row):
@@ -169,7 +127,7 @@ def _event(key, at, row):
             raise Rejected("决策编号异常")
         add("决策号", row["decisionId"])
         event["decisionId"] = row["decisionId"]
-    if kind in ("fill", "order"):
+    if kind in ("decision", "fill", "order"):
         if not symbol:
             raise Rejected("委托或成交缺少合约")
         if row.get("clOrdId"):
@@ -179,23 +137,24 @@ def _event(key, at, row):
             add("平台委托号", identifier(row["ordId"]))
             event["orderId"] = row["ordId"]
 
-    detail = _reason(row)
+    detail = research.reason(row)
     if kind == "decision":
         event["originAt"] = row.get("signalAt")
-        title = "信号判断" + (" · " + side if side else "")
+        title = "历史复算" if research.prediction_kind(row) == "historical_replay" else "信号判断"
+        title += " · " + side if side else ""
         if row.get("probabilityUp") is not None:
             probability = number(str(row["probabilityUp"]))
             if probability > 1:
                 raise Rejected("概率记录异常")
             add("模型上涨概率", f"{probability:.2%} · 研究输出")
-        add("信号参考价", _amount(row, "referencePx", positive=True))
+        add("参考价", research.amount(row, "referencePx", positive=True))
         _model_facts(row, add)
         detail = detail or "未记录执行原因，请核对委托回执"
     elif kind == "order":
         state = row.get("state")
         title = ORDERS.get(state, "委托状态待核实")
-        requested = _amount(row, "sz", positive=True)
-        filled = _amount(row, "accFillSz")
+        requested = research.amount(row, "sz", positive=True)
+        filled = research.amount(row, "accFillSz")
         if filled is not None:
             value = number(filled)
             if requested and value > Decimal(requested):
@@ -217,7 +176,7 @@ def _event(key, at, row):
             "rejected",
         ):
             title = "本机委托记录，回执待核实"
-        add("限价", _amount(row, "px", positive=True))
+        add("限价", research.amount(row, "px", positive=True))
         add("只减仓", {True: "是", False: "否"}.get(row.get("reduceOnly")))
         detail = (
             " · ".join(
@@ -227,7 +186,10 @@ def _event(key, at, row):
                         side,
                         f"委托 {requested} 张" if requested else None,
                         f"累计成交 {filled} 张"
-                        if filled is not None and source != "local"
+                        if filled is not None
+                        and source != "local"
+                        and state in research.ORDER_REPORTS
+                        and event.get("orderId")
                         else None,
                         detail,
                     ),
@@ -236,8 +198,8 @@ def _event(key, at, row):
             or "未取得逐笔成交证据"
         )
     elif kind == "fill":
-        size = _amount(row, "fillSz", positive=True)
-        price = _amount(row, "fillPx", positive=True)
+        size = research.amount(row, "fillSz", positive=True)
+        price = research.amount(row, "fillPx", positive=True)
         if (
             source == "local"
             or not size
@@ -253,8 +215,8 @@ def _event(key, at, row):
         title = f"{side}成交"
         detail = f"{size} 张 · 成交价 {price}"
         add("成交号", trade)
-        fee = _amount(row, "fee") if row.get("feeCcy") == "USDT" else None
-        pnl = _amount(row, "fillPnl")
+        fee = research.amount(row, "fee") if row.get("feeCcy") == "USDT" else None
+        pnl = research.amount(row, "fillPnl")
         add("手续费与返佣", "待核实" if fee is None else f"{fee} USDT · 负为扣费，正为返佣")
         add("本笔平仓损益", "待核实" if pnl is None else f"{pnl} USDT · 未扣费")
         add("滑点估算", _slippage(row, price))
@@ -263,11 +225,17 @@ def _event(key, at, row):
             raise Rejected("资金来源未核实")
         title = "资金与持仓快照"
         balance = _balance(at, row)
-        positions = _positions(row)
+        positions = research.positions(row)
         detail = "权益 " + (balance["equity"] or "—") + " USDT · "
         detail += "持仓待核实" if positions is None else f"持仓 {len(positions)} 个合约"
         add("可用余额（USDT）", balance["available"])
         add("浮动盈亏（USDT）", balance["upl"])
+        for field, name in (
+            ("realizedPnl", "持仓已实现损益"),
+            ("fees", "持仓累计手续费"),
+            ("fundingFee", "持仓累计资金费"),
+        ):
+            add(name, balance[field] + " USDT" if balance[field] is not None else None)
         for pos in positions or []:
             add(pos["symbol"], f"净持仓 {pos['net']} 张 · 浮动盈亏 {pos['upl'] or '—'} USDT")
     elif kind == "session":
@@ -326,50 +294,81 @@ def _sessions(conn, at):
                 "lastAt": last,
                 "source": source,
                 "status": STATES.get(state, "待核实"),
-                "model": _model_name(model),
+                "model": research.model_name(model),
             }
         )
     return sessions
 
 
-def _timeline(conn, sid, kind, before):
+def _rows(conn, sid, kind, before, *, through=2**63 - 1, limit=PAGE, decision_id=None):
     # 受理、累计数量不产生逐笔成交。同一合约成交号重复时只展示首次，跨页规则相同。
     kinds = [kind] if kind else list(KINDS)
     if "risk" in kinds:
-        kinds.append("error")
+        kinds.extend(("error", "protection"))
     rows = conn.execute(
         """WITH trades AS (
              SELECT min(id) AS first_id, count(DISTINCT (
                  payload->>'ordId',payload->>'side',payload->>'fillTime',payload->>'fillSz',
                  payload->>'fillPx',payload->>'fee',payload->>'feeCcy',payload->>'fillPnl'
              )) AS variants FROM snapshots
-             WHERE category='demo_events' AND payload->>'sessionId'=%s AND payload->>'kind'='fill'
+             WHERE category='demo_events' AND payload->>'sessionId'=%s AND payload->>'kind'='fill' AND id <= %s
              GROUP BY payload->>'instId',payload->>'tradeId'
         )
         SELECT id,at_ms,payload,variants FROM snapshots LEFT JOIN trades ON id=first_id
         WHERE category='demo_events' AND payload->>'sessionId'=%s
           AND payload->>'kind'=ANY(%s) AND id < %s
+          AND (%s::text IS NULL OR payload->>'decisionId'=%s)
           AND (payload->>'kind' <> 'fill' OR first_id IS NOT NULL)
         ORDER BY id DESC LIMIT %s""",
-        (sid, sid, kinds, before, PAGE + 1),
+        (sid, through, sid, kinds, before, decision_id, decision_id, limit + 1),
     ).fetchall()
     if any(variants and variants > 1 for _, _, _, variants in rows):
         raise Rejected("重复成交记录冲突，待核实")
-    return [_event(key, at, row) for key, at, row, _ in rows[:PAGE]], len(rows) > PAGE
+    return [(key, at, row) for key, at, row, _ in rows[:limit]], len(rows) > limit
+
+
+def _export(conn, sid, cursor, at):
+    if not cursor:
+        through = conn.execute(
+            """SELECT max(id) FROM snapshots WHERE category='demo_events' AND payload->>'sessionId'=%s""",
+            (sid,),
+        ).fetchone()[0]
+        cutoff, before = at, through + 1
+    else:
+        if set(cursor) != {"through", "before", "at"} or not all(
+            type(x) is int for x in cursor.values()
+        ):
+            raise Rejected("研究导出游标异常")
+        through, cutoff, before = cursor["through"], cursor["at"], cursor["before"]
+        if not 0 < cutoff <= at or not 0 < before <= through < 2**63 - 1:
+            raise Rejected("研究导出范围无效")
+    rows, more = _rows(conn, sid, None, before, through=through, limit=research.EXPORT_PAGE)
+    # 所有金额、标识与回执先通过界面共用的核对，再按研究白名单投影。
+    for item in rows:
+        _event(*item)
+    return research.export_page(conn, rows, through, cutoff, more)
 
 
 def observe(conn, req: dict) -> dict:
     """只响应 demoObserve。筛选只作用于时间线，概览和资金图始终来自选中会话。"""
-    sid, kind = req.get("sessionId"), req.get("kind")
+    sid, kind, trace = req.get("sessionId"), req.get("kind"), req.get("decisionId")
     before = req.get("before", 2**63 - 1)
     if (
-        set(req) - {"op", "sessionId", "kind", "before"}
+        set(req) - {"op", "sessionId", "kind", "before", "decisionId", "export"}
         or req.get("op") != "demoObserve"
         or ("sessionId" in req and (not isinstance(sid, str) or not SESSION_ID.fullmatch(sid)))
         or ("kind" in req and kind not in KINDS)
         or type(before) is not int
         or not 0 < before < 2**63
         or ("before" in req and not sid)
+        or (
+            "decisionId" in req
+            and (not sid or not isinstance(trace, str) or not SESSION_ID.fullmatch(trace))
+        )
+        or (
+            "export" in req
+            and (set(req) != {"op", "sessionId", "export"} or not isinstance(req["export"], dict))
+        )
     ):
         raise Rejected("模拟盘观察查询无效")
     with conn.transaction():
@@ -397,6 +396,9 @@ def observe(conn, req: dict) -> dict:
         if not any(s["id"] == sid for s in sessions):
             raise Rejected("本机未找到此模拟会话")
         result["sessionId"] = sid
+        if "export" in req:
+            result["export"] = _export(conn, sid, req["export"], at)
+            return result
         decision = conn.execute(
             """SELECT id, at_ms, payload FROM snapshots WHERE category='demo_events'
                AND payload->>'sessionId'=%s AND payload->>'kind'='decision'
@@ -405,6 +407,17 @@ def observe(conn, req: dict) -> dict:
         ).fetchone()
         if decision:
             result["decision"] = _event(*decision)
+            status, label = research.market_label(conn, decision[2], at)
+            value = {
+                "unknown": "目标期未记录",
+                "pending": "目标期尚未结束",
+                "missing": "已到期，缺少完整公开小时线",
+            }.get(status)
+            if label:
+                origin = "测试夹具" if label["source"] == "fixture" else "公开成交小时线"
+                direction = "上涨" if label["labelUp"] else "未上涨"
+                value = f"{origin} · {direction} · {label['targetOpen']} → {label['targetClose']}"
+            result["decision"]["facts"].append({"label": "市场标签", "value": value})
         samples = conn.execute(
             """SELECT DISTINCT ON (at_ms) at_ms, payload FROM snapshots
                WHERE category='demo_events' AND payload->>'sessionId'=%s AND payload->>'kind'='account'
@@ -416,8 +429,9 @@ def observe(conn, req: dict) -> dict:
                 raise Rejected("资金快照来源待核实")
             result["curve"] = [_balance(t, row) for t, row in reversed(samples)]
             t, latest = samples[0]
-            result["positions"] = _positions(latest)
+            result["positions"] = research.positions(latest)
             if result["positions"] is not None:
                 result["positionsAt"] = t
-        result["events"], result["more"] = _timeline(conn, sid, kind, before)
+        rows, result["more"] = _rows(conn, sid, kind, before, decision_id=trace)
+        result["events"] = [_event(*item) for item in rows]
         return result
