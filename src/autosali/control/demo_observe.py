@@ -7,6 +7,7 @@ from decimal import Decimal
 from autosali.okx.contracts import identifier
 from autosali.okx.wire import Rejected, check_symbol, iso_utc, now_ms, number
 
+from . import demo_a13
 from . import demo_research as research
 
 PAGE = 40
@@ -53,7 +54,7 @@ def _balance(at, row):
     }
 
 
-def _model_facts(row, add):
+def _model_facts(row, at, add):
     model = row.get("model")
     metadata = model if isinstance(model, dict) else {}
     name = research.model_name(model)
@@ -78,9 +79,11 @@ def _model_facts(row, add):
         add("预测号", identifier(row["predictionId"]))
     add(
         "预测性质",
-        {"historical_replay": "历史复算", "late": "延迟预测", "prospective": "事前预测"}.get(
-            research.prediction_kind(row)
-        ),
+        {
+            "historical_replay": "历史复算",
+            "late": "延迟预测",
+            "prospective": "本机提前记录，未经独立见证",
+        }.get(demo_a13.prediction_kind(row, at)),
     )
     for key, caption in [
         ("generatedAt", "生成时刻"),
@@ -147,7 +150,9 @@ def _event(key, at, row):
     detail = research.reason(row)
     if kind == "decision":
         event["originAt"] = row.get("signalAt")
-        title = "历史复算" if research.prediction_kind(row) == "historical_replay" else "信号判断"
+        title = (
+            "历史复算" if demo_a13.prediction_kind(row, at) == "historical_replay" else "信号判断"
+        )
         title += " · " + side if side else ""
         if row.get("probabilityUp") is not None:
             probability = number(str(row["probabilityUp"]))
@@ -155,10 +160,10 @@ def _event(key, at, row):
                 raise Rejected("概率记录异常")
             add("模型上涨概率", f"{probability:.2%} · 研究输出")
         add(
-            "输入末值" if research.prediction_kind(row) == "historical_replay" else "参考价",
+            "输入末值" if demo_a13.prediction_kind(row, at) == "historical_replay" else "参考价",
             research.amount(row, "referencePx", positive=True),
         )
-        _model_facts(row, add)
+        _model_facts(row, at, add)
         detail = detail or "未记录执行原因，请核对委托回执"
     elif kind == "order":
         state = row.get("state")

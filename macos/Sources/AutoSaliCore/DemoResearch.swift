@@ -42,7 +42,15 @@ public enum DemoResearch {
     let currency = "USDT"
     let unknown = "null"
     let labelRule = "close[t+23h] > open[t]"
-    let excluded = ["账户标识", "凭据", "私有请求", "原始异常", "恢复记录"]
+    let excluded = [
+      "account_identity", "credentials", "private_requests", "errors_raw", "checkpoint",
+    ]
+    let independent = false
+    let a13Eligible = false
+    let a13Exclusions = [
+      "unsupported_venue", "missing_D_V_and_baselines", "no_independent_witness",
+      "missing_source_manifests", "missing_native_unit_evidence", "no_custodian_finality",
+    ]
     let sessionId, source: String
     let at: Int
     var counts: [String: Int] = [:]
@@ -56,6 +64,8 @@ public enum DemoResearch {
 
   /// 即使本机后台意外带上额外的私有列，也不能将未经审查的字段原封不动写入文件。
   private static let fields: Set<String> = [
+    "independent", "a13Eligible", "recordedUtc", "fillUtc", "observedDelayMs", "feeCost",
+    "inputEndExclusive", "witnessedAt", "finalizedAt", "verifiedAt", "matureAt",
     "schema", "kind", "source", "recordedAt", "sessionId", "eventId",
     "instId", "decisionId", "clOrdId", "side", "referencePx", "ordId", "reason",
     "predictionId", "model", "ruleVersion", "inputCloses", "dataSource", "referenceAt",
@@ -107,6 +117,7 @@ public enum DemoResearch {
       guard !line.contains("\n"), !line.contains("\r"),
         let event = try JSONSerialization.jsonObject(with: bytes) as? [String: Any],
         event["schema"] as? String == page.schema, event["sessionId"] as? String == page.sessionId,
+        event["independent"] as? Bool == false, event["a13Eligible"] as? Bool == false,
         let kind = event["kind"] as? String, let source = event["source"] as? String,
         reviewed(event, kind: kind),
         [
@@ -144,7 +155,9 @@ public enum DemoResearch {
     load: @Sendable (DemoObserveQuery) async throws -> DemoObservation
   ) async throws -> Summary {
     let folder = file.deletingLastPathComponent()
-    guard file.isFileURL, file.pathExtension.lowercased() == "jsonl" else {
+    guard file.isFileURL, file.pathExtension.lowercased() == "jsonl",
+      file.lastPathComponent.lowercased() != "redacted-simulation.jsonl"
+    else {
       throw ClientError.mismatch
     }
     #if os(macOS)

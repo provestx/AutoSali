@@ -77,7 +77,10 @@ def test_maturity_requires_full_public_trade_bars_received_by_cutoff(pg_db, monk
     assert (
         rows[1]["predictionId"] == rows[0]["predictionId"] and rows[1]["availableAt"] == T + DAY + 2
     )
-    assert rows[0]["predictionKind"] == "prospective" and rows[0]["inputSha256"] == "c" * 64
+    assert rows[0]["predictionKind"] == "historical_replay" and rows[0]["inputSha256"] == "c" * 64
+    assert rows[0]["inputEndExclusive"] == T - HOUR and rows[0]["witnessedAt"] is None
+    assert rows[1]["matureAt"] is rows[1]["verifiedAt"] is rows[1]["finalizedAt"] is None
+    assert all(row["independent"] is False and row["a13Eligible"] is False for row in rows)
     assert "测试夹具 · 上涨" in str(observe(db, REQ)["decision"])
 
 
@@ -86,7 +89,12 @@ def test_replay_is_marked_even_with_mature_labels_and_never_treated_as_a_new_for
     write(
         db,
         {**PREDICTION, "result": "research_only"},
-        {**PREDICTION, "generatedAt": T + 1},
+        {
+            **PREDICTION,
+            "generatedAt": T + 1,
+            "model": "fixture",
+            "dataSource": demo_research.MARKET,
+        },
         source="local",
         start=T + 2 * DAY,
     )
@@ -103,6 +111,60 @@ def test_target_gaps_and_invalid_inputs_never_create_labels(pg_db):
     _, rows = export(db)
     assert [r["labelStatus"] for r in rows] == ["unknown", "missing"]
     assert all(r["kind"] == "decision" for r in rows)
+
+
+def test_a13_only_compares_local_clock_never_grants_independent_status(pg_db):
+    db, _, _ = pg_db
+    early = {
+        **PREDICTION,
+        "model": "fixture",
+        "dataSource": "fixture",
+        "generatedAt": T - 100,
+        "independent": True,
+        "a13Eligible": True,
+        "witnessedAt": T - 50,
+        "schema": "provmo-a13-readonly-1",
+    }
+    write(
+        db,
+        early,
+        {**early, "inputEnd": T - HOUR},
+        {**early, "generatedAt": T - 5},
+        {**early, "dataSource": "provmo_holdout24"},
+        start=T - 10,
+    )
+    write(db, early, {**early, "generatedAt": T})
+    page, rows = export(db)
+    assert all(s.isascii() for s in page["lines"])
+    assert [r["predictionKind"] for r in rows] == [
+        "late",
+        "late",
+        "historical_replay",
+        None,
+        None,
+        "prospective",
+    ]
+    assert rows[-1]["recordedUtc"].endswith("23:59:59.990000Z")
+    assert rows[-2]["inputEndExclusive"] is None
+    for row in rows:
+        assert row["independent"] is row["a13Eligible"] is False
+        assert row["witnessedAt"] is None and row["schema"] == "autosali.provmo.v1"
+
+
+def test_a13_local_fee_sign_delay_and_absent_values_never_create_a_paper_event(pg_db):
+    db, _, _ = pg_db
+    write(
+        db,
+        {**FILL, "fillTime": T - 5},
+        {**FILL, "tradeId": "902", "fee": "0.001", "fillTime": T + 10},
+        {**FILL, "tradeId": "903", "fee": None, "fillTime": T},
+    )
+    _, (missing, rebate, cost) = export(db)
+    assert cost["fee"] == "-0.0550" and cost["feeCost"] == "0.0550"
+    assert rebate["feeCost"] == "-0.001" and missing["feeCost"] is None
+    assert cost["observedDelayMs"] == 5 and rebate["observedDelayMs"] is None
+    assert missing["fillUtc"].endswith("00:00:00.000000Z")
+    assert all(r["kind"] == "fill" and not r["a13Eligible"] for r in (cost, rebate, missing))
 
 
 def test_early_bar_never_counts_as_confirmed_and_historical_rows_show_labels(pg_db):

@@ -8,6 +8,8 @@ from decimal import Decimal, localcontext
 from autosali.market import DAY, HOUR
 from autosali.okx.wire import Rejected, check_symbol, number, objects
 
+from . import demo_a13
+
 SCHEMA = "autosali.provmo.v1"
 EXPORT_PAGE = 120
 BALANCES = ("equity", "available", "upl", "realizedPnl", "fees", "fundingFee")
@@ -95,21 +97,6 @@ def rule_version(row):
         r"(?:v|ProvMO[ -]?)?[0-9]{1,3}(?:\.[0-9]{1,3}){0,3}", rule
     ):
         return rule
-    return None
-
-
-def prediction_kind(row):
-    if (
-        row.get("result") == "research_only"
-        or row.get("predictionKind") == "historical_replay"
-        or row.get("dataSource") == "provmo_holdout24"
-    ):
-        return "historical_replay"
-    if row.get("predictionKind") == "late":
-        return "late"
-    generated, start = time_ms(row.get("generatedAt")), time_ms(row.get("targetStart"))
-    if row.get("predictionKind") == "prospective" and generated and start:
-        return "prospective" if start - HOUR <= generated <= start else "late"
     return None
 
 
@@ -223,7 +210,7 @@ def record(conn, key, at, row, cutoff):
             if row.get("dataSource") in ("fixture", "provmo_holdout24", MARKET)
             else None,
             referenceAt=time_ms(row.get("referenceAt")),
-            predictionKind=prediction_kind(row),
+            predictionKind=demo_a13.prediction_kind(row, at),
             labelStatus=status,
             probabilityUp=format(number(str(value)), "f") if value is not None else None,
             result=row.get("result")
@@ -337,7 +324,11 @@ def export_page(conn, rows, through, cutoff, more):
         raise Rejected("研究导出范围无效")
     lines = [
         json.dumps(
-            event, ensure_ascii=False, allow_nan=False, sort_keys=True, separators=(",", ":")
+            demo_a13.observation(event),
+            ensure_ascii=True,
+            allow_nan=False,
+            sort_keys=True,
+            separators=(",", ":"),
         )
         for key, at, row in rows
         for event in record(conn, key, at, row, cutoff)

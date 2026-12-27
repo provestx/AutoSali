@@ -77,10 +77,14 @@
     private func export(_ session: DemoObservation.Session) {
       let panel = NSSavePanel()
       panel.title = "导出本机研究记录"
-      panel.message = "保存该会话的全部事件与已到期行情标签，含虚拟金额。编号已替换，排除账户身份与凭据。请选择本地非同步目录。"
+      panel.message = "保存全部会话事件和到期行情标签，含虚拟金额，排除账户身份与凭据。仅供本机复盘，无 A13 独立评估资格。请选择本地非同步目录。"
       panel.nameFieldStringValue = "AutoSali-研究-\(session.startedAt).jsonl"
       if let type = UTType(filenameExtension: "jsonl") { panel.allowedContentTypes = [type] }
       guard panel.runModal() == .OK, let file = panel.url else { return }
+      guard file.lastPathComponent.lowercased() != "redacted-simulation.jsonl" else {
+        replay.exportNotice = "该文件名由 A13 独立评估保留。请用其他文件名保存本机复盘记录。"
+        return
+      }
       replay.exporting = true
       replay.exportNotice = "正在核对并导出整个会话，筛选条件不影响导出范围。"
       Task {

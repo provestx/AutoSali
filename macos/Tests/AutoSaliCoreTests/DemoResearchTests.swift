@@ -11,12 +11,12 @@ final class DemoResearchTests: XCTestCase {
     let tag = String(repeating: "a", count: 64)
     let kind = first ? "decision" : "session"
     let line =
-      #"{"schema":"autosali.provmo.v1","sessionId":"\#(tag)","kind":"\#(kind)","source":"\#(source)"\#(extra)}"#
+      #"{"schema":"autosali.provmo.v1","sessionId":"\#(tag)","kind":"\#(kind)","source":"\#(source)","independent":false,"a13Eligible":false\#(extra)}"#
     var block: [String: Any] = [
       "schema": "autosali.provmo.v1", "sessionId": tag, "at": 110, "through": 9,
       "sha256": first
-        ? "d52b5a6eacf7b251245afdf4af4be856acd204b7f4736e52ad54688e28fe509a"
-        : "ef38e6245cd702e7123d87b91a3bb2e31994356b499e4aa050fc4dc3a91dc252",
+        ? "0a9d1b67cbaa96f2928c9cd5341048d9a6f52e766baf1d80584a0460c5b91d40"
+        : "29892dbe5d3740ff70c59611d92691e6726758e72c05ae2a7dd523037414a9b8",
       "lines": [line],
     ]
     if first { block["before"] = 9 }
@@ -59,6 +59,9 @@ final class DemoResearchTests: XCTestCase {
     let manifest = try XCTUnwrap(
       JSONSerialization.jsonObject(with: Data(lines[2])) as? [String: Any])
     XCTAssertEqual(manifest["kind"] as? String, "manifest")
+    XCTAssertEqual(manifest["independent"] as? Bool, false)
+    XCTAssertEqual(manifest["a13Eligible"] as? Bool, false)
+    XCTAssertTrue((manifest["a13Exclusions"] as? [String])?.contains("unsupported_venue") == true)
     XCTAssertEqual(manifest["counts"] as? [String: Int], ["decision": 1, "session": 1])
     XCTAssertEqual((manifest["blocks"] as? [[String: Any]])?.count, 2)
     let attributes = try FileManager.default.attributesOfItem(atPath: file.path)
@@ -69,6 +72,22 @@ final class DemoResearchTests: XCTestCase {
     } catch {}
     XCTAssertEqual(try Data(contentsOf: file), bytes)
     XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: dir.path), ["导出.jsonl"])
+  }
+
+  func testA13FilenameRejectedBeforeLoadingAnyRecords() async throws {
+    let dir = try directory()
+    let session = try XCTUnwrap(Self.page(true).session)
+    for name in ["redacted-simulation.jsonl", "REDACTED-SIMULATION.JSONL"] {
+      do {
+        _ = try await DemoResearch.save(session: session, to: dir.appendingPathComponent(name)) {
+          _ in
+          XCTFail("不应尝试伪装为 A13 接收文件")
+          return try Self.page(false)
+        }
+        XCTFail("不得写入 A13 专用文件名")
+      } catch ClientError.mismatch {}
+    }
+    XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: dir.path).isEmpty)
   }
 
   func testBadCursorFailureOrCrossSessionNeverLeavesPartialFile() async throws {
