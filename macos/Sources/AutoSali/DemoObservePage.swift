@@ -9,7 +9,7 @@
   private enum DemoTime {
     static let clock: DateFormatter = {
       let result = DateFormatter()
-      result.locale = Locale(identifier: "zh_CN")
+      result.locale = Locale(identifier: "en_US_POSIX")
       result.timeZone = TimeZone(secondsFromGMT: 0)
       result.dateFormat = "yyyy-MM-dd HH:mm:ss.SSS"
       return result
@@ -160,7 +160,7 @@
             } else {
               if let decision = data.decision, replay.trace == nil {
                 Panel("最近一次判断", "模型研究输出不代表委托。执行结果以单独的模拟盘回执为准。") {
-                  DemoEventRow(event: decision, expanded: true)
+                  DemoEventRow(event: decision, featured: true)
                   if let id = decision.decisionId {
                     Button("追踪此决策的委托与成交") { trace(session.id, id) }
                   }
@@ -272,6 +272,13 @@
                   "均价 \(position.average ?? "—")   标记价 \(position.mark ?? "—")   浮动盈亏 \(position.upl ?? "—")"
                 )
                 .foregroundStyle(.secondary)
+                Text(
+                  "已实现损益 \(position.realizedPnl ?? "—")   手续费 \(position.fee ?? "—")   资金费 \(position.fundingFee ?? "—")"
+                )
+                .foregroundStyle(.secondary)
+                if let updated = position.updatedAt {
+                  Text("持仓更新 \(DemoTime.stamp(updated))").font(.caption).foregroundStyle(.secondary)
+                }
               }.monospacedDigit().textSelection(.enabled)
             }
           }
@@ -331,7 +338,7 @@
 
   private struct DemoEventRow: View {
     let event: DemoObservation.Event
-    var expanded = false
+    var featured = false
 
     private var icon: String {
       switch event.kind {
@@ -359,28 +366,35 @@
       }
     }
 
+    private func facts(_ items: [DemoObservation.Event.Fact]) -> some View {
+      ForEach(Array(items.enumerated()), id: \.offset) { pair in
+        HStack(alignment: .firstTextBaseline, spacing: 14) {
+          Text(pair.element.label).foregroundStyle(.secondary).frame(
+            width: 128, alignment: .leading)
+          Text(pair.element.value).monospacedDigit().fixedSize(horizontal: false, vertical: true)
+        }
+      }.font(.callout).textSelection(.enabled)
+    }
+
     private var details: some View {
       VStack(alignment: .leading, spacing: 8) {
         if let at = event.originAt {
           Text((event.kind == .decision ? "样本或信号时刻  " : "成交时刻  ") + DemoTime.stamp(at))
             .monospacedDigit()
         }
-        ForEach(Array(event.facts.enumerated()), id: \.offset) { pair in
-          HStack(alignment: .firstTextBaseline, spacing: 14) {
-            Text(pair.element.label).foregroundStyle(.secondary).frame(
-              width: 128, alignment: .leading)
-            Text(pair.element.value).monospacedDigit().fixedSize(horizontal: false, vertical: true)
-          }
-        }
+        facts(event.facts.filter { !featured || !$0.isHeadline })
       }.font(.callout).padding(.top, 5).textSelection(.enabled)
     }
 
     var body: some View {
-      if expanded || (event.facts.isEmpty && event.originAt == nil) {
-        VStack(alignment: .leading, spacing: 6) {
+      if featured {
+        VStack(alignment: .leading, spacing: 9) {
           summary
-          if expanded { details }
+          facts(event.facts.filter(\.isHeadline))
+          DisclosureGroup("模型、输入窗口与时间明细") { details }
         }
+      } else if event.facts.isEmpty && event.originAt == nil {
+        summary
       } else {
         DisclosureGroup {
           details

@@ -54,6 +54,42 @@ public enum DemoResearch {
     public let count, labels, fills: Int
   }
 
+  /// 即使本机后台意外带上额外的私有列，也不能将未经审查的字段原封不动写入文件。
+  private static let fields: Set<String> = [
+    "schema", "kind", "source", "recordedAt", "sessionId", "eventId",
+    "instId", "decisionId", "clOrdId", "side", "referencePx", "ordId", "reason",
+    "predictionId", "model", "ruleVersion", "inputCloses", "dataSource", "referenceAt",
+    "predictionKind", "labelStatus", "probabilityUp", "result", "inputSha256", "modelDigest",
+    "modelSha256", "signalAt", "generatedAt", "inputStart", "inputEnd", "targetStart", "targetEnd",
+    "availableAt", "targetOpen", "targetClose", "labelUp", "state", "ordType", "reduceOnly",
+    "createdAt", "updatedAt", "sz", "px", "accFillSz", "tradeId", "fillTime", "fillPx", "fillSz",
+    "fee", "feeCcy", "fillPnl", "slippageBps", "slippageSource", "equity", "available", "upl",
+    "realizedPnl", "fees", "fundingFee", "balanceAt", "positions", "openOrders", "stops",
+  ]
+
+  private static func reviewed(_ event: [String: Any], kind: String) -> Bool {
+    let positions: Set<String> = [
+      "symbol", "net", "average", "mark", "upl", "realizedPnl", "fee", "fundingFee", "updatedAt",
+    ]
+    func scalar(_ value: Any) -> Bool {
+      value is NSNull || value is NSNumber || value is String
+    }
+    return event.allSatisfy { key, value in
+      guard fields.contains(key) else { return false }
+      if key == "positions", !(value is NSNull) {
+        guard kind == "account", let items = value as? [[String: Any]] else { return false }
+        return items.allSatisfy {
+          positions.isSuperset(of: $0.keys) && $0.values.allSatisfy(scalar)
+        }
+      }
+      if key == "inputCloses", !(value is NSNull) {
+        guard kind == "decision", let closes = value as? [String] else { return false }
+        return closes.count == 25
+      }
+      return scalar(value)
+    }
+  }
+
   private static func block(
     _ page: Page, session: DemoObservation.Session, manifest: inout Manifest
   )
@@ -72,6 +108,7 @@ public enum DemoResearch {
         let event = try JSONSerialization.jsonObject(with: bytes) as? [String: Any],
         event["schema"] as? String == page.schema, event["sessionId"] as? String == page.sessionId,
         let kind = event["kind"] as? String, let source = event["source"] as? String,
+        reviewed(event, kind: kind),
         [
           "session", "decision", "order", "fill", "account", "risk", "error", "protection",
           "market_label",
@@ -82,7 +119,11 @@ public enum DemoResearch {
       } else if kind == "market_label" {
         guard source == "okx_public_history_candles_1H" else { throw ClientError.mismatch }
       } else {
-        guard source == "local" || source == session.source.rawValue else {
+        guard source == "local" || source == session.source.rawValue,
+          source != "local" || !["fill", "account"].contains(kind),
+          source != "okx_demo" || ["account", "order", "fill", "protection"].contains(kind),
+          event["dataSource"] as? String != "fixture"
+        else {
           throw ClientError.mismatch
         }
       }
@@ -113,7 +154,7 @@ public enum DemoResearch {
       }
     #endif
     let temp = folder.appendingPathComponent(".autosali-" + UUID().uuidString)
-    let fd = open(temp.path, O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW, 0o600)
+    let fd = open(temp.path, O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW, mode_t(0o600))
     guard fd >= 0 else { throw ClientError.unavailable }
     let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
     defer { _ = unlink(temp.path) }

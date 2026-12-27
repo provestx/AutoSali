@@ -81,6 +81,9 @@ public struct DemoObservation: Decodable, Sendable {
   public struct Event: Decodable, Identifiable, Sendable {
     public struct Fact: Decodable, Sendable {
       public let label, value: String
+      public var isHeadline: Bool {
+        ["模型上涨概率", "预测性质", "规则结果", "市场标签"].contains(label)
+      }
     }
     public let id, at: Int
     public let originAt: Int?
@@ -154,7 +157,8 @@ public struct DemoObservation: Decodable, Sendable {
     }
     func valid(_ event: Event) -> Bool {
       guard event.id > 0, (session.startedAt...session.lastAt).contains(event.at),
-        event.source == session.source || event.source == .local,
+        event.source == session.source || (event.source == .local && session.source == .official),
+        event.source != .local || event.kind != .account,
         event.originAt.map({ $0 > 0 && $0 - (event.kind == .decision ? 3_600_000 : 0) <= at })
           ?? true
       else { return false }

@@ -3,13 +3,15 @@ import Foundation
 import XCTest
 
 final class DemoResearchTests: XCTestCase {
-  private static func page(_ first: Bool, session: String = "s1", source: String = "fixture") throws
+  private static func page(
+    _ first: Bool, session: String = "s1", source: String = "fixture", extra: String = ""
+  ) throws
     -> DemoObservation
   {
     let tag = String(repeating: "a", count: 64)
     let kind = first ? "decision" : "session"
     let line =
-      #"{"schema":"autosali.provmo.v1","sessionId":"\#(tag)","kind":"\#(kind)","source":"\#(source)"}"#
+      #"{"schema":"autosali.provmo.v1","sessionId":"\#(tag)","kind":"\#(kind)","source":"\#(source)"\#(extra)}"#
     var block: [String: Any] = [
       "schema": "autosali.provmo.v1", "sessionId": tag, "at": 110, "through": 9,
       "sha256": first
@@ -72,7 +74,7 @@ final class DemoResearchTests: XCTestCase {
   func testBadCursorFailureOrCrossSessionNeverLeavesPartialFile() async throws {
     let dir = try directory()
     let session = try XCTUnwrap(Self.page(true).session)
-    for choice in 0...3 {
+    for choice in 0...5 {
       do {
         _ = try await DemoResearch.save(
           session: session, to: dir.appendingPathComponent("test.jsonl")
@@ -84,7 +86,9 @@ final class DemoResearchTests: XCTestCase {
           case 0: throw ClientError.unavailable
           case 1: return try Self.page(true)
           case 2: return try Self.page(false, session: "s2")
-          default: return try Self.page(false, source: "okx_demo")
+          case 3: return try Self.page(false, source: "okx_demo")
+          case 4: return try Self.page(false, extra: #","uid":"notForExport""#)
+          default: return try Self.page(false, extra: #","reason":{"account":"hidden"}"#)
           }
         }
         XCTFail("不应生成文件")
