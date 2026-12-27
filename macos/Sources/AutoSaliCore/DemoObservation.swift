@@ -1,0 +1,172 @@
+import Foundation
+
+/// 独立于离线 Snapshot。只能查询本机已落账的事件，不能通过查询传入交易参数。
+public struct DemoObserveQuery: Encodable, Hashable, Sendable {
+  private let op = "demoObserve"
+  public let sessionId: String?
+  public let kind: DemoObservation.Kind?
+  public let before: Int?
+
+  public init(sessionId: String? = nil, kind: DemoObservation.Kind? = nil, before: Int? = nil) {
+    self.sessionId = sessionId
+    self.kind = kind
+    self.before = before
+  }
+
+  public func load(_ exchange: @escaping @Sendable (Data) throws -> Data) async throws
+    -> DemoObservation
+  {
+    struct Envelope: Decodable {
+      let ok: Bool
+      let observation: DemoObservation?
+    }
+    guard sessionId.map(DemoObservation.validID) ?? true,
+      before.map({ $0 > 0 && sessionId != nil }) ?? true
+    else { throw ClientError.mismatch }
+    return try await Task.detached(priority: .utility) {
+      var body = try JSONEncoder().encode(self)
+      body.append(10)
+      let reply = try JSONDecoder().decode(Envelope.self, from: exchange(body))
+      guard reply.ok, let result = reply.observation else { throw ClientError.unavailable }
+      return try result.checked(for: self)
+    }.value
+  }
+}
+
+public struct DemoObservation: Decodable, Sendable {
+  public enum Source: String, Decodable, Sendable {
+    case official = "okx_demo"
+    case fixture, local
+
+    public var title: String {
+      switch self {
+      case .official: return "欧易模拟盘回执"
+      case .fixture: return "离线测试数据"
+      case .local: return "本机记录"
+      }
+    }
+  }
+
+  public enum Kind: String, Codable, CaseIterable, Sendable {
+    case decision, order, fill, account, risk, session
+
+    public var title: String {
+      switch self {
+      case .decision: return "信号与决策"
+      case .order: return "委托"
+      case .fill: return "成交"
+      case .account: return "资金与持仓"
+      case .risk: return "风险与异常"
+      case .session: return "会话"
+      }
+    }
+  }
+
+  public struct Session: Decodable, Identifiable, Sendable {
+    public let id, status: String
+    public let source: Source
+    public let startedAt, lastAt: Int
+    public let model: String?
+  }
+
+  public struct Event: Decodable, Identifiable, Sendable {
+    public struct Fact: Decodable, Sendable {
+      public let label, value: String
+    }
+    public let id, at: Int
+    public let originAt: Int?
+    public let source: Source
+    public let kind: Kind
+    public let symbol, orderId, tradeId, quantity, price: String?
+    public let title, detail: String
+    public let facts: [Fact]
+
+    public func matches(_ text: String) -> Bool {
+      let term = text.trimmingCharacters(in: .whitespacesAndNewlines)
+      let values = [title, detail, symbol, orderId, tradeId].compactMap { $0 }
+      return term.isEmpty || values.contains { $0.localizedCaseInsensitiveContains(term) }
+        || facts.contains { $0.value.localizedCaseInsensitiveContains(term) }
+    }
+  }
+
+  public struct Position: Decodable, Identifiable, Sendable {
+    public let symbol, net: String
+    public let average, mark, upl: String?
+    public var id: String { symbol }
+  }
+
+  public struct Balance: Decodable, Identifiable, Sendable {
+    public let at: Int
+    public let equity, available, upl: String?
+    public var id: Int { at }
+    public var date: Date { Date(timeIntervalSince1970: Double(at) / 1000) }
+  }
+
+  public let schema, at: Int
+  public let mode: String
+  public let sessions: [Session]
+  public let sessionId: String?
+  public let curve: [Balance]
+  public let positions: [Position]?
+  public let positionsAt: Int?
+  public let decision: Event?
+  public let events: [Event]
+  public let more: Bool
+  public var session: Session? { sessions.first { $0.id == sessionId } }
+
+  fileprivate static func validID(_ id: String) -> Bool {
+    id.range(of: #"\A[a-zA-Z0-9_-]{1,64}\z"#, options: .regularExpression) != nil
+  }
+
+  public func checked(for query: DemoObserveQuery) throws -> Self {
+    func amount(_ value: String?) -> Bool {
+      guard let value else { return true }
+      return value.range(of: #"\A-?[0-9]{1,32}(?:\.[0-9]{1,32})?\z"#, options: .regularExpression)
+        != nil
+    }
+    guard schema == 1, mode == "demo", at > 0,
+      Set(sessions.map(\.id)).count == sessions.count,
+      sessions.allSatisfy({
+        Self.validID($0.id) && $0.startedAt > 0 && $0.lastAt >= $0.startedAt && $0.lastAt <= at
+      }), sessionId == (query.sessionId ?? sessions.first?.id)
+    else { throw ClientError.mismatch }
+    guard let session else {
+      guard sessionId == nil, sessions.isEmpty, events.isEmpty, decision == nil, curve.isEmpty,
+        positions == nil, positionsAt == nil, !more
+      else { throw ClientError.mismatch }
+      return self
+    }
+    func valid(_ event: Event) -> Bool {
+      guard event.id > 0, (session.startedAt...session.lastAt).contains(event.at),
+        event.source == session.source || event.source == .local,
+        event.originAt.map({ $0 > 0 && $0 <= at }) ?? true
+      else { return false }
+      if event.kind == .fill {
+        guard event.source != .local, event.symbol != nil, event.orderId != nil,
+          event.tradeId != nil, let size = event.quantity, let price = event.price
+        else { return false }
+        return amount(size) && amount(price) && (Double(size) ?? 0) > 0 && (Double(price) ?? 0) > 0
+      }
+      return true
+    }
+    guard session.source != .local || (positions == nil && curve.isEmpty),
+      (positions == nil) == (positionsAt == nil),
+      positionsAt.map({ $0 > 0 && $0 <= at }) ?? true,
+      Set((positions ?? []).map(\.symbol)).count == (positions ?? []).count,
+      (positions ?? []).allSatisfy({
+        amount($0.net) && amount($0.average) && amount($0.mark) && amount($0.upl)
+      }),
+      zip(curve, curve.dropFirst()).allSatisfy({ $0.at < $1.at }),
+      curve.allSatisfy({
+        $0.at > 0 && $0.at <= at && amount($0.equity) && amount($0.available) && amount($0.upl)
+      }),
+      decision.map({ $0.kind == .decision && valid($0) }) ?? true,
+      zip(events, events.dropFirst()).allSatisfy({ $0.id > $1.id }),
+      events.allSatisfy({ event in
+        valid(event) && (query.kind == nil || query.kind == event.kind)
+          && (query.before.map { event.id < $0 } ?? true)
+      }), !more || !events.isEmpty
+    else { throw ClientError.mismatch }
+    return self
+  }
+}
