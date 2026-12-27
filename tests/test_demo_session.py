@@ -52,6 +52,10 @@ class Refused(Rejected):
     kind = "rejected"
 
 
+class MissingOrder(Rejected):
+    kind = "not_found"
+
+
 class Halt(BaseException):
     """模拟在远端已经受理、客户端尚未写回时进程退出。"""
 
@@ -71,7 +75,12 @@ class Exchange:
         self.not_found = False
         self.on_place = None
         self.observation = sample()
-        self.verify_result = {"environment": "demo", "verified": True, "trade_permission": True}
+        self.verify_result = {
+            "source": "fixture",
+            "environment": "demo",
+            "verified": True,
+            "trade_permission": True,
+        }
 
     def verify(self):
         self.calls.append("verify")
@@ -145,7 +154,7 @@ class Exchange:
         self.calls.append("order")
         assert symbol == BTC
         if self.not_found:
-            raise Rejected(SECRET)
+            raise MissingOrder(SECRET)
         return self.orders[client_id]
 
     def fills(self, symbol, order_id=None):
@@ -290,6 +299,8 @@ def test_partial_cancel_protection_pause_and_reducing_exit(setup, side):
         assert partial["orders"][0]["state"] == "partially_filled"
         assert partial["fills"][0]["fillSz"] == "60"
         assert partial["fills"][0]["decisionId"] == started["decisions"][0]["decisionId"]
+        saved = records(setup.conn, "demo_checkpoint")[-1]["state"]["pending"]
+        assert {trade["source"] for trade in saved["trades"].values()} == {"fixture"}
         assert len(api.canceled) == 1 and partial["pending"]
         api.trades.append(dict(api.trades[0]))
         assert len(session.tick()["fills"]) == 1 and len(api.canceled) == 1
@@ -452,15 +463,62 @@ def test_recording_observation_fields_and_missing_values(setup):
     assert view["fills"][0]["decisionId"] == event["decisionId"]
 
 
-def test_permission_mismatch_cannot_be_overridden_by_start(setup, monkeypatch):
+@pytest.mark.parametrize(
+    "change",
+    [{"environment": "invalid"}, {"source": "okx_demo"}, {"trade_permission": False}],
+)
+def test_permission_mismatch_cannot_be_overridden_by_start(setup, monkeypatch, change):
     with pytest.raises(Rejected):
         replace(setup.binding, fixture=False)
-    setup.api.verify_result["environment"] = "invalid"
+    setup.api.verify_result.update(change)
     with pytest.raises(Rejected):
         setup.session.start(confirmed=True)
     assert setup.session.snapshot()["state"] == "blocked"
+    assert "start" not in setup.api.calls
     assert not setup.api.placed
     monkeypatch.setenv("AUTOSALI_ENV", "invalid")
     with pytest.raises(Rejected):
         setup.session.start(confirmed=True)
     assert not setup.api.placed
+
+
+def test_pause_during_decision_keeps_prediction_without_submission(setup, monkeypatch):
+    def interrupted():
+        setup.session.request_pause()
+        return setup.api.observation
+
+    monkeypatch.setattr(runtime, "_bind", lambda *_: replace(setup.binding, decision=interrupted))
+    view = setup.session.start(confirmed=True)
+    assert not setup.api.placed and view["decisions"][0]["result"] == "blocked"
+    assert "暂停" in view["decisions"][0]["reason"]
+    assert not view["orders"]
+
+
+def test_lost_lock_refuses_to_query_or_write_until_recovered(setup):
+    session, api = setup.session, setup.api
+    start = session.start(confirmed=True)
+    setup.conn.execute("SELECT pg_advisory_unlock_all()")
+    api.fill(0, "canceled")
+    with pytest.raises(Rejected, match="执行权"):
+        session.tick()
+    assert session.snapshot()["state"] == "blocked" and not session.snapshot()["verified"]
+    assert "order" not in api.calls and api.calls[-1] == "pause"
+    resumed = session.start(confirmed=True)
+    assert not resumed["pending"] and len(api.placed) == 1
+    assert resumed["orders"][0]["clOrdId"] == start["orders"][0]["clOrdId"]
+
+
+def test_mixed_receipt_source_or_older_update_never_settles(setup):
+    session, api = setup.session, setup.api
+    session.start(confirmed=True)
+    api.clock += 100
+    api.fill(40, "partially_filled")
+    assert session.tick()["pending"]
+    api.fill(0, "canceled")
+    row = api.orders[api.placed[0]["clOrdId"]]
+    row["uTime"] = str(api.clock - 1)
+    assert session.tick()["pending"]
+    row.update(uTime=str(api.clock), source="okx_demo")
+    assert session.tick()["pending"]
+    row.update(source="fixture")
+    assert not session.tick()["pending"] and len(api.placed) == 1

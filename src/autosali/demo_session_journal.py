@@ -33,6 +33,10 @@ CHECKPOINT = "demo_checkpoint"
 LOCK = 5736155
 
 
+class LostControl(Rejected):
+    """此连接已不能安全写入检查点，也不能通过它再记一条故障记录。"""
+
+
 class Journal:
     """只在会话专用的自动提交连接上运行，写意图须先于网络操作独立提交。"""
 
@@ -44,8 +48,12 @@ class Journal:
         self.owned = False
 
     def _idle(self):
-        if not self.conn.autocommit or self.conn.info.transaction_status != TransactionStatus.IDLE:
-            raise Rejected("模拟会话须使用独立的自动提交连接")
+        if (
+            self.conn.closed
+            or not self.conn.autocommit
+            or self.conn.info.transaction_status != TransactionStatus.IDLE
+        ):
+            raise LostControl("模拟会话须使用独立的自动提交连接")
 
     def _held(self):
         return self.conn.execute(
@@ -93,7 +101,7 @@ class Journal:
     def check(self):
         self._idle()
         if not self.owned or not self._held():
-            raise Rejected("已失去模拟会话执行权")
+            raise LostControl("已失去模拟会话执行权")
 
     def record(self, at_ms: int, state: dict, *events: dict):
         self.check()

@@ -30,12 +30,15 @@ class Account:
     stops: list[dict] = field(repr=False)
 
     @classmethod
-    def read(cls, api, clock):
+    def read(cls, api, clock, source):
         balances = api.balance()
         rows = objects(api.positions())
         orders = objects(api.open_orders())
         stops = objects(api.stops())
         now = clock()
+        for record in (balances, *rows, *orders, *stops):
+            if record.get("source", "fixture") != source:
+                raise Rejected("账户快照的来源与会话不一致")
         actual = {}
         for row in rows:
             symbol = check_symbol(row.get("instId"))
@@ -209,9 +212,11 @@ def order_event(pending: dict, state: str, *, remote=False) -> dict:
     }
 
 
-def reconcile(pending: dict, result: Receipt, account: Account, holding: dict | None):
+def reconcile(pending: dict, result: Receipt, account: Account, holding: dict | None, source: str):
     """只在成交全集、实际净仓及挂单同时匹配后才认领。旧成交字段不可改写。"""
     order = restore(pending)
+    if pending["state"] in ("live", "partially_filled") and result.at_ms < pending["updatedAt"]:
+        raise Rejected("委托更新时间倒退，须核实最新状态")
     base = number(holding["net"], signed=True) if holding else ZERO
     if order.reduce_only != bool(holding) or (
         holding
@@ -240,7 +245,7 @@ def reconcile(pending: dict, result: Receipt, account: Account, holding: dict | 
     trades = {
         t.trade_id: {
             "kind": "fill",
-            "source": "okx_demo",
+            "source": source,
             "decisionId": pending["decisionId"],
             "instId": order.symbol,
             "ordId": result.order_id,

@@ -9,14 +9,14 @@ import hashlib
 from collections.abc import Callable
 from contextlib import ExitStack
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from threading import Event, RLock
 from uuid import uuid4
 
 import psycopg
 
-from .demo_session_journal import Journal
+from .demo_session_journal import Journal, LostControl
 from .demo_session_labels import mature_labels
 from .demo_session_orders import (
     QUOTE_MS,
@@ -62,6 +62,17 @@ class _Binding:
     @property
     def source(self):
         return "fixture" if self.fixture else "okx_demo"
+
+    def validate(self, proof):
+        if (
+            proof.get("environment") != "demo"
+            or proof.get("source") != self.source
+            or proof.get("verified") is not True
+            or proof.get("trade_permission") is not True
+            or type(proof.get("at_ms")) is not int
+            or abs(proof["at_ms"] - now_ms()) >= 30_000
+        ):
+            raise Rejected("模拟盘来源、身份、时钟或权限不符")
 
 
 def _bind(stack: ExitStack, keys: DemoKeys | None, home: Path) -> _Binding:
@@ -177,6 +188,11 @@ class DemoSession:
             self._active.set()
             try:
                 binding = self._binding = _bind(self._stack, self._keys, self._home or data_home())
+                # 适配器决定传输来源。模拟服务联测从第一条事件起就必须标成夹具。
+                proof = binding.api.verify()
+                if proof.get("source") == "fixture" and not binding.fixture:
+                    binding = self._binding = replace(binding, fixture=True)
+                binding.validate(proof)
                 self._journal = Journal(self._conn, binding.account, fixture=binding.fixture)
                 previous = self._journal.acquire()
                 self._stack.callback(self._journal.release)
@@ -198,15 +214,11 @@ class DemoSession:
                 }
                 self._status("recovering", "正在核对模拟专户与上次会话的未决委托")
                 # 0.1 的研究清单无模拟委托权限。只有隔离的测试替身领取测试执行权。
-                proof = binding.executor.start() if binding.executor else binding.api.verify()
-                if (
-                    proof.get("environment") != "demo"
-                    or proof.get("verified") is not True
-                    or proof.get("trade_permission") is not True
-                    or type(proof.get("at_ms")) is not int
-                    or abs(proof["at_ms"] - now_ms()) >= 30_000
-                ):
-                    raise Rejected("模拟盘身份、时钟或权限不符")
+                if self._active.is_set() and binding.executor:
+                    proof = binding.executor.start()
+                    binding.validate(proof)
+                if not self._active.is_set():
+                    return self.pause()
                 self._offset = proof["at_ms"] - now_ms()
                 self._view = {
                     **self._view,
@@ -228,7 +240,7 @@ class DemoSession:
         else:
             protection = None
         self._view = {**self._view, "protection": protection}
-        self._save({"kind": "account", "source": "okx_demo", **current})
+        self._save({"kind": "account", "source": self._binding.source, **current})
 
     def _check(self):
         check_environment()
@@ -249,6 +261,7 @@ class DemoSession:
         self._check()
         try:
             row = self._binding.executor.place(deepcopy(pending["body"]))
+            self._source(row)
             oid = accepted(row, pending["body"]["clOrdId"])
         except Exception as error:  # noqa: BLE001  发出后未经核实的异常一律按未知处理。
             if getattr(error, "unknown", None) is False and getattr(error, "kind", None) in (
@@ -275,22 +288,31 @@ class DemoSession:
             updated["updatedAt"] = timestamp(row["ts"])
         self._save(order_event(updated, "accepted", remote=True), pending=updated)
 
+    def _source(self, row):
+        if row.get("source", "fixture") != self._binding.source:
+            raise Rejected("回执来源与会话不符")
+
     def _lookup(self, pending):
         api = self._binding.api
         order = restore(pending)
         try:
             detail = api.order(order.symbol, order.client_id)
         except INVALID_DATA as error:
-            if getattr(error, "kind", "not_found") != "not_found":
+            if getattr(error, "kind", None) != "not_found":
                 raise
             # 即使暂时查不到委托也核查成交，但不凭空列表或持仓推断终态。
             api.fills(order.symbol, order.exchange_id or None)
             return None
+        self._source(detail)
         fills = api.fills(order.symbol, detail["ordId"])
+        for trade in fills:
+            self._source(trade)
         return receipt(order, detail, fills, self._now(), number(pending["accFillSz"]))
 
     def _settle(self, pending, evidence, account):
-        updated, holding, events = reconcile(pending, evidence, account, self._state["holding"])
+        updated, holding, events = reconcile(
+            pending, evidence, account, self._state["holding"], self._binding.source
+        )
         if events:
             self._save(*events, pending=updated, holding=holding)
         if updated is None:
@@ -312,6 +334,7 @@ class DemoSession:
             self._check()
             body = updated["body"]
             row = self._binding.executor.cancel(body["instId"], body["clOrdId"])
+            self._source(row)
             if accepted(row, body["clOrdId"]) != updated["ordId"]:
                 raise Rejected("撤单回执与原单不符")
             self._save({"kind": "risk", "reason": "撤余请求已受理，等待委托终态"})
@@ -380,6 +403,10 @@ class DemoSession:
             return
         if signal.at_ms <= self._state["lastSignal"]:
             return
+        if not self._active.is_set():
+            event.update(result="blocked", reason="预测期间已暂停，未提交委托")
+            self._save(event, lastSignal=signal.at_ms)
+            return
         if not decision.proposal:
             event.update(result="hold", reason=decision.reason)
             self._save(event, lastSignal=signal.at_ms)
@@ -423,7 +450,7 @@ class DemoSession:
                 self._journal.check()
                 pending = self._state["pending"]
                 evidence = self._lookup(pending) if pending else None
-                account = Account.read(self._binding.api, self._now)
+                account = Account.read(self._binding.api, self._now, self._binding.source)
                 if pending and evidence:
                     self._settle(pending, evidence, account)
                 self._account(account)
@@ -449,11 +476,16 @@ class DemoSession:
                             self._status("running", "对账通过，模拟会话已启动")
                         if not pending:
                             self._decide(account)
-            except psycopg.Error:
-                self._active.clear()
-                self._view = {**self._view, "state": "blocked", "reason": ACCOUNT_ERROR}
+            except (psycopg.Error, LostControl):
+                self.request_pause()
+                self._view = {
+                    **self._view,
+                    "state": "blocked",
+                    "verified": False,
+                    "reason": ACCOUNT_ERROR,
+                }
                 self._release()
-                raise Rejected("模拟会话失去数据库连接，已停止执行") from None
+                raise Rejected("模拟会话失去数据库连接或执行权，已停止执行") from None
             except (*INVALID_DATA, RuntimeError):
                 reason = UNRESOLVED if self._state["pending"] else ACCOUNT_ERROR
                 self._block(reason)
