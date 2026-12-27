@@ -134,6 +134,9 @@
   struct ConsoleView: View {
     @EnvironmentObject var model: ConsoleModel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private var version: String {
+      Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "开发版"
+    }
     #if AUTOSALI_MAC_CHECK
       @Environment(\.colorScheme) private var renderedScheme
     #endif
@@ -160,10 +163,12 @@
                   endPoint: .bottomTrailing), in: RoundedRectangle(cornerRadius: 11))
             VStack(alignment: .leading, spacing: 3) {
               Text("AutoSali").font(.system(size: 19, weight: .bold, design: .rounded))
-              Text("全球站  /  0.5.4").font(.caption).foregroundStyle(.secondary)
+              Text("全球站  /  " + version).font(.caption).foregroundStyle(.secondary)
             }
             Spacer()
-          }.padding(18)
+          }.padding(16)
+            .overlay { WindowDragHandle().accessibilityHidden(true) }
+            .help("拖动此处移动窗口")
           List(selection: $model.page) {
             Section("监测") {
               ForEach([Page.overview, .pool, .orders, .risk]) { item in

@@ -2,7 +2,20 @@ import AutoSaliCore
 import Foundation
 
 #if os(macOS)
+  import AppKit
   import SwiftUI
+
+  /// 用原生窗口拖动保留跨屏操作。只覆盖标识和留白，不拦截按钮、表格或输入框。
+  struct WindowDragHandle: NSViewRepresentable {
+    final class Handle: NSView {
+      override func mouseDown(with event: NSEvent) {
+        window?.performDrag(with: event)
+      }
+    }
+
+    func makeNSView(context: Context) -> Handle { Handle() }
+    func updateNSView(_ view: Handle, context: Context) {}
+  }
 
   @main
   struct AutoSaliApp: App {
@@ -27,6 +40,8 @@ import Foundation
           }
           CommandMenu("运行") {
             Button("刷新状态") { Task { await model.refresh() } }.keyboardShortcut("r")
+            Divider()
+            Button("将窗口移到屏幕中央") { NSApp.mainWindow?.center() }
           }
         }
     }
