@@ -82,7 +82,8 @@
           }
           request.offer = offer
           title = "安装 " + name + " " + offer.version + "？"
-          detail = "已核对 GitHub 发布来源。确认后将自动下载，校验 SHA-256 和兼容性。\n" + policy
+          let summary = isApp ? (info.softwareSummary.map { $0 + "\n" } ?? "") : ""
+          detail = summary + "确认后将复核 GitHub 发布来源、完整包 SHA-256 和兼容性。\n" + policy
         }
       case "locate":
         request.file = file?.path
@@ -122,7 +123,7 @@
             offers[action.channel] = nil
           }
           if action.op == "install" && reply.ok != true && action.file == nil {
-            offers[action.channel] = nil
+            offers[action.channel] = reply.canRetryDownload(action) ? action.offer : nil
           }
           if info?.damaged == true && reply.ok == true {
             failed = true
@@ -187,7 +188,9 @@
             HStack {
               VStack(alignment: .leading, spacing: 5) {
                 Text((newer ? "发现新版  " : "仓库版本  ") + offer.version).fontWeight(.medium)
-                if let bytes = offer.bytes {
+                if software && newer, let summary = desk.info?.softwareSummary {
+                  Text(summary).font(.caption).fixedSize(horizontal: false, vertical: true)
+                } else if let bytes = offer.bytes {
                   Text("安装包 " + String(bytes) + " 字节").font(.caption)
                 }
                 Text(offer.commit).font(.caption.monospaced()).textSelection(.enabled)

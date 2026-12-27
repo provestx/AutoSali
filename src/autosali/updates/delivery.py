@@ -4,7 +4,6 @@ import os
 import re
 import subprocess
 import tempfile
-import tomllib
 from pathlib import Path
 
 import httpx
@@ -12,10 +11,20 @@ import httpx
 from autosali.settings import Rejected
 
 from . import github_cli
-from .archive import RESEARCH_PREFIX, write
+from .archive import package
+from .incremental import SOURCE, SoftwarePlan, read_objects, software_tree, software_version
 from .model_source import REPO, ModelSource
-from .payload import MAX, PIN, decode, model, require, safe_name, sha, version
-from .reads import CHANGED, InterruptedRead, ReadBudget, ReadError, check_status, command_failure
+from .payload import MAX, PIN, decode, model, require, sha, version
+from .reads import (
+    ACCESS,
+    CHANGED,
+    InterruptedRead,
+    PartialUnsupported,
+    ReadBudget,
+    ReadError,
+    check_status,
+    command_failure,
+)
 
 REMOTE = {
     "software": "https://github.com/provestx/AutoSali.git",
@@ -42,13 +51,17 @@ def github_main(channel, reads=None):
         with httpx.stream(
             "GET", f"https://api.github.com/{endpoint}", timeout=timeout, follow_redirects=False
         ) as reply:
+            if channel == "software":
+                check_status(reply.status_code, reply.headers)
             if reply.status_code in (401, 403, 404, 429) and "retry-after" not in reply.headers:
                 if channel == "model":
                     raise AccessRequired("ProvMO 需要本机授权")
                 gh = github_cli.executable()
                 if gh:
                     return None
-            check_status(reply.status_code, reply.headers)
+                raise ReadError(ACCESS)
+            if channel == "model":
+                check_status(reply.status_code, reply.headers)
             require(reply.status_code == 200, error)
             data = bytearray()
             for block in reply.iter_bytes(16384):
@@ -111,21 +124,22 @@ def verify_main(channel, commit, tree, reads=None):
     )
 
 
-def software_index(git, latest, commit):
+def software_index(git, latest, commit, *, fetched=False, partial=True):
     """发布者打包后才生成附注标签，避免把包含提交号的 ZIP 摘要写回同一个提交。"""
     tag = f"v{latest}"
     ref = "refs/tags/" + tag
     error = "软件发布摘要缺失或与当前提交不符，请稍后重新检查"
     try:
-        git(
-            "fetch",
-            "--quiet",
-            "--no-tags",
-            "--depth=1",
-            "--filter=blob:none",
-            "origin",
-            f"{ref}:{ref}",
-        )
+        if not fetched:
+            git(
+                "fetch",
+                "--quiet",
+                "--no-tags",
+                "--depth=1",
+                *(["--filter=blob:none"] if partial else []),
+                "origin",
+                f"{ref}:{ref}",
+            )
         require(
             git("cat-file", "-t", ref) == b"tag\n" and int(git("cat-file", "-s", ref)) <= 4096,
             error,
@@ -226,10 +240,23 @@ def verify_model_access(*, progress=None):
     return _authenticated_model(ReadBudget(progress), probe=True)
 
 
-def fetch(channel, requested=None, *, progress=None):
+def fetch(channel, requested=None, *, progress=None, plan=None):
     """先检查版本。用户明确选择后单独请求该版本，拒绝检查后换包。"""
     require(channel in BRANCH)
     reads = ReadBudget(progress)
+    plan = plan or SoftwarePlan()
+    try:
+        return _fetch(channel, requested, reads, plan, partial=True)
+    except PartialUnsupported:
+        if channel != "software":
+            raise
+        # 完整重读使用新的空仓库，同一时间预算和原确认记录。不对任何校验失败降级。
+        if progress:
+            progress("Git 不支持增量，正在重新核对并完整读取发布版本")
+        return _fetch(channel, requested, reads, plan, partial=False)
+
+
+def _fetch(channel, requested, reads, plan, *, partial):
     if channel == "model":
         try:
             head = verified_commit(github_main(channel, reads))
@@ -238,7 +265,8 @@ def fetch(channel, requested=None, *, progress=None):
     with tempfile.TemporaryDirectory(prefix="autosali-fetch-") as folder:
         root = Path(folder)
 
-        def git(*args):
+        def git(*args, data=None):
+            nonlocal partial
             # HTTPS 认证交给本机 Git 和已配置的钥匙串助手。绝不接收用户输入的远端或凭证。
             keep = {
                 "HOME",
@@ -263,7 +291,7 @@ def fetch(channel, requested=None, *, progress=None):
             )
 
             def run(timeout):
-                return subprocess.run(
+                result = subprocess.run(
                     [
                         "git",
                         "-c",
@@ -274,19 +302,27 @@ def fetch(channel, requested=None, *, progress=None):
                         "http.followRedirects=false",
                         "-c",
                         "http.sslVerify=true",
+                        # 只请求清单列明的对象，不把浅克隆的提交误报为已有全部内容。
+                        *(
+                            ["-c", "fetch.negotiationAlgorithm=noop"]
+                            if "--no-write-fetch-head" in args
+                            else []
+                        ),
                         *args,
                     ],
                     cwd=root,
                     env=env,
-                    stdin=subprocess.DEVNULL,
+                    stdin=subprocess.DEVNULL if data is None else None,
+                    input=data,
                     capture_output=True,
                     timeout=timeout,
                     check=True,
-                ).stdout
+                )
+                return result
 
-            # 仅 fetch 和可能按需读取远端对象的 cat-file 使用网络重试。
+            # 只重试读请求，禁止重试备份或安装。
             # 所有 Git 操作都限定于本次临时裸库，无工作副本或远端写入。
-            if args[0] in ("fetch", "cat-file"):
+            if args[0] in ("fetch", "cat-file", "ls-remote"):
 
                 def read_remote(timeout):
                     try:
@@ -294,15 +330,27 @@ def fetch(channel, requested=None, *, progress=None):
                     except subprocess.CalledProcessError as exc:
                         command_failure(exc)
 
-                return reads.read(read_remote, timeout=90)
+                result = reads.read(read_remote, timeout=30 if channel == "software" else 90)
+                if b"filtering not recognized by server" in (result.stderr or b""):
+                    partial = False
+                return result.stdout
             try:
-                return run(reads.remaining())
+                return run(reads.remaining()).stdout
             except (OSError, subprocess.SubprocessError):
                 raise ReadError("无法在临时目录读取 Git 文件，请核对本机 Git 和可用空间") from None
 
         git("init", "--bare", "-q")
         git("remote", "add", "origin", REMOTE[channel])
-        options = ["--filter=blob:none"] if channel == "model" or requested is None else []
+        installing = channel == "software" and requested is not None
+        tags = []
+        if installing:
+            latest = requested["version"]
+            version(latest)
+            require(len(latest.split(".")) == 3, "软件版本格式不兼容")
+            ref = "refs/tags/v" + latest
+            tags.append(f"{ref}:{ref}")
+            partial = partial and bool(plan.files)
+        options = ["--filter=blob:none"] if partial else []
         git(
             "fetch",
             "--quiet",
@@ -311,6 +359,7 @@ def fetch(channel, requested=None, *, progress=None):
             *options,
             "origin",
             "refs/heads/" + BRANCH[channel],
+            *tags,
         )
         commit = git("rev-parse", "FETCH_HEAD").decode().strip()
         require(re.fullmatch("[0-9a-f]{40}", commit))
@@ -323,6 +372,14 @@ def fetch(channel, requested=None, *, progress=None):
         def finish(value):
             if reads.retries:
                 verify_main(channel, commit, tree, reads)
+                if channel == "software":
+                    ref = "refs/tags/v" + latest
+                    oid = git("rev-parse", ref).strip()
+                    require(
+                        git("ls-remote", "--refs", "origin", ref)
+                        == oid + b"\t" + ref.encode() + b"\n",
+                        CHANGED,
+                    )
             return value
 
         def blob(path, limit):
@@ -344,46 +401,37 @@ def fetch(channel, requested=None, *, progress=None):
             raw = blob(f"releases/ProvMO-{offer['version']}.zip", offer["bytes"])
             return finish(_checked_zip(raw, offer))
 
-        spec = tomllib.loads(blob("pyproject.toml", 128 * 1024).decode())
-        require(spec["project"]["name"] == "autosali", "远程产品标识不匹配")
-        latest = spec["project"]["version"]
-        version(latest)
-        require(len(latest.split(".")) == 3, "软件版本格式不兼容")
-        index = software_index(git, latest, commit)
+        if not installing:
+            latest = software_version(blob("pyproject.toml", 128 * 1024))
+            version(latest)
+            require(len(latest.split(".")) == 3, "软件版本格式不兼容")
+        index = software_index(git, latest, commit, fetched=installing, partial=partial)
         offer = {
             "version": latest,
             "commit": commit,
             "digest": index["sha256"],
             "bytes": index["bytes"],
         }
+        if installing:
+            _unchanged(requested, offer)
+        objects = software_tree(git, commit)
+        plan.compare(objects, offer)
+        if not partial and plan.files:
+            plan.summary = f"当前 Git 不支持按文件下载，改用完整包校验（{offer['bytes']:,} 字节）"
         if requested is None:
             return finish(offer)
-        _unchanged(requested, offer)
-
-        # 只使用已安装的打包逻辑。远端文件当成字节读取，不导入远程模块。
-        items = {}
-        total = 0
-        # ls-tree 不支持排除路径表达式。先按根目录分流，再对软件检查条目上限。
-        rows = [
-            row
-            for row in git("ls-tree", "-r", "-z", "-l", commit).split(b"\0")[:-1]
-            if not row.partition(b"\t")[2].startswith(RESEARCH_PREFIX.encode())
-        ]
-        require(0 < len(rows) < 1024)
-        for row in rows:
-            header, path = row.decode().split("\t", 1)
-            mode, kind, oid, size = header.split()
-            safe_name(path)
-            require(
-                mode in ("100644", "100755")
-                and kind == "blob"
-                and path not in ("SOURCE_COMMIT.txt", "SHA256SUMS")
-            )
-            total += int(size)
-            require(total < MAX and int(size) < MAX // 2)
-            items[path] = git("cat-file", "blob", oid)
-        items["SOURCE_COMMIT.txt"] = (commit + "\n").encode()
-        raw = write(root, "AutoSali-" + latest, items).read_bytes()
+        if reads.progress:
+            reads.progress(plan.summary)
+        if partial:
+            wanted = sorted({oid for name, oid in objects.items() if name not in plan.reused})
+            if wanted:
+                git("fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "origin", *wanted)
+        items = read_objects(git, objects, plan.reused if partial else {})
+        require(software_version(items["pyproject.toml"]) == latest, "软件版本与发布摘要不符")
+        if reads.progress:
+            reads.progress("正在复核签名文件树和完整软件包 SHA-256")
+        items[SOURCE] = (commit + "\n").encode()
+        raw = package("AutoSali-" + latest, items)
         require(
             len(raw) == offer["bytes"] and sha(raw) == offer["digest"], "软件包与发布摘要不一致"
         )

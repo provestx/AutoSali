@@ -48,6 +48,7 @@ public struct UpdateStatus: Decodable, Sendable {
   }
   public let software: String
   public let installed, installedPath, previousSoftware, modelPath: String?
+  public let softwareSummary: String?
   public let model, previousModel: ProvMO?
   public let events: [Entry]
   public let running, canRevertModel: Bool
@@ -60,9 +61,17 @@ public struct UpdateStatus: Decodable, Sendable {
 
 public struct UpdateReply: Decodable, Sendable {
   public let ok: Bool?
+  public let retryable: Bool?
   public let step, message: String?
   public let state: UpdateStatus?
   public let offer: Offer?
+
+  public func canRetryDownload(_ request: UpdateRequest) -> Bool {
+    guard ok == false, retryable == true, request.channel == .software,
+      request.op == "install", request.file == nil, request.confirmed,
+      let state, let offer = request.offer else { return false }
+    return offer.canInstall(.software, on: state)
+  }
 }
 
 /// 只调用已安装的本地 Python。命令固定，系统路径和用户数据以结构化输入传入。
