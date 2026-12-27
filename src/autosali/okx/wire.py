@@ -1,4 +1,4 @@
-"""白名单请求与严格解码。凭证只在发送已签名的私有 GET 时接触请求。"""
+"""模拟盘白名单读请求与签名。Reader 只发 GET，交易请求由独立会话管理。"""
 
 import base64
 import hmac
@@ -37,6 +37,7 @@ class Endpoint(Enum):
     PRODUCTS = "account/instruments"
     LEVERAGE = "account/leverage-info"
     POSITIONS = "account/positions"
+    ORDER = "trade/order"
     ORDERS = "trade/orders-pending"
     ALGOS = "trade/orders-algo-pending"
     FILLS = "trade/fills"
@@ -98,9 +99,17 @@ class DemoKeys:
     passphrase: str
 
     def __post_init__(self):
-        if not UID.fullmatch(self.uid) or not all(
-            s.isascii() and s.isprintable() and s.strip() == s and s
-            for s in (self.key, self.secret, self.passphrase)
+        if (
+            not isinstance(self.uid, str)
+            or not UID.fullmatch(self.uid)
+            or not all(
+                isinstance(s, str)
+                and s.isascii()
+                and s.isprintable()
+                and s.strip() == s
+                and 0 < len(s) <= 512
+                for s in (self.key, self.secret, self.passphrase)
+            )
         ):
             raise Rejected("模拟专户 UID 或凭证缺失、格式不符")
 
@@ -113,8 +122,10 @@ class DemoKeys:
         values = group("DEMO_", fields)
         return cls(*(values.get(part, "") for part in fields))
 
-    def signature(self, stamp: str, target: bytes) -> str:
-        raw = stamp.encode("ascii") + b"GET" + target
+    def signature(self, stamp: str, target: bytes, *, body: bytes = b"") -> str:
+        if body and target not in (b"/api/v5/trade/order", b"/api/v5/trade/cancel-order"):
+            raise Rejected("禁止签署其他模拟写入")
+        raw = stamp.encode("ascii") + (b"POST" if body else b"GET") + target + body
         return base64.b64encode(hmac.digest(self.secret.encode(), raw, "sha256")).decode("ascii")
 
 
@@ -178,16 +189,26 @@ class Reader:
                 }
             )
         response = self.client.send(request, auth=None, follow_redirects=False)
-        response.raise_for_status()
-        obj = response.json()
-        if not isinstance(obj, dict) or obj.get("code") != "0":
-            code = obj.get("code") if isinstance(obj, dict) else None
-            if code == "50101":
-                raise Rejected("密钥与模拟环境不匹配，禁止切换站点")
-            if code == "50102":
-                raise Rejected("交易所拒绝签名时间，请重新校时")
-            if code == "50011":
-                raise Rejected("交易所限频，请稍后重试")
+        return self._decode(response)
+
+    def _decode(self, response: httpx.Response) -> list:
+        # 欧易在 HTTP 400/401 中也会给出业务码。保留公开行情下载器对 429/5xx 的处理。
+        if response.status_code not in (200, 400, 401):
+            response.raise_for_status()
+        try:
+            obj = response.json()
+        except (ValueError, RecursionError):
+            raise Rejected("交易所返回内容无法核实") from None
+        code = obj.get("code") if isinstance(obj, dict) else None
+        if code == "50101":
+            raise Rejected("密钥与模拟环境不匹配，禁止切换站点")
+        if code == "50102":
+            raise Rejected("交易所拒绝签名时间，请重新校时")
+        if code == "50004":
+            raise Rejected("交易所请求超时，结果待核实")
+        if code == "50011":
+            raise Rejected("交易所限频，请稍后重试")
+        if response.status_code != 200 or code != "0":
             raise Rejected("交易所未返回成功状态")
         if not isinstance(obj.get("data"), list):
             raise Rejected("接口缺少数据列表")

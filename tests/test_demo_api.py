@@ -1,0 +1,552 @@
+"""只用内存传输和内存钥匙串，覆盖后台会话使用的同一个入口。"""
+
+import base64
+import hmac
+import json
+from concurrent.futures import ThreadPoolExecutor
+from decimal import Decimal
+from functools import partial
+from unittest.mock import Mock
+
+import httpx
+import pytest
+from test_account import BTC, CONFIG, DETAIL, KEYS, swap
+from test_contracts import opening
+
+from autosali import demo_vault, vault
+from autosali.ledger.types import Order
+from autosali.models import Side
+from autosali.okx.contracts import order_shape
+from autosali.okx.demo import DemoAPI, DemoError, DemoKeys
+from autosali.okx.wire import Rejected, now_ms
+
+ENTRY = order_shape(opening(Side.LONG))
+CLIENT = ENTRY["clOrdId"]
+ACK = {"clOrdId": CLIENT, "ordId": "82", "sCode": "0"}
+POSITION = {
+    "instType": "SWAP",
+    "instId": BTC,
+    "posSide": "net",
+    "mgnMode": "isolated",
+    "pos": "60",
+    "avgPx": "99",
+    "upl": "1",
+}
+ORDER = {
+    **ENTRY,
+    "instType": "SWAP",
+    "ordId": "82",
+    "reduceOnly": "false",
+    "state": "canceled",
+    "accFillSz": "60",
+    "uTime": "1000",
+}
+FILL = {
+    "instType": "SWAP",
+    "instId": BTC,
+    "clOrdId": CLIENT,
+    "ordId": "82",
+    "billId": "100",
+    "tradeId": "41",
+    "posSide": "net",
+    "side": "buy",
+    "fee": "-0.001",
+    "feeCcy": "USDT",
+    "fillPnl": "0",
+    "fillPx": "99",
+    "fillSz": "60",
+    "fillTime": "999",
+}
+
+
+def response(rows=None, code="0", status=200, **fields):
+    return httpx.Response(status, json={"code": code, "data": rows, **fields})
+
+
+class Exchange:
+    def __init__(self):
+        self.paths = []
+        self.posts = []
+        self.data = {
+            "account/config": [dict(CONFIG, perm="read_only,trade")],
+            "account/balance": [{"details": [DETAIL]}],
+            "public/instruments": [swap()],
+            "account/instruments": [swap()],
+            "account/leverage-info": [
+                {"instId": BTC, "mgnMode": "isolated", "posSide": "net", "lever": "2"}
+            ],
+            "account/positions": [],
+            "trade/orders-pending": [],
+            "trade/orders-algo-pending": [],
+            "trade/fills": [FILL, FILL],
+            "trade/order": [ORDER],
+        }
+        self.post = lambda request: response([ACK])
+        self.transport = httpx.MockTransport(self.send)
+
+    def send(self, request):
+        assert request.url.scheme == "https" and request.url.host == "openapi.okx.com"
+        assert request.url.path.startswith("/api/v5/")
+        assert request.headers.get_list("x-simulated-trading") == ["1"]
+        assert "cookie" not in request.headers and "authorization" not in request.headers
+        path = request.url.path.removeprefix("/api/v5/")
+        self.paths.append(path)
+        if path.startswith("public/"):
+            assert not any(key.startswith("ok-access") for key in request.headers)
+            if path == "public/time" and path not in self.data:
+                return response([{"ts": str(now_ms())}])
+        else:
+            headers = request.headers
+            assert headers["OK-ACCESS-KEY"] == KEYS.key
+            assert headers["OK-ACCESS-PASSPHRASE"] == KEYS.passphrase
+            stamp = headers["OK-ACCESS-TIMESTAMP"]
+            assert len(stamp) == 24 and stamp.endswith("Z")
+            payload = (stamp + request.method).encode() + request.url.raw_path + request.content
+            expected = base64.b64encode(hmac.digest(KEYS.secret.encode(), payload, "sha256"))
+            assert headers["OK-ACCESS-SIGN"] == expected.decode()
+        if request.method == "POST":
+            assert path in ("trade/order", "trade/cancel-order")
+            assert request.headers["Content-Type"] == "application/json"
+            assert not request.url.query
+            self.posts.append((path, json.loads(request.content)))
+            return self.post(request)
+        assert request.method == "GET" and not request.content
+        item = self.data[path]
+        if callable(item):
+            return item(request)
+        return response(item)
+
+    def api(self):
+        return DemoAPI(KEYS, transport=self.transport)
+
+
+@pytest.fixture
+def exchange(monkeypatch):
+    def disallow_network(*args, **kwargs):
+        pytest.fail("模拟交易测试禁止访问网络")
+
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", disallow_network)
+    return Exchange()
+
+
+def test_default_pause_verify_and_manual_start(exchange):
+    with exchange.api() as api:
+        with pytest.raises(DemoError, match="启动"):
+            api.place(ENTRY)
+        assert not exchange.paths
+        summary = api.verify()
+        assert summary["environment"] == "demo" and summary["trade_permission"] is True
+        assert exchange.paths == ["public/time", "account/config", "account/balance"]
+        assert all(item not in str(summary) for item in (KEYS.key, KEYS.secret, KEYS.passphrase))
+        with pytest.raises(DemoError, match="启动"):
+            api.place(ENTRY)
+        api.start()
+        assert api.place(ENTRY) == ACK
+        assert api.order(BTC, CLIENT) == ORDER
+        assert api.fills(BTC, "82") == [FILL]
+        exchange.data["account/positions"] = [POSITION]
+        assert api.positions() == api.positions(BTC) == [POSITION]
+        assert api.balance() == {"details": [DETAIL]}
+        api.pause()
+        with pytest.raises(DemoError, match="启动"):
+            api.cancel(BTC, CLIENT)
+        assert api.order(BTC, CLIENT)["state"] == "canceled"
+    with pytest.raises(DemoError, match="关闭"):
+        api.start()
+    assert exchange.posts == [("trade/order", ENTRY)]
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["AUTOSALI_ENV", "AUTOOKX_ENV", "AUTOSALI_LIVE_KEY", "AUTOOKX_BASE_URL", "AUTOSALI_WS_URL"],
+)
+def test_defend_environment_before_each_request(exchange, monkeypatch, name):
+    with exchange.api() as api:
+        api.start()
+        monkeypatch.setenv(name, "live")
+        with pytest.raises(DemoError) as error:
+            api.place(ENTRY)
+        assert error.value.kind == "environment"
+        monkeypatch.delenv(name)
+        with pytest.raises(DemoError, match="启动"):
+            api.place(ENTRY)
+        with pytest.raises(Rejected):
+            KEYS.signature("stamp", b"/api/v5/asset/withdrawal", body=b"{}")
+        assert not exchange.posts
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"uid": "987"},
+        {"mainUid": KEYS.uid},
+        {"type": "0"},
+        {"perm": "read_only"},
+        {"perm": "read_only,trade,withdraw"},
+        {"perm": "read_only,trade,extension"},
+        {"perm": "trade"},
+        {"acctLv": "1"},
+        {"posMode": "long_short_mode"},
+        {"roleType": "1"},
+        {"autoLoan": True},
+    ],
+)
+def test_identity_rechecked_and_failure_disarms(exchange, overrides):
+    with exchange.api() as api:
+        api.start()
+        config = exchange.data["account/config"][0]
+        exchange.data["account/config"] = [{**config, **overrides}]
+        with pytest.raises(DemoError) as e:
+            api.place(ENTRY)
+        assert e.value.kind in ("account", "permission")
+        exchange.data["account/config"] = [config]
+        with pytest.raises(DemoError, match="启动"):
+            api.place(ENTRY)
+        assert not exchange.posts
+
+
+@pytest.mark.parametrize(
+    ("code", "status", "kind"),
+    [
+        ("50101", 401, "environment"),
+        ("50102", 401, "clock"),
+        ("50105", 401, "authentication"),
+        ("50110", 401, "ip"),
+        ("50011", 200, "rate_limit"),
+        ("50120", 200, "permission"),
+        ("50004", 400, "timeout"),
+        ("50026", 500, "network"),
+    ],
+)
+def test_error_translation_and_no_fallback(exchange, code, status, kind):
+    exchange.data["account/config"] = lambda _: response([], code, status, msg=KEYS.secret)
+    with exchange.api() as api, pytest.raises(DemoError) as error:
+        api.start()
+    assert (error.value.kind, error.value.code, error.value.unknown) == (kind, code, False)
+    assert KEYS.secret not in repr(error.value)
+    assert exchange.paths == ["public/time", "account/config"]
+
+
+@pytest.mark.parametrize("field", ["uid", "key", "secret", "passphrase"])
+def test_malformed_credentials_rejected(field):
+    values = {"uid": "11", "key": "dummy", "secret": "dummy", "passphrase": "dummy"}
+    values[field] = None
+    with pytest.raises(Rejected):
+        DemoKeys(**values)
+
+
+def test_clock_and_redirect(exchange):
+    exchange.data["public/time"] = [{"ts": "1"}]
+    with exchange.api() as api, pytest.raises(DemoError) as error:
+        api.start()
+    assert error.value.kind == "clock" and exchange.paths == ["public/time"]
+    del exchange.data["public/time"]
+    exchange.data["account/config"] = lambda _: httpx.Response(
+        307, headers={"location": "https://example.invalid/"}
+    )
+    with exchange.api() as api, pytest.raises(DemoError) as error:
+        api.start()
+    assert error.value.kind == "redirect"
+    assert exchange.paths == ["public/time", "public/time", "account/config"]
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"instId": "BTC-USD-SWAP"},
+        {"instId": "BTC-USDT-SWAP?x=0"},
+        {"clOrdId": "a" * 33},
+        {"clOrdId": "a/b"},
+        {"tdMode": "cross"},
+        {"posSide": "long"},
+        {"side": "hold"},
+        {"sz": "NaN"},
+        {"sz": "0"},
+        {"px": "-1"},
+        {"ordType": "market"},
+        {"ordType": "limit"},
+        {"reduceOnly": "false"},
+        {"attachAlgoOrds": []},
+        {"attachAlgoOrds": [dict(ENTRY["attachAlgoOrds"][0], slTriggerPx="101")]},
+        {"attachAlgoOrds": [dict(ENTRY["attachAlgoOrds"][0], slTriggerPxType="last")]},
+        {"attachAlgoOrds": [dict(ENTRY["attachAlgoOrds"][0], attachAlgoClOrdId="Foreign")]},
+        {"attachAlgoOrds": [dict(ENTRY["attachAlgoOrds"][0], tpOrdPx="-1")]},
+        {"x-simulated-trading": "0"},
+        {"url": "https://example.invalid/"},
+        {"lever": "3"},
+    ],
+)
+def test_strict_write_shape(exchange, overrides):
+    with exchange.api() as api:
+        api.start()
+        before = len(exchange.paths)
+        with pytest.raises(DemoError):
+            api.place({**ENTRY, **overrides})
+        assert len(exchange.paths) == before and not exchange.posts
+
+
+@pytest.mark.parametrize(
+    "path,rows",
+    [
+        ("account/balance", [{"details": [dict(DETAIL, ccy="BTC")]}]),
+        ("account/instruments", [swap(lotSz="0.05")]),
+        ("public/instruments", [swap(state="suspend")]),
+        (
+            "account/leverage-info",
+            [{"instId": BTC, "posSide": "net", "mgnMode": "cross", "lever": "2"}],
+        ),
+        ("account/positions", [POSITION]),
+        ("trade/orders-pending", [dict(ORDER, state="live", accFillSz="0")]),
+        ("trade/orders-algo-pending", [dict(POSITION, algoId="888")]),
+    ],
+)
+def test_changed_market_or_account_blocks_entry(exchange, path, rows):
+    with exchange.api() as api:
+        api.start()
+        exchange.data[path] = rows
+        with pytest.raises(DemoError):
+            api.place(ENTRY)
+        assert not exchange.posts
+
+
+@pytest.mark.parametrize("side", [Side.SHORT, Side.LONG])
+def test_ioc_and_reduce_only_market_exit(exchange, side):
+    entry = order_shape(opening(side))
+    exit = order_shape(Order("Exit1", BTC, Side(-side), 1, Decimal(60), 900, True, False, None))
+    with exchange.api() as api:
+        api.start()
+        assert api.place(entry) == ACK
+        with pytest.raises(DemoError):
+            api.place(exit)
+        exchange.data["account/positions"] = [dict(POSITION, pos=str(60 * side))]
+        for bad in [dict(exit, sz="61"), dict(exit, side=entry["side"])]:
+            with pytest.raises(DemoError):
+                api.place(bad)
+        expected = dict(ACK, clOrdId="Exit1", ordId="83")
+        exchange.post = lambda _: response([expected])
+        assert api.place(exit) == expected
+        assert exchange.posts == [("trade/order", entry), ("trade/order", exit)]
+
+
+def test_cancel_scoped_to_owned_order_and_not_a_terminal_ack(exchange):
+    with exchange.api() as api:
+        api.start()
+        with pytest.raises(DemoError):
+            api.cancel(BTC, CLIENT)
+        api.place(ENTRY)
+        with pytest.raises(DemoError):
+            api.cancel(BTC, CLIENT)  # 已撤余的订单不能再撤。
+        exchange.data["trade/order"] = [dict(ORDER, state="partially_filled")]
+        assert api.cancel(BTC, CLIENT) == ACK
+        assert api.order(BTC, CLIENT)["state"] == "partially_filled"
+        with pytest.raises(DemoError, match="已请求撤单"):
+            api.cancel(BTC, CLIENT)
+        assert exchange.posts == [
+            ("trade/order", ENTRY),
+            ("trade/cancel-order", {"instId": BTC, "clOrdId": CLIENT}),
+        ]
+
+
+def test_two_workers_one_post(exchange):
+    def submit(_):
+        try:
+            api.place(ENTRY)
+            return "accepted"
+        except DemoError as exc:
+            return exc.kind
+
+    with exchange.api() as api, ThreadPoolExecutor(max_workers=2) as pool:
+        api.start()
+        assert sorted(pool.map(submit, range(2))) == ["accepted", "duplicate"]
+        assert len(exchange.posts) == 1
+
+
+@pytest.mark.parametrize(
+    ("case", "kind"),
+    [
+        ("http_timeout", "timeout"),
+        ("reset", "network"),
+        ("code_timeout", "timeout"),
+        ("detail_timeout", "timeout"),
+        ("clash", "duplicate"),
+        ("invalid", "protocol"),
+        ("wrong_id", "protocol"),
+        ("empty", "protocol"),
+        ("server", "network"),
+    ],
+)
+def test_unknown_queries_order_fills_and_exposure_without_resubmitting(exchange, case, kind):
+    def post(_):
+        exchange.data["account/positions"] = [POSITION]
+        if case == "http_timeout":
+            raise httpx.ReadTimeout(KEYS.secret)
+        if case == "reset":
+            raise httpx.ReadError(KEYS.secret)
+        return {
+            "code_timeout": response([], "50004", 400, msg=KEYS.secret),
+            "detail_timeout": response([dict(ACK, sCode="50004")], "1"),
+            "clash": response([dict(ACK, sCode="51016")], "1"),
+            "invalid": httpx.Response(200, text=KEYS.secret),
+            "wrong_id": response([dict(ACK, clOrdId="other")]),
+            "empty": response([]),
+            "server": httpx.Response(503),
+        }[case]
+
+    exchange.post = post
+    with exchange.api() as api:
+        api.start()
+        with pytest.raises(DemoError) as caught:
+            api.place(ENTRY)
+        error = caught.value
+        assert error.unknown and error.kind == kind and KEYS.secret not in repr(error)
+        assert error.evidence.order == ORDER
+        assert error.evidence.fills == [FILL] and error.evidence.positions == [POSITION]
+        assert error.evidence.open_orders == error.evidence.stops == []
+        with pytest.raises(DemoError, match="禁止重复"):
+            api.place(ENTRY)
+        with pytest.raises(DemoError, match="未核实"):
+            api.place(
+                {
+                    **ENTRY,
+                    "clOrdId": "Second",
+                    "attachAlgoOrds": [
+                        dict(ENTRY["attachAlgoOrds"][0], attachAlgoClOrdId="Second")
+                    ],
+                }
+            )
+        assert len(exchange.posts) == 1
+
+
+def test_not_found_is_not_zero_fill_and_cancel_timeout_not_canceled(exchange):
+    with exchange.api() as api:
+        api.start()
+        api.place(ENTRY)
+        exchange.data["trade/order"] = [dict(ORDER, state="partially_filled")]
+
+        def post(_):
+            exchange.data["trade/order"] = lambda _: response([], "51603", 200)
+            return response([], "50004", 400)
+
+        exchange.post = post
+        with pytest.raises(DemoError) as error:
+            api.cancel(BTC, CLIENT)
+        assert error.value.unknown and error.value.evidence.order is None
+        assert error.value.evidence.fills == [FILL]
+        with pytest.raises(DemoError):
+            api.cancel(BTC, CLIENT)
+        assert len(exchange.posts) == 2
+
+
+@pytest.mark.parametrize(
+    ("result", "kind", "unknown"),
+    [
+        (response([], "50101", 401), "environment", False),
+        (response([dict(ACK, sCode="51008", sMsg=KEYS.secret)], "1"), "rejected", False),
+        (response([dict(ACK, sCode="50011")]), "rate_limit", False),
+        (httpx.Response(307, headers={"location": "https://example.invalid/"}), "redirect", True),
+    ],
+)
+def test_post_rejection_and_redirect_are_never_retried(exchange, result, kind, unknown):
+    exchange.post = lambda _: result
+    with exchange.api() as api:
+        api.start()
+        with pytest.raises(DemoError) as error:
+            api.place(ENTRY)
+        assert (error.value.kind, error.value.unknown) == (kind, unknown)
+        assert KEYS.secret not in str(error.value)
+        assert exchange.paths[-1] == "trade/order"
+        with pytest.raises(DemoError):
+            api.place(ENTRY)
+        assert len(exchange.posts) == 1
+
+
+def test_duplicate_conflicting_and_paginated_fills(exchange):
+    first = [dict(FILL, billId=str(i), tradeId=str(i)) for i in range(102, 2, -1)]
+
+    def page(request):
+        query = request.url.params
+        assert query["instId"] == BTC and query["ordId"] == "82" and query["limit"] == "100"
+        if "after" in query:
+            assert query["after"] == "3"
+            return response([first[-1], dict(FILL, tradeId="2", billId="2")])
+        return response(first)
+
+    with exchange.api() as api:
+        exchange.data["trade/fills"] = page
+        assert len(api.fills(BTC, "82")) == 101
+        for bad in [
+            {"billId": "99", "fee": "0.02"},
+            {"ordId": "7"},
+            {"feeCcy": "BTC"},
+            {"fillTime": ""},
+            {"instId": "ETH-USDT-SWAP"},
+            {"fillSz": "0"},
+            {"tradeId": "0"},
+        ]:
+            exchange.data["trade/fills"] = [FILL, dict(FILL, **bad)]
+            with pytest.raises(DemoError):
+                api.fills(BTC, "82")
+
+
+@pytest.fixture
+def keychain(exchange, monkeypatch):
+    items = {(vault.SERVICE, vault.SLOT): "existing"}
+    store = Mock()
+    store.get_password.side_effect = lambda service, slot: items.get((service, slot))
+    store.set_password.side_effect = lambda service, slot, value: items.update(
+        {(service, slot): value}
+    )
+    store.delete_password.side_effect = lambda service, slot: items.pop((service, slot))
+    monkeypatch.setattr(demo_vault, "keychain", lambda: store)
+    monkeypatch.setattr(demo_vault, "DemoAPI", partial(DemoAPI, transport=exchange.transport))
+    return items, store
+
+
+def test_separate_keychain_verify_before_replacing_and_delete(exchange, keychain, capsys):
+    items, store = keychain
+    assert not demo_vault.configured()
+    with pytest.raises(DemoError, match="配置"):
+        demo_vault.load()
+    summary = demo_vault.save(KEYS)
+    assert summary["trade_permission"] is True and demo_vault.configured()
+    assert demo_vault.load() == KEYS and demo_vault.verify()["verified"]
+    exchange.data["account/config"] = [CONFIG]
+    with pytest.raises(DemoError):
+        demo_vault.save(KEYS)
+    assert store.set_password.call_count == 1 and demo_vault.load() == KEYS
+    demo_vault.delete()
+    demo_vault.delete()
+    assert not demo_vault.configured()
+    assert items == {(vault.SERVICE, vault.SLOT): "existing"}
+    assert capsys.readouterr() == ("", "") and not exchange.posts
+
+
+def test_inaccessible_and_damaged_keychain_never_discloses_or_falls_back(keychain, monkeypatch):
+    items, store = keychain
+    monkeypatch.setenv("AUTOSALI_DEMO_KEY", "ignored")
+    items[demo_vault.SERVICE, demo_vault.SLOT] = KEYS.secret
+    with pytest.raises(DemoError) as error:
+        demo_vault.load()
+    assert error.value.kind == "keychain" and KEYS.secret not in str(error.value)
+    store.get_password.side_effect = RuntimeError(KEYS.secret)
+    for op in (demo_vault.configured, demo_vault.load, demo_vault.delete):
+        with pytest.raises(DemoError) as error:
+            op()
+        assert error.value.kind == "keychain" and KEYS.secret not in repr(error.value)
+    store.delete_password.assert_not_called()
+    store.set_password.assert_not_called()
+
+
+def test_legacy_reader_recognizes_http_errors(exchange):
+    from autosali.okx.wire import Endpoint, Reader
+
+    with httpx.Client(transport=exchange.transport) as client:
+        reader = Reader(client, KEYS, read_only_key=True)
+        reader.sync()
+        for status, code, message in ((401, "50101", "模拟环境"), (400, "50004", "待核实")):
+            exchange.data["account/config"] = lambda _, code=code, status=status: response(
+                [], code, status
+            )
+            with pytest.raises(Rejected, match=message):
+                reader.get(Endpoint.CONFIG)
+        assert not exchange.posts
