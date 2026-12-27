@@ -33,7 +33,10 @@ def reason(row):
             r"[\u4e00-\u9fff0-9 ，。、：；（）·%+./-]{1,120}",
             re.sub(r"ProvMO|USDT|OKX|IOC|ATR|API|BTC|UTC|K", "", reason),
         )
-        and not re.search(r"[0-9]{9}|密钥|凭证|口令|密码|令牌", reason)
+        and re.search(r"[\u4e00-\u9fff]", reason)
+        and not re.search(
+            r"[0-9]{7}|密钥|凭证|口令|密码|令牌|账号|账户编号|账户名称|用户名|邮箱|手机号", reason
+        )
     ):
         return reason
     return "原因已隐藏，请核对会话状态"
@@ -88,13 +91,19 @@ def digest(value):
 
 def rule_version(row):
     rule = row.get("ruleVersion")
-    if isinstance(rule, str) and re.fullmatch(r"[A-Za-z0-9_.-]{1,32}", rule):
+    if isinstance(rule, str) and re.fullmatch(
+        r"(?:v|ProvMO[ -]?)?[0-9]{1,3}(?:\.[0-9]{1,3}){0,3}", rule
+    ):
         return rule
     return None
 
 
 def prediction_kind(row):
-    if row.get("result") == "research_only" or row.get("predictionKind") == "historical_replay":
+    if (
+        row.get("result") == "research_only"
+        or row.get("predictionKind") == "historical_replay"
+        or row.get("dataSource") == "provmo_holdout24"
+    ):
         return "historical_replay"
     if row.get("predictionKind") == "late":
         return "late"
@@ -143,7 +152,8 @@ def market_label(conn, row, cutoff):
     bars = conn.execute(
         """SELECT start_ms, o, c, received_ms FROM bars
            WHERE symbol=%s AND kind='trade' AND confirmed AND quote_volume>0 AND interval_ms=%s
-           AND start_ms>=%s AND start_ms<%s AND received_ms<=%s ORDER BY start_ms""",
+           AND start_ms>=%s AND start_ms<%s AND received_ms>=start_ms+interval_ms
+           AND received_ms<=%s ORDER BY start_ms""",
         (check_symbol(row.get("instId")), HOUR, start, end, cutoff),
     ).fetchall()
     if [b[0] for b in bars] != list(range(start, end, HOUR)):

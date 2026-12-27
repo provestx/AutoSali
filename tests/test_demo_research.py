@@ -4,6 +4,7 @@ import hashlib
 import json
 
 import pytest
+from psycopg.errors import CheckViolation
 from test_demo_observe import ACCOUNT, DECISION, FILL, ORDER, REQ, SESSION, SYMBOL, insert
 
 from autosali.control import demo_observe, demo_research
@@ -102,6 +103,37 @@ def test_target_gaps_and_invalid_inputs_never_create_labels(pg_db):
     _, rows = export(db)
     assert [r["labelStatus"] for r in rows] == ["unknown", "missing"]
     assert all(r["kind"] == "decision" for r in rows)
+
+
+def test_early_bar_never_counts_as_confirmed_and_historical_rows_show_labels(pg_db):
+    db, _, _ = pg_db
+    write(db, {**PREDICTION, "dataSource": "provmo_holdout24"}, {**PREDICTION, "signalAt": T + 1})
+    with pytest.raises(CheckViolation):
+        candles(db, delay=-1)
+    _, rows = export(db)
+    assert len(rows) == 2 and rows[1]["predictionKind"] == "historical_replay"
+    assert rows[1]["labelStatus"] == "missing"
+    candles(db)
+    latest, previous = observe(db, REQ)["events"]
+    assert "目标期未记录" in str(latest)
+    assert "行情收齐" in str(previous) and "测试夹具 · 上涨" in str(previous)
+
+
+def test_ambiguous_attribution_and_forged_local_receipts_fail_closed(pg_db):
+    db, _, _ = pg_db
+    write(db, FILL, {**FILL, "decisionId": "different"})
+    with pytest.raises(Rejected, match="冲突"):
+        export(db)
+    insert(db, ACCOUNT, source="local", sid="unverified")
+    with pytest.raises(Rejected, match="来源"):
+        observe(db, REQ | {"kind": "order"})
+
+
+def test_identifying_reason_and_unstructured_version_text_are_not_exported(pg_db):
+    db, _, _ = pg_db
+    write(db, {**PREDICTION, "reason": "账号 一二三四五", "ruleVersion": "unsafeVersion"})
+    _, (item,) = export(db)
+    assert item["ruleVersion"] is None and "一二三" not in item["reason"]
 
 
 def test_stable_pseudonyms_and_no_identifiers_credentials_or_private_payload(pg_db):
