@@ -13,7 +13,7 @@
             .fontWeight(.semibold).foregroundStyle(Style.teal)
           Text("虚拟资金").foregroundStyle(.secondary)
           Divider().frame(height: 14)
-          Text(model.demoStatus?.state.title ?? "会话待核实").fontWeight(.medium)
+          Text(model.demoStatus?.title ?? "会话待核实").fontWeight(.medium)
           if model.demoStatus?.source == .fixture {
             Tag(name: "离线测试", tint: Style.violet)
           }
@@ -59,7 +59,13 @@
         }.foregroundStyle(.secondary)
       }
       .fixedSize(horizontal: false, vertical: true)
-      .onAppear { desk.refresh() }
+      .onAppear {
+        // 回到会话页时须重新核实本机模型，不沿用上次检查成功的副本。
+        if !desk.busy {
+          desk.info = nil
+          desk.refresh()
+        }
+      }
       .sheet(isPresented: $model.demo.configuring) {
         DemoSessionSetup(replacing: configured, submit: model.configureDemo)
       }
@@ -70,17 +76,20 @@
     private var session: some View {
       Panel("模拟交易会话") {
         HStack {
-          VStack(alignment: .leading, spacing: 5) {
-            Text(status?.state.title ?? "等待后台核实").font(.title2.weight(.semibold))
-            if let status {
-              Text(status.source.title + " · 本机同步 " + Style.date(model.demo.snapshotAt))
-                .font(.callout.monospacedDigit()).foregroundStyle(.secondary)
-            }
-          }
+          Text(status?.title ?? "等待后台核实").font(.title2.weight(.semibold))
           Spacer()
           if let name = status?.model {
             Tag(name: name, tint: Style.violet)
           }
+        }
+        if let status {
+          VStack(alignment: .leading, spacing: 4) {
+            Text(
+              status.source.title + " · 本机同步 " + DemoSessionStatus.eventTime(model.demo.snapshotAt))
+            if let stamp = status.lastAccountAt, stamp > 0 {
+              Text("上次专户回执 " + DemoSessionStatus.eventTime(stamp))
+            }
+          }.font(.callout.monospacedDigit()).foregroundStyle(.secondary)
         }
         if let text = model.demoProgress {
           HStack {
@@ -117,28 +126,33 @@
           : "会话默认暂停。请连接本机后台以核实状态，断开窗口无法确认交易所的委托结果。"
       }
       if status.source == .fixture { return "当前为离线测试数据，所有模拟盘操作已停用。" }
-      if status.pending { return "本机后台正在核验，请等待结果，无需重复提交。" }
+      if status.processing { return "本机后台正在核验，请等待结果，无需重复提交。" }
+      if status.unresolved {
+        return "还有待核实委托或持仓。暂停仅停止新增，结案前请在「模拟盘观察」核对回执、余仓和保护。"
+      }
+      if status.researchOnly {
+        return "仅核对欧易模拟专户，展示 ProvMO 0.1 的历史研究结果。当前模型没有模拟委托权限。"
+      }
       if status.state == .running {
         return "请在「模拟盘观察」查看决策和回执。暂停仅停止新增委托，未决委托和持仓仍需核对。"
       }
       if status.state == .blocked { return "会话受限，请先核对未决委托、实际仓位、保护及风险记录。" }
+      if status.configured == nil { return "后台尚未报告凭据状态。请核对本机版本并刷新。" }
       if !configured { return "先设置模拟 API，再选择已核实的模型。验证通过后仍需手动启动。" }
       if !status.verified { return "已保存凭据。请先验证模拟专户身份、权限及连接。" }
       if !model.modelReady { return "请在 ProvMO 页面安装并核对本机冻结模型。" }
       if !model.demo.selected { return "请选择本次会话的模型。模型选择不会改变已安装的版本。" }
       if !ready { return "启动条件尚未满足。请核对模拟专户、模型用途和后台检查结果。" }
-      return "已完成启动前检查。启动不会保证产生委托，是否成交以模拟盘回执为准。"
+      return "可以启动模拟专户核对和历史复算。ProvMO 0.1 的研究预测不会触发委托。"
     }
 
     private var connection: some View {
       Panel("1   模拟盘 API", "欧易全球站 · 独立标准模拟子账户") {
-        HStack {
-          Label(connectionTitle, systemImage: configured ? "key.fill" : "key")
-            .fontWeight(.medium)
-          Spacer()
-          if let stamp = status?.verifiedAt, stamp > 0 {
-            Text(Style.date(stamp)).foregroundStyle(.secondary).monospacedDigit()
-          }
+        Label(connectionTitle, systemImage: configured ? "key.fill" : "key")
+          .fontWeight(.medium)
+        if let stamp = status?.verifiedAt, stamp > 0 {
+          Text("上次核验 " + DemoSessionStatus.eventTime(stamp))
+            .foregroundStyle(.secondary).font(.callout.monospacedDigit())
         }
         Text("凭据只保存在这台 Mac 的钥匙串。验证只读，不发起委托。")
           .foregroundStyle(.secondary)
@@ -163,7 +177,8 @@
       guard let status else { return "配置待核实" }
       if status.source == .fixture { return "离线测试" }
       if status.state == .checking { return "正在验证" }
-      if !status.configured { return "尚未配置" }
+      if status.configured == nil { return "配置待核实" }
+      if !configured { return "尚未配置" }
       if status.verified && status.source == .official && model.demo.fault == nil
         && status.problem == nil
       {
@@ -183,7 +198,7 @@
           Text("请选择模型").tag(false)
           Text(DemoSessionStatus.modelName + " · 冻结研究版").tag(true)
         }.disabled(!model.modelReady || model.disabled || status == nil || status?.canPause == true)
-        Text("历史研究未证明预测或盈利优势。模型输出不代表委托或成交。")
+        Text("ProvMO 0.1 仅供历史研究，未证明盈利优势。研究输出不触发委托。")
           .foregroundStyle(.secondary)
         Button("查看模型与版本") { model.page = .provmo }
       }
@@ -207,7 +222,7 @@
       switch proposal.action {
       case .start:
         title = resuming ? "继续欧易模拟会话？" : "启动欧易模拟会话？"
-        detail = "仅使用已核实的模拟子账户和虚拟资金。选择 ProvMO 0.1 冻结研究版。后台会按获准范围运行，未通过检查时禁止新增委托。"
+        detail = "将核对已验证的欧易模拟专户和虚拟资金。ProvMO 0.1 仅供历史研究，其预测不会触发委托。"
         button = resuming ? "确认继续" : "确认启动"
       case .end:
         title = "结束本次模拟会话？"

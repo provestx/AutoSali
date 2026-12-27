@@ -61,16 +61,19 @@
     var experiment: Experiment? { study?.cases.first { $0.id == group } }
     var disabled: Bool { !connected || busy }
     private var lastAlert = 0
-    private var refreshing = false
+    private var refreshing: Int?
     private var generation = 0
     var now: Int { Int(Date.now.timeIntervalSince1970 * 1000) }
     var demoStatus: DemoSessionStatus? { connected ? demo.current(at: now) : nil }
     var modelReady: Bool {
-      !desk.busy && desk.info?.damaged != true && desk.current?.manifest.version == "0.1"
+      !desk.busy && desk.info?.damaged != true && DemoSessionStatus.accepts(desk.current)
     }
 
     func configureDemo(_ input: DemoSessionInput) {
-      guard input.issue == nil, demoStatus?.canEdit == true else { return }
+      guard !disabled, input.issue == nil, demoStatus?.canEdit == true else {
+        demo.fault = .conflict
+        return
+      }
       sendDemo(.configure(input))
     }
 
@@ -120,13 +123,14 @@
     }
 
     func refresh(manual: Bool = false) async {
-      guard !refreshing else { return }
-      refreshing = true
-      defer { refreshing = false }
       let prior = generation
+      guard refreshing != prior else { return }
+      refreshing = prior
+      defer { if refreshing == prior { refreshing = nil } }
       do {
         let reply = try await client.request(.snapshot)
-        guard prior == generation, let new = reply.data else { return }
+        guard prior == generation else { return }
+        guard let new = reply.data else { throw ClientError.mismatch }
         if notifications {
           for alert in new.alerts where alert.at > lastAlert {
             await notify(alert.detail)
@@ -141,6 +145,7 @@
       } catch {
         if prior != generation { return }
         if notifications && connected { await notify("本机管理服务断开，请核查后台") }
+        if prior != generation { return }
         if manual || connected { notice = "连接中断，已保留最近一次快照。后台操作已停用。" }
         connected = false
         demo.receive(nil, at: 0)
@@ -348,7 +353,7 @@
           while !Task.isCancelled {
             if !model.busy { await model.refresh() }
             let delay =
-              model.demoStatus?.pending == true
+              model.demoStatus?.processing == true
               ? 1 : (model.page == .demoSession || model.demoStatus?.canPause == true ? 3 : 10)
             do { try await Task.sleep(for: .seconds(delay)) } catch { return }
           }

@@ -61,7 +61,7 @@ import Foundation
       } else {
         s = try Snapshot.archived()
       }
-      let summary = s.demo.map { $0.source.title + " · " + $0.state.title } ?? "无模拟会话状态"
+      let summary = s.demo.map { $0.source.title + " · " + $0.title } ?? "无模拟会话状态"
       print("管理协议 \(s.schema) · 研究区间 \(s.studies.count) · " + summary)
     }
   }

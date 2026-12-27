@@ -71,7 +71,8 @@
       defer { window.appearance = priorWindowAppearance }
       log("已启动 · 原生窗口可见 · \(theme)")
       guard let snapshot = model.snapshot, snapshot.studies.count == 2,
-        !snapshot.orderAccess, !snapshot.accountVerified, snapshot.account == nil, snapshot.demo == nil, model.disabled
+        !snapshot.orderAccess, !snapshot.accountVerified, snapshot.account == nil,
+        snapshot.demo == nil, model.disabled
       else { throw Failure(message: "离线快照或初始操作权限异常") }
       for period in ["前段", "保留期"] {
         model.period = period

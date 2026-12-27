@@ -6,6 +6,13 @@ import XCTest
 final class DemoSessionTests: XCTestCase {
   private let time = 1_800_000_000_000
 
+  func testUTCDisplaysExactMillisecondsAndMarksMissingTimes() {
+    XCTAssertEqual(DemoSessionStatus.eventTime(time + 123), "2027-01-15 08:00:00.123 UTC")
+    XCTAssertEqual(DemoSessionStatus.eventTime(time + 1), "2027-01-15 08:00:00.001 UTC")
+    XCTAssertEqual(DemoSessionStatus.eventTime(0), "时间待核实")
+    XCTAssertEqual(DemoSessionStatus.eventTime(.max), "时间待核实")
+  }
+
   private func status(_ changes: [String: Any] = [:]) throws -> DemoSessionStatus {
     let values: [String: Any] = [
       "source": "okx_demo", "state": "paused", "configured": true, "verified": true,
@@ -24,7 +31,8 @@ final class DemoSessionTests: XCTestCase {
     XCTAssertNil(controls.current(at: time))
     XCTAssertFalse(controls.allows(.start, at: time, modelReady: true))
     for changes: [String: Any] in [
-      ["source": "live"], ["state": "other"], ["model": "research-candidate"],
+      ["source": "live"], ["environment": "live"], ["state": "other"],
+      ["model": "research-candidate"],
       ["configured": false], ["verified": false], ["verifiedAt": 0],
       ["state": "running"], ["sessionId": "untrusted/value"],
     ] {
@@ -104,6 +112,45 @@ final class DemoSessionTests: XCTestCase {
     XCTAssertTrue(controls.allows(.delete, at: time, modelReady: false))
   }
 
+  func testResearchRecoveryAndUnsettledStatesCannotMasqueradeAsTrading() throws {
+    var controls = DemoSessionControls()
+    controls.selected = true
+    let initial = try status([
+      "configured": NSNull(), "canStart": NSNull(), "source": "local", "verified": false,
+      "verifiedAt": NSNull(), "model": NSNull(), "pending": false, "hasPosition": false,
+    ])
+    controls.receive(initial, at: time)
+    XCTAssertFalse(initial.canEdit)
+    XCTAssertFalse(controls.allows(.start, at: time, modelReady: true))
+    for phase in ["research_only", "recovering"] {
+      let value = try status(["state": phase, "sessionId": "session", "canStart": false])
+      controls.receive(value, at: time)
+      XCTAssertTrue(value.canPause)
+      XCTAssertFalse(value.canEdit)
+      XCTAssertFalse(value.canVerify)
+      XCTAssertFalse(controls.allows(.start, at: time, modelReady: true))
+      XCTAssertEqual(value.canEnd, phase == "research_only")
+    }
+    let research: [String: Any] = [
+      "state": "blocked", "reason": "historical", "canStart": false, "sessionId": "readonly",
+      "decisions": [["result": "research_only", "reason": "historical"]],
+    ]
+    let readOnly = try status(research)
+    XCTAssertTrue(readOnly.researchOnly && readOnly.canPause)
+    let laterFault = try status(research.merging(["reason": "new issue"]) { _, new in new })
+    XCTAssertFalse(laterFault.researchOnly)
+    for field in ["pending", "hasPosition"] {
+      let value = try status(["state": "paused", "sessionId": "session", field: true])
+      controls.receive(value, at: time)
+      XCTAssertFalse(value.canEdit)
+      for action: DemoSessionControls.Action in [.start, .end, .delete] {
+        XCTAssertFalse(controls.allows(action, at: time, modelReady: true))
+      }
+    }
+    let fixture = try status(["source": "fixture", "model": "测试夹具", "sessionId": "mock"])
+    XCTAssertFalse(fixture.canEdit || fixture.canVerify || fixture.canPause || fixture.canEnd)
+  }
+
   func testOnlyConfigureCanContainPrivateFieldsAndEveryCommandFitsLocalTransport() throws {
     var input = DemoSessionInput()
     XCTAssertThrowsError(try DemoSessionRequest.configure(input).encode())
@@ -134,6 +181,7 @@ final class DemoSessionTests: XCTestCase {
     for (kind, code, expected) in [
       ("", "50101", DemoSessionFault.environment), ("", "50110", .network),
       ("", "50105", .passphrase), ("", "50102", .clock), ("permission", "", .permissions),
+      ("", "50011", .limited), ("", "50004", .timeout), ("timeout", "", .timeout),
       ("keychain", "", .keychain), ("account", "", .identity), ("unexpected", "", .unknown),
     ] {
       do {

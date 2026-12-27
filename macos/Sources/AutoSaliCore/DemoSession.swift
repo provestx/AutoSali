@@ -3,13 +3,16 @@ import Foundation
 /// 本机后台的模拟盘专用状态。严禁从离线快照、行情连接或研究曲线推断账户状态。
 public struct DemoSessionStatus: Decodable, Equatable, Sendable {
   public enum Phase: String, Decodable, Sendable {
-    case idle, paused, running, blocked, ended, checking, starting, stopping
+    case idle, paused, running, blocked, ended, checking, starting, stopping, recovering
+    case researchOnly = "research_only"
 
     public var title: String {
       switch self {
       case .idle: return "未启动"
       case .checking: return "验证中"
       case .starting: return "启动中"
+      case .recovering: return "对账中"
+      case .researchOnly: return "仅研究 · 未启用委托"
       case .stopping: return "结束中"
       case .paused: return "已暂停"
       case .running: return "运行中"
@@ -20,6 +23,22 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
   }
 
   public static let modelName = "ProvMO 0.1"
+
+  /// 与观察页同用 UTC。保留原始毫秒，避免秒的小数部分经浮点转换偏差 1 毫秒。
+  public static func eventTime(_ ms: Int) -> String {
+    guard ms > 0, ms < 253_402_300_800_000 else { return "时间待核实" }
+    return Date(timeIntervalSince1970: Double(ms / 1000)).ISO8601Format()
+      .replacingOccurrences(of: "T", with: " ")
+      .replacingOccurrences(of: "Z", with: String(format: ".%03d UTC", ms % 1000))
+  }
+
+  /// 与当前运行层独立核对同一份冻结包，不能仅凭显示名称选中其他副本。
+  public static func accepts(_ card: ProvMO?) -> Bool {
+    guard let card else { return false }
+    return card.manifest.name == "ProvMO" && card.manifest.version == "0.1"
+      && card.manifest.scope == "offline_history_only"
+      && card.digest == "c0ea6557c02bf0d3df59c063fa5b51e6088e4b23ef7f6cd6923c452339fbd8c6"
+  }
   public enum Source: String, Decodable, Sendable {
     case official = "okx_demo"
     case fixture, local
@@ -35,34 +54,61 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
 
   public let source: Source
   public let state: Phase
-  public let configured, verified, canStart: Bool
-  public let verifiedAt, observedAt: Int?
-  public let kind, code: String?
+  public let verified: Bool
+  public let configured, canStart: Bool?
+  public let verifiedAt, observedAt, lastAccountAt: Int?
+  public let pending, hasPosition: Bool?
+  public let sessionId, model: String?
+  private let kind, code, environment, reason: String?
+  private struct Decision: Decodable, Equatable, Sendable {
+    let result, reason: String?
+  }
+  private let decisions: [Decision]?
+
+  /// 运行层把未获执行许可的研究会话投影为 blocked。不能用已经过期的研究原因盖住新故障。
+  public var researchOnly: Bool {
+    if state == .researchOnly { return true }
+    return state == .blocked && reason != nil && decisions?.first?.result == "research_only"
+      && reason == decisions?.first?.reason && !unresolved
+  }
+
+  public var title: String { researchOnly ? Phase.researchOnly.title : state.title }
+
   public var problem: DemoSessionFault? {
     guard kind?.isEmpty == false || (code?.isEmpty == false && code != "0") else { return nil }
     return DemoSessionFault(kind: kind, code: code)
   }
-  public let sessionId, model: String?
+
+  public var unresolved: Bool { pending == true || hasPosition == true }
+  public var processing: Bool { [.checking, .starting, .stopping, .recovering].contains(state) }
 
   public var canEdit: Bool {
-    source != .fixture
-      && ((sessionId == nil && (state == .idle || state == .paused)) || state == .ended)
+    guard source != .fixture, configured != nil, !unresolved else { return false }
+    return (sessionId == nil && [.idle, .paused, .blocked].contains(state)) || state == .ended
   }
 
-  public var canPause: Bool { source != .fixture && (state == .running || state == .starting) }
-  public var pending: Bool { [.checking, .starting, .stopping].contains(state) }
-  public var canEnd: Bool { source != .fixture && sessionId != nil && !pending && state != .ended }
-  public var canVerify: Bool { source != .fixture && configured && !pending && state != .running }
+  public var canPause: Bool {
+    source != .fixture && (researchOnly || [.running, .starting, .recovering].contains(state))
+  }
+
+  public var canEnd: Bool {
+    source != .fixture && sessionId != nil && !processing && state != .ended && !unresolved
+  }
+
+  public var canVerify: Bool {
+    source != .fixture && configured == true && !processing && !canPause
+  }
 
   public func checked() throws -> Self {
     guard
-      !verified || (configured && (verifiedAt ?? 0) > 0),
-      !canStart || (verified && [.paused, .idle, .ended].contains(state)),
-      state != .running || (configured && sessionId != nil),
+      environment == nil || environment == "demo",
+      !verified || (configured != false && (verifiedAt ?? 0) > 0),
+      canStart != true || (verified && [.paused, .idle, .ended].contains(state)),
+      ![.running, .researchOnly].contains(state) || (configured != false && sessionId != nil),
       sessionId.map({
         $0.range(of: #"\A[a-zA-Z0-9_-]{1,64}\z"#, options: .regularExpression) != nil
       }) ?? true,
-      model == nil || model == Self.modelName
+      model == nil || model == Self.modelName || (source == .fixture && model == "测试夹具")
     else { throw ClientError.mismatch }
     return self
   }
@@ -71,7 +117,7 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
 /// 错误仅取已知类别或欧易代码，不回显后台正文、请求头、账户标识或系统路径。
 public enum DemoSessionFault: Error, Sendable, Equatable {
   case environment, clock, passphrase, network, permissions, identity, auth, keychain, model
-  case conflict, unknown, unavailable, missing, limited
+  case conflict, unknown, missing, limited, timeout
 
   public init(kind: String?, code: String?) {
     switch code {
@@ -81,6 +127,8 @@ public enum DemoSessionFault: Error, Sendable, Equatable {
     case "50110", "50121": self = .network
     case "50111", "50113", "50114", "50119": self = .auth
     case "50120", "50123", "50030": self = .permissions
+    case "50011", "50061": self = .limited
+    case "50004": self = .timeout
     default:
       switch kind {
       case "environment": self = .environment
@@ -92,6 +140,7 @@ public enum DemoSessionFault: Error, Sendable, Equatable {
       case "keychain": self = .keychain
       case "missing": self = .missing
       case "rate_limit": self = .limited
+      case "timeout": self = .timeout
       case "model": self = .model
       case "conflict": self = .conflict
       default: self = .unknown
@@ -103,6 +152,7 @@ public enum DemoSessionFault: Error, Sendable, Equatable {
     switch self {
     case .missing: return "尚无可用凭据。请设置独立的欧易模拟交易 API。"
     case .limited: return "欧易暂时限频。请稍后刷新核对，不要重复提交操作。"
+    case .timeout: return "欧易应答超时，结果待核实。请核对会话状态与模拟盘回执，勿重复提交。"
     case .environment: return "环境不匹配。请从欧易「模拟交易」重新创建专户 API，连接不会切换到实盘。"
     case .clock: return "签名时间不符。请在 Mac 的「系统设置 → 通用 → 日期与时间」开启自动校时，再验证连接。"
     case .passphrase: return "口令不符。请核对创建这组模拟 API 时设置的 Passphrase。"
@@ -114,7 +164,6 @@ public enum DemoSessionFault: Error, Sendable, Equatable {
     case .model: return "模型尚未核实。请在 ProvMO 页面检查本机版本与完整性。"
     case .conflict: return "会话状态已变化。请刷新并核对现有会话、委托和持仓。"
     case .unknown: return "结果待核实。请刷新会话并在「模拟盘观察」核对委托和持仓，勿重复提交。"
-    case .unavailable: return "无法核实会话。请从完整安装目录重新打开 AutoSali，确认本机后台版本与连接。"
     }
   }
 }
@@ -208,10 +257,11 @@ public struct DemoSessionControls: Sendable {
     guard let status = current(at: now) else { return false }
     switch action {
     case .start:
-      return status.source == .official && status.verified && status.canStart && selected
+      return status.source == .official && status.verified && status.configured == true
+        && status.canStart == true && !status.unresolved && selected
         && modelReady && status.problem == nil && fault == nil
     case .end: return status.canEnd
-    case .delete: return status.canEdit && status.configured
+    case .delete: return status.canEdit && status.configured == true
     }
   }
 
