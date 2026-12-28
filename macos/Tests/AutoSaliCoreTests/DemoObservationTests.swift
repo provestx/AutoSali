@@ -115,3 +115,27 @@ final class DemoObservationTests: XCTestCase {
     }
   }
 }
+
+extension DemoObservationTests {
+  func testTradingTimelineAndSlots() async throws {
+    var item = fill
+    item["title"] = "买入平空 · 逐笔成交"
+    item["facts"] = [["label":"成交时间","value":"2026-12-28 17:49:04.123"],
+      ["label":"reduceOnly","value":"是"], ["label":"冻结策略","value":"explore 2.0.0"]]
+    let payload = view.merging(["positionLimit":3,"occupiedSlots":1,"events":[item]]) { _,v in v }
+    let data = try JSONSerialization.data(withJSONObject:["ok":true,"observation":payload])
+    let query = DemoObserveQuery(timeline:true)
+    let history = try await query.load { raw in
+      let body = try XCTUnwrap(JSONSerialization.jsonObject(with:raw) as? [String:Any])
+      XCTAssertEqual(body["timeline"] as? Bool,true)
+      return data
+    }
+    let row = try XCTUnwrap(history.events.first)
+    XCTAssertTrue(row.title.contains("买入平空"))
+    XCTAssertTrue(row.tradeSummary.contains("成交时间 2026-12-28 17:49:04.123"))
+    XCTAssertTrue(row.tradeSummary.contains("reduceOnly 是"))
+    XCTAssertTrue(history.capacityText.contains("空槽 2"))
+    XCTAssertTrue(try decode().capacityText.contains("未知"))
+    XCTAssertThrowsError(try decode(["events":[fill,fill]],query:query))
+  }
+}

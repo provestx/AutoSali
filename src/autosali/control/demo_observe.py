@@ -8,7 +8,7 @@ from zoneinfo import ZoneInfo
 from autosali.okx.contracts import identifier
 from autosali.okx.wire import Rejected, check_symbol, now_ms, number
 
-from . import demo_a13
+from . import demo_a13, trade_timeline
 from . import demo_research as research
 
 SHANGHAI = ZoneInfo("Asia/Shanghai")
@@ -182,12 +182,17 @@ def _event(key, at, row):
             add("接口", demo_fault.ROUTES[safe["faultEndpoint"]])
             add("本机请求号", safe["faultRequestId"])
             add("欧易码", safe.get("faultCode"))
+            add("校验码", safe.get("faultCheck"))
+            add("校验位置", demo_fault.CHECKS.get(safe.get("faultCheck")))
+            add("账单 type", safe.get("faultBillType"))
+            add("账单 subType", safe.get("faultBillSubType"))
             if safe.get("faultHTTP"):
                 add("HTTP", str(safe["faultHTTP"]))
             for field, title in (
                 ("faultFirst", "首次"),
                 ("faultLast", "最近"),
                 ("faultRecovered", "只读恢复"),
+                ("faultRetryAt", "当时计划重试"),
             ):
                 if safe.get(field):
                     add(title + "（北京时间）", display_time(safe[field]))
@@ -413,11 +418,31 @@ def _sessions(conn, at):
     return sessions
 
 
-def _rows(conn, sid, kind, before, *, through=2**63 - 1, limit=PAGE, decision_id=None, first=0):
+def _rows(
+    conn,
+    sid,
+    kind,
+    before,
+    *,
+    through=2**63 - 1,
+    limit=PAGE,
+    decision_id=None,
+    first=0,
+    timeline=False,
+):
     # 受理、累计数量不产生逐笔成交。同一合约成交号重复时只展示首次，跨页规则相同。
     kinds = [kind] if kind else list(KINDS)
     if "risk" in kinds:
         kinds.extend(("error", "protection"))
+    cutoff = 2**63 - 1
+    if timeline and before != cutoff:
+        cursor = conn.execute(
+            "SELECT at_ms FROM snapshots WHERE category='demo_events' AND payload->>'sessionId'=%s AND id=%s",
+            (sid, before),
+        ).fetchone()
+        if not cursor:
+            raise Rejected("交易时间线游标不属于此会话")
+        cutoff = cursor[0]
     rows = conn.execute(
         """WITH trades AS (
              SELECT min(id) AS first_id, count(DISTINCT (
@@ -430,15 +455,43 @@ def _rows(conn, sid, kind, before, *, through=2**63 - 1, limit=PAGE, decision_id
         )
         SELECT id,at_ms,payload,variants FROM snapshots LEFT JOIN trades ON id=first_id
         WHERE category='demo_events' AND payload->>'sessionId'=%s
-          AND payload->>'kind'=ANY(%s) AND id < %s AND id >= %s
+          AND payload->>'kind'=ANY(%s) AND id >= %s
+          AND (CASE WHEN %s THEN (at_ms,id)<(%s,%s) ELSE id<%s END)
+          AND (NOT %s OR payload->>'kind' IN ('decision','order','fill','protection')
+            OR (payload->>'kind'='risk' AND (
+               payload->>'decisionId' IS NOT NULL OR payload->>'predictionKind'='hourly_shadow'
+               OR payload->>'predictionKind'='three_minute'
+               OR NOT (payload ? 'predictionKind')
+               OR id IN (SELECT max(id) FROM snapshots
+                   WHERE category='demo_events' AND payload->>'sessionId'=%s
+                   AND payload->>'predictionKind'='three_scan' GROUP BY payload->>'scanAt'))))
           AND (%s::text IS NULL OR payload->>'decisionId'=%s)
           AND (payload->>'kind' <> 'fill' OR first_id IS NOT NULL)
-        ORDER BY id DESC LIMIT %s""",
-        (sid, through, sid, kinds, before, first, decision_id, decision_id, limit + 1),
+        ORDER BY CASE WHEN %s THEN at_ms ELSE id END DESC, id DESC LIMIT %s""",
+        (
+            sid,
+            through,
+            sid,
+            kinds,
+            first,
+            timeline,
+            cutoff,
+            before,
+            before,
+            timeline,
+            sid,
+            decision_id,
+            decision_id,
+            timeline,
+            limit + 1,
+        ),
     ).fetchall()
     if any(variants and variants > 1 for _, _, _, variants in rows):
         raise Rejected("重复成交记录冲突，待核实")
-    return [(key, at, row) for key, at, row, _ in rows[:limit]], len(rows) > limit
+    page = [(key, at, row) for key, at, row, _ in rows[:limit]]
+    if timeline or through != 2**63 - 1:
+        trade_timeline.link(conn, sid, page, through)
+    return page, len(rows) > limit
 
 
 def _export(conn, sid, cursor, at):
@@ -476,10 +529,12 @@ def _export(conn, sid, cursor, at):
 
 def observe(conn, req: dict) -> dict:
     """只响应 demoObserve。筛选只作用于时间线，概览和资金图始终来自选中会话。"""
+    timeline = req.get("timeline", False)
     sid, kind, trace = req.get("sessionId"), req.get("kind"), req.get("decisionId")
     before = req.get("before", 2**63 - 1)
     if (
-        set(req) - {"op", "sessionId", "kind", "before", "decisionId", "export"}
+        set(req) - {"op", "sessionId", "kind", "before", "decisionId", "export", "timeline"}
+        or ("timeline" in req and (timeline is not True or kind is not None or "export" in req))
         or req.get("op") != "demoObserve"
         or ("sessionId" in req and (not isinstance(sid, str) or not SESSION_ID.fullmatch(sid)))
         or ("kind" in req and kind not in KINDS)
@@ -575,8 +630,23 @@ def observe(conn, req: dict) -> dict:
             result["curve"] = [_balance(t, row) for t, row in reversed(samples)]
             t, latest = samples[0]
             result["positions"] = research.positions(latest)
+            if timeline and result["positions"] is not None:
+                book = latest.get("portfolio") or {}
+                if book.get("verified") is True and type(book.get("limit")) is int:
+                    limit = book["limit"]
+                    legs = book.get("items", [])
+                    symbols = {check_symbol(item["instId"]) for item in legs}
+                    held = {item["symbol"] for item in result["positions"]}
+                    if held <= symbols and len(symbols) == len(legs) <= limit <= 3 and limit >= 1:
+                        result.update(positionLimit=limit, occupiedSlots=len(symbols))
             if result["positions"] is not None:
                 result["positionsAt"] = t
-        rows, result["more"] = _rows(conn, sid, kind, before, decision_id=trace)
-        result["events"] = [display(*item) for item in rows]
+        rows, result["more"] = _rows(conn, sid, kind, before, decision_id=trace, timeline=timeline)
+        if timeline:
+            trade_timeline.groups(conn, sid, rows)
+            result["events"] = [
+                trade_timeline.describe(display(*item), item[2], display_time) for item in rows
+            ]
+        else:
+            result["events"] = [display(*item) for item in rows]
         return result

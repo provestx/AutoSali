@@ -463,6 +463,33 @@ extension DemoSessionTests {
     XCTAssertTrue(report.summary.contains("限频") && report.summary.contains("account/positions"))
     XCTAssertTrue(report.summary.contains("429") && report.summary.contains("50011"))
     XCTAssertTrue(report.timeline.contains("只读恢复"))
+    var bill = fault
+    bill["faultStage"] = "bills"
+    bill["faultKind"] = "validation"
+    bill["faultEndpoint"] = "BILLS"
+    bill["faultHTTP"] = 200
+    bill.removeValue(forKey: "faultCode")
+    bill["faultCheck"] = "bill_fee"
+    bill["faultBillType"] = "2"
+    bill["faultBillSubType"] = "3"
+    let detail = try XCTUnwrap(status(["fault":bill]).fault)
+    XCTAssertTrue(detail.summary.contains("data[].fee") && detail.summary.contains("subType 3"))
+    XCTAssertTrue(detail.summary.contains("bill_fee") && detail.summary.contains("HTTP 200"))
+    XCTAssertTrue(detail.notice(ended:false).contains("已恢复"))
+    bill.removeValue(forKey: "faultRecovered")
+    bill["faultRetryAt"] = time + 10000
+    let warning = try XCTUnwrap(status(["fault":bill]).fault)
+    XCTAssertFalse(warning.critical(blocked:false))
+    XCTAssertTrue(warning.notice(ended:false).contains("自动重试"))
+    XCTAssertFalse(warning.notice(ended:true).contains("自动重试"))
+    bill["faultPending"] = true
+    XCTAssertTrue(try XCTUnwrap(status(["fault":bill]).fault).critical(blocked:false))
+    bill["faultPending"] = false
+    bill["faultKind"] = "permission"
+    bill.removeValue(forKey:"faultRetryAt")
+    XCTAssertTrue(try XCTUnwrap(status(["fault":bill]).fault).critical(blocked:true))
+    bill["faultBillType"] = "private-response"
+    XCTAssertThrowsError(try status(["fault":bill]))
     fault["faultEndpoint"] = "private-response"
     XCTAssertThrowsError(try status(["fault":fault]))
     let rule: [String:Any] = ["id":"explore","version":"1.0.0","engine":"autosali.direction.3m.v1",

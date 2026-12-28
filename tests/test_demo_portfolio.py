@@ -730,6 +730,23 @@ async def test_finder_multi_plan(
             assert {o["side"] for _, o in venues.posts} == {"sell", "buy"}
         assert all(i["covered"] for i in live["portfolio"]["items"])
         assert D(live["portfolio"]["gross"]) <= D(live["portfolio"]["grossLimit"])
+        if limit == 3:
+            view = (await request(op="demoObserve", timeline=True, sessionId=live["sessionId"]))[
+                "observation"
+            ]
+            assert view["positionLimit"] == view["occupiedSlots"] == 3
+            assert "已核实 3 币" in str(view["events"])
+            assert "买入开多" in str(view["events"]) and "卖出开空" in str(view["events"])
+            assert (
+                len(
+                    {
+                        e["scanAt"]
+                        for e in records(pg_db[0])
+                        if e.get("predictionKind") == "three_minute"
+                    }
+                )
+                == 1
+            )
         multi_catalog((preset + 1) % 3, 1)
         assert (await settled(request))["strategy"] == live["strategy"]
         assert (await request(op="demoEnd", revision=live["revision"], confirmed=True))["ok"]
@@ -749,6 +766,23 @@ async def test_finder_multi_plan(
         if preset > 0:
             assert all(e["comparisonSide"] == "flat" for e in predictions)
         assert len([e for e in events if e["kind"] == "fill"]) == limit * 2
+        if limit == 3:
+            assert {e["tradeAction"] for e in events if e["kind"] == "fill"} == {
+                "open_long",
+                "open_short",
+                "close_long",
+                "close_short",
+            }
+            assert all(
+                e["submittedAt"]
+                for e in events
+                if e["kind"] == "order" and e["state"] == "accepted"
+            )
+            timeline = (
+                await request(op="demoObserve", timeline=True, sessionId=live["sessionId"])
+            )["observation"]
+            assert timeline["occupiedSlots"] == 0 and timeline["positionLimit"] == 3
+            assert "卖出平多" in str(timeline["events"]) and "买入平空" in str(timeline["events"])
         assert any(
             e.get("ruleVersion") == strategy.MULTI_RULE and e["kind"] == "session" for e in events
         )
@@ -837,3 +871,80 @@ def test_v2_empty_resume_identity_and_closing(
         resumed = session.connect()
         assert resumed["finishStep"] == "second" and resumed["strategy"] == original["strategy"]
         assert session.tick()["state"] == "ended" and not venues.posts
+
+
+@pytest.mark.postgres
+def test_bills_warning_backoff_recovery_and_multi_exit(pg_db, venues, clock, tmp_path):
+    from autosali.control.demo_research import record
+
+    venues.products = venues.products[:2]
+    with closing(DemoSession(pg_db[0], KEYS, home=tmp_path)) as s:
+        s.connect()
+        s.three_minute(Event())
+        clock[0] += 250
+        bad = {
+            "billId": "12345678901",
+            "ccy": "USDT",
+            "ts": str(clock[0]),
+            "instType": "SWAP",
+            "instId": BTC,
+            "fee": "",
+            "type": "2",
+            "subType": "3",
+            "notes": "private-value",
+        }
+        venues.data["account/bills"] = [bad]
+        for _ in range(4):
+            live = s.tick()
+        assert live["state"] == "running" and live["verified"] and live["bills"] is None
+        assert live["fault"]["faultCheck"] == "bill_fee"
+        assert len(venues.positions) == len(venues.posts) == 2
+        assert all(v["covered"] for v in live["portfolio"]["items"])
+        clock[0] += 9999
+        assert s.tick()["fault"]["faultCount"] == 1
+        clock[0] += 1
+        again = s.tick()["fault"]
+        assert again["faultCount"] == 2 and again["faultFirst"] == live["fault"]["faultFirst"]
+        assert again["faultRetryAt"] == clock[0] + 20000 and again["faultLast"] == clock[0]
+        venues.data["account/bills"] = [dict(bad, fee="-0.003")]
+        clock[0] += 19999
+        assert s.tick()["bills"] is None
+        clock[0] += 1
+        ok = s.tick()
+        assert ok["fault"]["faultRecovered"] == clock[0] and "faultRetryAt" not in ok["fault"]
+        assert ok["bills"]["tradingFees"] == "-0.003" and ok["state"] == "running"
+        history = [x for x in records(pg_db[0]) if x.get("faultStage") == "bills"]
+        assert len(history) == 3 and "private-value" not in json.dumps(history)
+        exported = record(pg_db[0], 1, clock[0], history[-1], clock[0])[0]
+        assert exported["faultBillType"] == "2" and exported["faultBillSubType"] == "3"
+        assert exported["faultCheck"] == "bill_fee" and exported["faultRecovered"] == clock[0]
+        venues.data["account/bills"] = lambda _: response([], code="50011", status=429)
+        clock[0] += 500
+        v = s.tick()
+        assert v["fault"]["faultKind"] == "rate_limit" and v["bills"] is None
+        assert s.finish()["state"] == "finishing"
+        clock[0] += three.STEP
+        for _ in range(4):
+            v = s.tick()
+            if v["state"] == "ended":
+                break
+        assert v["state"] == "ended" and len(venues.posts) == 4
+        assert not venues.positions and all(order["reduceOnly"] for _, order in venues.posts[2:])
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize(
+    "code,kind", [("50101", "environment"), ("50120", "permission"), ("50102", "clock")]
+)
+def test_bills_never_downgrade_safety_failure(pg_db, venues, clock, tmp_path, code, kind):
+    venues.products = []
+    with closing(DemoSession(pg_db[0], KEYS, home=tmp_path)) as s:
+        s.connect()
+        s.three_minute(Event())
+        clock[0] += 1500
+        venues.data["account/bills"] = lambda _: response([], code=code, msg="private-value")
+        v = s.tick()
+        assert v["state"] == "blocked" and not v["verified"]
+        assert v["fault"]["faultKind"] == kind and v["fault"]["faultStage"] == "bills"
+        assert not venues.posts and not s._binding.api._running
+        assert "private-value" not in json.dumps(records(pg_db[0]))

@@ -16,6 +16,7 @@ import httpx
 
 from . import demo_fields as fields
 from .account import ALGO_TYPES, AccountCheck, funds, usdt_detail, verify_config
+from .bills import BillCheck, breakdown
 from .contracts import identifier, order_shape
 from .notices import banned_at
 from .products import catalog, intersection
@@ -343,6 +344,7 @@ class DemoAPI:
         self._reader = _Reader(self._client, keys)
         self._running = self._verified = False
         self._submitted: dict[str, dict] = {}
+        self._last_dispatch = None
         self._ids: dict[str, str] = {}
         self._owned: set[str] = set()
         self._cancels: set[str] = set()
@@ -499,46 +501,26 @@ class DemoAPI:
     def session_bills(self, begin_ms: int, end_ms: int) -> dict:
         """只汇总模拟交易账户账单。净转入、交易费及资金费分别保留符号。"""
         self._ready()
-        if (
-            not self._reader.server_ms() - 7 * 86_400_000
-            < begin_ms
-            < end_ms
-            <= self._reader.server_ms()
-        ):
-            raise Rejected("账单区间不能核实")
-        totals = dict.fromkeys(("transfers", "tradingFees", "funding"), Decimal(0))
-        rows = all_pages(
-            self._reader,
-            Endpoint.BILLS,
-            "billId",
-            ccy="USDT",
-            begin=str(begin_ms + 1),
-            end=str(end_ms),
-        )
-        for row in rows:
-            if row.get("ccy") != "USDT" or not begin_ms < timestamp(row.get("ts")) <= end_ms:
-                raise Rejected("账单币种或时点不符")
-            subtype = row.get("subType")
-            if row.get("type") == "1" and subtype in ("11", "12"):
-                value = number(row.get("balChg"), signed=True)
-                if (subtype == "11" and value < 0) or (subtype == "12" and value > 0):
-                    raise Rejected("净转入账单方向有冲突")
-                totals["transfers"] += value
-            elif subtype in ("173", "174"):
-                value = number(row.get("pnl"), signed=True)
-                if (subtype == "173" and value > 0) or (subtype == "174" and value < 0):
-                    raise Rejected("资金费方向有冲突")
-                totals["funding"] += value
-            elif subtype in ("3", "4", "5", "6") and row.get("instType") == "SWAP":
-                check_symbol(row.get("instId"))
-                totals["tradingFees"] += number(row.get("fee"), signed=True)
-            else:
-                raise Rejected("专户账单有未识别类型，不能推算资金构成")
-        return {
-            "source": self._source,
-            "through": end_ms,
-            **{k: format(v, "f") for k, v in totals.items()},
-        }
+        self._reader.trace = None
+        try:
+            return {"source": self._source, **breakdown(self._reader, begin_ms, end_ms)}
+        except BillCheck as exc:
+            error = DemoError("validation", str(exc))
+            error.diagnostic = exc.diagnostic
+            error.bill_type = exc.bill_type
+            error.bill_subtype = exc.bill_subtype
+            raise error from None
+        except DemoError as exc:
+            if exc.kind == "protocol":
+                exc.diagnostic = "bill_data"
+            raise
+        except Rejected:
+            _environment()
+            error = DemoError("validation", "账单请求未通过核验")
+            error.diagnostic = (
+                "bill_data" if self._reader.trace and self._reader.trace[2] else "bill_clock"
+            )
+            raise error from None
 
     def _bind_id(self, client_id: str, oid: str):
         if self._ids.get(client_id, oid) != oid or any(
@@ -863,6 +845,9 @@ class DemoAPI:
                 self._submitted[client_id] = body
         try:
             self._reader.trace = ("CANCEL" if cancel else "PLACE", uuid4().hex, None)
+            if not cancel:
+                # 本机交给 HTTP 传输层的时刻，不能证明对端已受理。
+                self._last_dispatch = (client_id, now_ms())
             response = self._client.send(request, auth=None, follow_redirects=False)
             self._reader.trace = (*self._reader.trace[:2], response.status_code)
             row = single(_rows(response, client_id))
@@ -1093,8 +1078,13 @@ class DemoAPI:
             self._unresolved_ids.discard(client_id)
             self._unknown = bool(self._unresolved_ids)
 
+    def submitted_at(self, client_id):
+        last = self._last_dispatch
+        return last[1] if last and last[0] == client_id else None
+
     @_operation
     def place(self, body: dict, *, deadline=None) -> dict:
+        self._last_dispatch = None
         if not self._running:
             raise DemoError("paused", "请先手动启动模拟会话")
         # 固定本次快照，避免其他线程在校验或网络查询期间改变已核实的报文。
