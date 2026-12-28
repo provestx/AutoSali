@@ -351,6 +351,11 @@ extension DemoSessionTests {
     XCTAssertTrue(rolling.rolling)
     XCTAssertTrue(rolling.costAware)
     XCTAssertFalse(rolling.strictCost)
+    XCTAssertEqual(DemoSessionStatus.dynamicReview, "034880c415fc37fa950060d6fc6351e57dc21aa6c1e8d91fcb2190810e2cdf44")
+    let oldTrial = DemoSessionRequest.configuredThree(nil, 0, true, false, true, false, previousTrial: true)
+    let oldData = try oldTrial.encode(revision: rev)
+    let oldBody = try XCTUnwrap(JSONSerialization.jsonObject(with: oldData) as? [String: Any])
+    XCTAssertEqual(oldBody["reviewSha256"] as? String, DemoSessionStatus.trialReview)
     XCTAssertEqual(DemoSessionStatus.trialReview, "d3a19c2cb31e04d83ece3067ec8e091bd8b59f92c0978ac942d8675ad4716897")
     var strict = controls
     strict.strictCost = true
@@ -376,7 +381,7 @@ extension DemoSessionTests {
     XCTAssertNil(fixed.confirm(rolling, at: time, modelReady: false))
     let continual = try XCTUnwrap(controls.confirm(rolling, at: time, modelReady: false))
     let options = try XCTUnwrap(JSONSerialization.jsonObject(with: continual.encode(revision: rev)) as? [String: Any])
-    XCTAssertEqual(options["reviewSha256"] as? String, DemoSessionStatus.trialReview)
+    XCTAssertEqual(options["reviewSha256"] as? String, DemoSessionStatus.dynamicReview)
     controls = fixed
     var sizing = controls
     sizing.notionalPercent = 15
@@ -731,7 +736,7 @@ extension DemoSessionTests {
       let body = try XCTUnwrap(JSONSerialization.jsonObject(with: cmd.encode(revision: revision)) as? [String: Any])
       if maximum == 5 {
         XCTAssertEqual(body["featureSha256"] as? String, DemoSessionStatus.publicContract)
-        XCTAssertEqual(body["reviewSha256"] as? String, DemoSessionStatus.trialReview)
+        XCTAssertEqual(body["reviewSha256"] as? String, DemoSessionStatus.dynamicReview)
         XCTAssertEqual(body["notionalPercent"] as? Int, 25)
       }
       XCTAssertEqual(body["strategyVersion"] as? String, version)

@@ -90,7 +90,7 @@ public enum DemoResearch {
     "strategyId","strategyVersion","strategySha256","strategyLong","strategyShort","strategyLongProbBps","strategyShortProbBps","strategyLimit","strategyFloor","strategyMin","strategyMax",
     "sizeCaps","featureSha256","featureTick","featureLot","demoTick","demoLot","faceValue","requestedLimit",
     "reductionsPerHour","symbolTotals","predictedLong","predictedShort","predictedFlat","openedLong","openedShort","closedOrders","fillCount","costSkipped",
-    "edgeBps","switchCostBps","edgeAfterCostBps","futureFeeBps","spreadCostBps","impactCostBps","bufferBps","weakWindows","comparedSymbol","actualFeeBps","fillNet",
+    "exitProjectionBps","priorProjectionBps","reentryGainBps","edgeBps","switchCostBps","edgeAfterCostBps","futureFeeBps","spreadCostBps","impactCostBps","bufferBps","weakWindows","comparedSymbol","actualFeeBps","fillNet",
     "reviewSha256","reviewCode","reviewId","extensions","firstOpenedAt","reviewedAt","previousExitAt",
     "nextReviewAt","holdQuoteAt","holdFeeBps","holdSpreadBps","holdSlippageBps",
     "cashPool","cashPerSeat","cashRemaining","cashReserve","exitReserve","usedMargin","fullBudget","sizingSha256","notionalPercent","targetQty","plannedQty","sizeReason","zeroMinutes","lastZeroAt","volumeField","marketEnvironment",
@@ -132,7 +132,7 @@ public enum DemoResearch {
       guard source == (live ? "okx_public" : "okx_demo"),
         event["dataSource"] as? String == (live ? "okx_anonymous_trade_candles_1m" : "okx_public_history_candles_1m") else { return false }
     }
-    if let policy = event["reviewSha256"], ![DemoSessionStatus.trialReview,DemoSessionStatus.reviewContract,DemoSessionStatus.legacyReview].contains(policy as? String ?? "") { return false }
+    if let policy = event["reviewSha256"], ![DemoSessionStatus.dynamicReview,DemoSessionStatus.trialReview,DemoSessionStatus.reviewContract,DemoSessionStatus.legacyReview].contains(policy as? String ?? "") { return false }
     if let code = event["reviewCode"] {
       let codes = ["renew","reverse","flat","input","stale","limit","risk","market","cost","depth","stop","finish","recovery",
         "manual","unknown_order","pending_order","position_set","open_orders","protection_count","seat_cap","leg_issue","position_size","entry_price","protection","risk_cap","gross_cap","margin_cap","available","risk_data"]

@@ -81,6 +81,8 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
   public var featureSource: String { featureSha256 == nil ? "模拟行情" : "匿名公开行情" }
   public static let reviewContract = "47efb2cdd4f22ac95c3d7d443b6b07fb52c2e1b9704417eebe4f5355585032e9"
   public static let trialReview = "d3a19c2cb31e04d83ece3067ec8e091bd8b59f92c0978ac942d8675ad4716897"
+  public static let dynamicReview = "034880c415fc37fa950060d6fc6351e57dc21aa6c1e8d91fcb2190810e2cdf44"
+  public static let dynamicTerms = "动态换仓 · 核清空席后新币可按原方向规则试仓，预期可能未覆盖费用。同币须退出后的新预测覆盖成本，且改善超过成本或连续两窗同向达标。无退出预测时按新窗净增益核对。轻微转弱最多缓冲两轮，明显反向或保护失效退出，最多十窗。"
   public static let trialTerms = "探索试仓 · 空席按原方向规则试仓，预期可能未覆盖费用。本场平仓核清后同币冷却六分钟，原席六分钟内换币须新窗口且覆盖成本。正常结束且账户核清后，新场次不继承冷却。轻微转弱最多缓冲两轮，明显反向或保护失效退出，最多十窗。"
   public static let costTerms = "严格成本筛选 · 可能整场空仓。开仓须覆盖双边手续费、价差、每侧至少 1 基点滑点和 2 基点缓冲。原向概率 ≥48%、原向收益 ≥−2 基点且反手增益不足，最多缓冲两轮。反向概率 ≥52% 且收益反向、保护或行情不合格则退出。共限十窗，不直接反手。"
   public static let legacyReview = "4d51f33c2c6e032ed0dec2963536adc8ad14bf09384303d0ecaf1dd621aa2f3c"
@@ -573,7 +575,7 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
     }
     if let featureSha256, threeMinute != true || featureSha256 != Self.publicContract { throw ClientError.mismatch }
     if let reviewSha256 {
-      guard threeMinute == true, [Self.trialReview, Self.reviewContract, Self.legacyReview].contains(reviewSha256),
+      guard threeMinute == true, [Self.dynamicReview, Self.trialReview, Self.reviewContract, Self.legacyReview].contains(reviewSha256),
         portfolio?.items.allSatisfy({ (0...9).contains($0.extensions ?? 0) }) != false
       else { throw ClientError.mismatch }
     }
@@ -786,7 +788,7 @@ public enum DemoSessionFault: Error, Sendable, Equatable {
 public enum DemoSessionRequest: Sendable {
   case configure(DemoSessionInput)
   case catalog(RunStrategy)
-  case configuredThree(RunStrategy?, Int, Bool, Bool, Bool, Bool)
+  case configuredThree(RunStrategy?, Int, Bool, Bool, Bool, Bool, previousTrial: Bool)
   case sized(RunStrategy?, Int)
   case verify, delete, start, monitor, experiment, three, pause, end
 
@@ -806,9 +808,11 @@ public enum DemoSessionRequest: Sendable {
     var target: Int?
     var cost = false
     var strict = false
+    var previousTrial = false
     var renew = false
     var usePublic = false
-    if case .configuredThree(let strategy, let percent, let hold, let market, let aware, let filter) = self {
+    if case .configuredThree(let strategy, let percent, let hold, let market, let aware, let filter, let previous) = self {
+      previousTrial = previous
       strict = filter
       cost = aware
       guard DemoSessionStatus.choices.contains(percent) else { throw ClientError.mismatch }
@@ -860,7 +864,8 @@ public enum DemoSessionRequest: Sendable {
     } else if target != nil { body.sizingSha256 = DemoSessionStatus.sizingContract }
     if usePublic { body.featureSha256 = DemoSessionStatus.publicContract }
     if renew {
-      let aware = strict ? DemoSessionStatus.reviewContract : DemoSessionStatus.trialReview
+      let trial = previousTrial ? DemoSessionStatus.trialReview : DemoSessionStatus.dynamicReview
+      let aware = strict ? DemoSessionStatus.reviewContract : trial
       body.reviewSha256 = cost ? aware : DemoSessionStatus.legacyReview
     }
     body.notionalPercent = target
@@ -906,6 +911,7 @@ public struct DemoSessionControls: Sendable {
     public let rolling: Bool
     public let notionalPercent: Int
     public var budget: String { status.targetSummary(notionalPercent, slots: strategy?.capacity ?? 3) }
+    public var usesPreviousTrial: Bool { status.reviewSha256 == DemoSessionStatus.trialReview }
     public var exitsOnly: Bool { status.resumeExits == true }
     public var exitStrategy: RunStrategy? { exitsOnly ? status.strategy : nil }
   }
@@ -1052,7 +1058,7 @@ public struct DemoSessionControls: Sendable {
     case .three:
       submittedRevision = status.revision
       if (proposal.rolling || proposal.publicInput) && !proposal.exitsOnly {
-        return .configuredThree(proposal.strategy, proposal.notionalPercent, proposal.rolling, proposal.publicInput, proposal.costAware, proposal.strictCost)
+        return .configuredThree(proposal.strategy, proposal.notionalPercent, proposal.rolling, proposal.publicInput, proposal.costAware, proposal.strictCost, previousTrial: proposal.usesPreviousTrial)
       }
       if proposal.notionalPercent != 0 && !proposal.exitsOnly { return .sized(proposal.strategy, proposal.notionalPercent) }
       if let pick = proposal.strategy { return .catalog(pick) }

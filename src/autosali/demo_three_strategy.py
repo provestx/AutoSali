@@ -64,7 +64,10 @@ COST_REVIEW = sha(
 TRIAL_REVIEW = sha(
     b"autosali.3m.review.v3/okx-demo/v2-hold/empty-seat-direction/closed-slot360s-other-new-window-net-positive/same360s"
 )
-COST_POLICIES = (COST_REVIEW, TRIAL_REVIEW)
+DYNAMIC_REVIEW = sha(
+    b"autosali.3m.review.v4/okx-demo/v2-hold/free-seat-direction/symbol-post-flat/new-window/net-improvement-or-two-net-signals"
+)
+COST_POLICIES = (COST_REVIEW, TRIAL_REVIEW, DYNAMIC_REVIEW)
 REVIEWS = (REVIEW, *COST_POLICIES)
 
 

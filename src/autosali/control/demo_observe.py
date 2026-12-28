@@ -182,6 +182,9 @@ def _event(key, at, row):
             ("spreadCostBps", "价差"),
             ("impactCostBps", "滑点估计"),
             ("bufferBps", "缓冲"),
+            ("exitProjectionBps", "退出预测按重入方向折算"),
+            ("reentryGainBps", "较退出时改善"),
+            ("priorProjectionBps", "前窗同向预期"),
         ):
             if value := research.amount(row, field):
                 add(label, f"{Decimal(value):+.3f} 基点")

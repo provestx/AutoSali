@@ -15,6 +15,31 @@ final class ContractTests: XCTestCase {
     try await ContractCheck.confirmation.run()
   }
 
+  // 与应用一样只导入公开接口，避免 @testable 掩盖跨模块访问错误。
+  func testThreeMinuteConfirmationUsesFrozenPolicy() throws {
+    let now = 1_800_000_000_000
+    for policy in [DemoSessionStatus.trialReview, DemoSessionStatus.dynamicReview] {
+      let snapshot: [String: Any] = [
+        "source": "okx_demo", "environment": "demo", "state": "paused", "configured": true,
+        "verified": true, "verifiedAt": now, "observedAt": now, "startedAt": now - 180_000,
+        "sessionId": "demo", "revision": String(repeating: "d", count: 32),
+        "threeMinute": true, "threeContract": DemoSessionStatus.exploreContract,
+        "reviewSha256": policy, "model": DemoSessionStatus.threeName, "canThree": true,
+        "canStart": false, "pending": false, "hasPosition": false, "orderAccess": false,
+        "lastAccountAt": now, "account": ["source": "okx_demo", "equity": "100",
+          "available": "100", "upl": "0", "openOrders": 0, "stops": 0, "positions": []],
+      ]
+      let data = try JSONSerialization.data(withJSONObject: snapshot)
+      let state = try JSONDecoder().decode(DemoSessionStatus.self, from: data).checked()
+      var controls = DemoSessionControls()
+      controls.receive(state, at: now)
+      controls.mode = .three
+      controls.prepare(.three, at: now, modelReady: false)
+      let proposal = try XCTUnwrap(controls.confirming)
+      XCTAssertEqual(proposal.usesPreviousTrial, policy == DemoSessionStatus.trialReview)
+    }
+  }
+
   func testRejectDangerousSnapshot() async throws {
     try await ContractCheck.dangerousSnapshot.run()
   }
