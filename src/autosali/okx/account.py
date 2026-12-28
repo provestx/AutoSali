@@ -75,6 +75,8 @@ ACCOUNT_CHECKS = {
     "recheck_risk": "组合风险超限，请核对保证金和仓位",
     "recheck_timeout": "只读复核超时，请检查网络后重新验证",
     "time_position_ahead": "持仓 uTime 略超前，重新校时仍未确认",
+    "time_pending_ahead": "挂单或保护单时间略超前，重新校时仍未确认",
+    "time_pending_future": "挂单或保护单时间超前超过一秒，请核对时钟",
     "time_position_future": "持仓 uTime 超前超过一秒，请核对时钟",
     "asset_time": "账户或币种时间无效",
     "asset_debt": "存在负债、利息或负余额",
@@ -124,6 +126,8 @@ def verify_config(row: dict, expected: str, *, read_only_key: bool = False) -> b
 def _balance_time(value: object, at_ms: int, scope: str) -> None:
     try:
         updated = timestamp(value)
+        if at_ms >= 1_000_000_000_000 and 1_000_000_000 <= updated < 10_000_000_000:
+            raise Rejected("账户时间必须是 UTC 毫秒")
     except Rejected:
         raise AccountCheck(f"time_{scope}_invalid") from None
     if updated > at_ms:

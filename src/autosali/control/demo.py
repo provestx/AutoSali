@@ -246,11 +246,24 @@ class DemoController:
             required.add("revision")
             if req.get("revision") != self.revision:
                 _refuse()
+        immediate = "finishNow" in req
+        if immediate:
+            if req["finishNow"] is not True or op not in ("demoEnd", "demoThree"):
+                _refuse()
+            required.add("finishNow")
         if set(req) != required or ("confirmed" in fields and req["confirmed"] is not True):
             _refuse()
         view = self.snapshot()
+        if immediate and (
+            not view.get("threeMinute") or (op == "demoThree" and not view.get("resumeExits"))
+        ):
+            _refuse()
         if op == "demoPause":
-            if not self.connected or self.busy not in (None, "starting") or view["finishing"]:
+            if (
+                not self.connected
+                or self.busy not in (None, "starting")
+                or (view["finishing"] and not view.get("finishImmediate"))
+            ):
                 _refuse()
             self.cancelled.set()
             self.session.request_pause()
@@ -372,6 +385,8 @@ class DemoController:
         if multi:
             identity.add("strategyLimit")
         payload = {k: req[k] for k in identity} if catalog else keys
+        if immediate:
+            payload = True
         self.pending = (
             op,
             (payload, target, req.get("reviewSha256"), public_input)
@@ -422,7 +437,7 @@ class DemoController:
                     dynamic=rolling == demo_three_strategy.DYNAMIC_REVIEW,
                     public_input=public_input,
                 )
-            return self.session.three_minute(self.cancelled, identity=keys)
+            return self.session.three_minute(self.cancelled, fast_finish=keys is True)
         if op == "demoExperiment":
             return self.session.experiment(self.cancelled)
         if op in ("demoStart", "demoMonitor"):
@@ -432,7 +447,7 @@ class DemoController:
         if op == "demoRecover":
             return self.session.recover(confirmed=True)
         if op == "demoEnd":
-            return self.session.finish()
+            return self.session.finish(immediate=keys is True)
         return self.session.tick()
 
     def _work(self, op, keys):
@@ -469,6 +484,10 @@ class DemoController:
                                 if (self.view.get("portfolio") or {}).get("checkingReceipt")
                                 else 1.5,
                             )
+                        if delay and self.view.get("finishImmediate") and self.view.get("verified"):
+                            remaining = self.view.get("finishRemaining", [])
+                            isolated = self.view.get("finishIsolated", [])
+                            delay = 0.35 if len(remaining) > len(isolated) else 1.5
                         scan = self.view.get("threeScan")
                         if (
                             delay
@@ -488,11 +507,11 @@ class DemoController:
                             )
                         if delay and point and self.view["state"] == "running":
                             delay = min(delay, max(0.1, (point["nextAt"] - now_ms()) / 1000))
-                        if delay and self.view.get("recoveryChecks") is not None:
+                        checks = self.view.get("recoveryChecks", self.view.get("readOnlyChecks"))
+                        if delay and checks is not None:
                             count = (self.view.get("fault") or {}).get("faultCount", 1)
-                            delay = (
-                                1 if self.view["recoveryChecks"] else min(10, 2 ** min(4, count))
-                            )
+                            # 首次断连尽快只读探测，连续失败逐级退避。服务端限频仍由适配层强制执行。
+                            delay = 0.75 if checks else min(10, 0.75 * 2 ** min(4, count - 1))
                         if delay and self.view.get("canRecover"):
                             delay = max(delay, 10)
                         await asyncio.wait_for(self.wake.wait(), delay)

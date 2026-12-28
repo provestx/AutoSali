@@ -100,6 +100,8 @@ public struct RunDiagnostic: Decodable, Sendable, Equatable {
     "recheck_risk": "组合风险超限，请核对保证金和仓位",
     "recheck_timeout": "只读复核超时，请检查网络后重新验证",
     "time_position_ahead": "持仓 uTime 略超前，重新校时仍未确认",
+    "time_pending_ahead": "挂单或保护单时间略超前，重新校时仍未确认",
+    "time_pending_future": "挂单或保护单时间超前超过一秒，请核对时钟",
     "time_position_future": "持仓 uTime 超前超过一秒，请核对时钟",
     "asset_time": "账户或币种时间无效",
     "asset_debt": "存在负债、利息或负余额",
@@ -178,7 +180,23 @@ public struct RunDiagnostic: Decodable, Sendable, Equatable {
       && (faultRetryAt.map { $0 > faultLast && $0 < 253402300800000 && faultStage == "bills" } ?? true)
       && faultFirst > 0 && faultLast > 0 && faultCount > 0
   }
+  public var readStatus: String {
+    if faultKind == "rate_limit" { return "限频等待" }
+    if faultKind == "clock" || faultKind == "balance" { return "正在校时" }
+    if faultCode == "51290" { return "策略引擎升级中" }
+    return "连接波动"
+  }
+  public var interruptedRead: Bool {
+    guard faultRecovered == nil, !["PLACE", "CANCEL"].contains(faultEndpoint),
+      ["account", "connect", "recheck", "receipt", "protect", "market"].contains(faultStage)
+    else { return false }
+    if ["network", "timeout", "rate_limit"].contains(faultKind) { return true }
+    return ["clock_rtt", "clock_expired", "time_pending_ahead", "time_position_ahead",
+      "time_account_ahead", "time_other_ahead", "time_usdt_ahead"].contains(faultCheck ?? "")
+      && ["balance", "clock"].contains(faultKind)
+  }
   public func critical(blocked: Bool) -> Bool {
+    if interruptedRead { return false }
     if faultRecovered != nil { return false }
     if faultPending || ["permission","authentication","environment","ip","control","account","balance","redirect"].contains(faultKind) {
       return true

@@ -548,9 +548,30 @@ extension DemoSessionTests {
     controls.mode = .three
     controls.prepare(.three, at: time, modelReady: false)
     XCTAssertTrue(try XCTUnwrap(controls.confirming).exitsOnly)
+    let consent = try XCTUnwrap(controls.confirming)
+    let resuming = try XCTUnwrap(controls.confirm(consent, at: time, modelReady: false))
+    let request = try XCTUnwrap(JSONSerialization.jsonObject(with: resuming.encode(revision: paused.revision)) as? [String: Any])
+    XCTAssertEqual(request["op"] as? String, "demoThree")
+    XCTAssertEqual(request["finishNow"] as? Bool, true)
+    XCTAssertNil(controls.confirm(consent, at: time, modelReady: false))
+    var activeFinish = values
+    activeFinish["resumeExits"] = false
+    activeFinish["state"] = "running"
+    controls.receive(try status(activeFinish), at: time)
+    controls.prepare(.end, at: time, modelReady: false)
+    let finish = try XCTUnwrap(controls.confirm(try XCTUnwrap(controls.confirming), at: time, modelReady: false))
+    let command = try XCTUnwrap(JSONSerialization.jsonObject(with: finish.encode(revision: paused.revision)) as? [String: Any])
+    XCTAssertEqual(command["op"] as? String, "demoEnd")
+    XCTAssertEqual(command["finishNow"] as? Bool, true)
     values["state"] = "finishing"
     values["finishing"] = true
     values["finishStep"] = "position"
+    values["finishCount"] = 4
+    values["finishElapsedMs"] = 1375
+    values["finishRemaining"] = ["BTC-USDT-SWAP"]
+    values["finishIsolated"] = ["BTC-USDT-SWAP"]
+    XCTAssertTrue(try status(values).finishSummary.contains("已核清 3/4"))
+    XCTAssertTrue(try status(values).finishSummary.contains("隔离 BTC-USDT-SWAP"))
     let closing = try status(values)
     XCTAssertTrue(closing.permitsThree(at: time))
     XCTAssertFalse(closing.canEnd)
@@ -592,6 +613,24 @@ extension DemoSessionTests {
     XCTAssertTrue(report.summary.contains("限频") && report.summary.contains("account/positions"))
     XCTAssertTrue(report.summary.contains("429") && report.summary.contains("50011"))
     XCTAssertTrue(report.timeline.contains("只读恢复"))
+    var drop = fault
+    drop["faultEndpoint"] = "ALGOS"
+    drop["faultStage"] = "account"
+    drop["faultKind"] = "network"
+    drop["faultPending"] = true
+    drop.removeValue(forKey:"faultRecovered")
+    drop.removeValue(forKey:"faultCode")
+    let reconnect = try status(["fault":drop, "verified":false, "canStart":false, "readOnlyChecks":1])
+    XCTAssertTrue(reconnect.title.contains("只读复核"))
+    XCTAssertFalse(try XCTUnwrap(reconnect.fault).critical(blocked:true))
+    for hard in ["account","authentication","permission","ip","environment"] {
+      drop["faultKind"] = hard
+      XCTAssertTrue(try XCTUnwrap(status(["fault":drop]).fault).critical(blocked:true))
+    }
+    drop["faultKind"] = "network"
+    drop["faultStage"] = "submit"
+    drop["faultEndpoint"] = "PLACE"
+    XCTAssertTrue(try XCTUnwrap(status(["fault":drop]).fault).critical(blocked:false))
     var clock = fault
     clock["faultKind"] = "clock"
     clock["faultEndpoint"] = "TIME"

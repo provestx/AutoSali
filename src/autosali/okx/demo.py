@@ -4,6 +4,9 @@ import json
 import re
 import time
 from collections import defaultdict, deque
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from copy import deepcopy
 from dataclasses import dataclass
 from decimal import Decimal
 from functools import wraps
@@ -177,6 +180,7 @@ class _Reader(Reader):
         super().__init__(client, keys)
         self._calls = defaultdict(deque)
         self._until = {}
+        self.receipt_pages = None
 
     def server_ms(self):
         age = int((time.monotonic() - self._synced_at) * 1000)
@@ -201,8 +205,21 @@ class _Reader(Reader):
         seconds = int(retry) if re.fullmatch(r"[0-9]{1,8}", retry) else 2
         self._until[route] = time.monotonic() + max(2, seconds)
 
+    def _read_request(self, endpoint, **query):
+        request = super()._read_request(endpoint, **query)
+        if self.receipt_pages is not None and endpoint in (Endpoint.ORDER, Endpoint.FILLS):
+            request.extensions["timeout"] = httpx.Timeout(2.5).as_dict()
+        return request
+
     def get(self, endpoint, **query):
         self.trace = (endpoint.name, uuid4().hex, None)
+        if self.receipt_pages:
+            entry = self.receipt_pages.pop((endpoint, frozenset(query.items())), None)
+            if entry is not None:
+                self.trace, rows = entry
+                if isinstance(rows, DemoError):
+                    raise rows
+                return rows
         self.throttle(endpoint)
         return super().get(endpoint, **query)
 
@@ -491,6 +508,8 @@ class DemoAPI:
             raise clock_error("clock_rtt", rtt=rtt, offset=offset, age=0)
         if offset is None or abs(offset) > 1000:
             raise clock_error("clock_offset", rtt=rtt, offset=offset, age=0)
+        # RTT 的一半只是中点估计的不确定度，不能当成未来容差。重校后的
+        # 截止点同时受服务器实际采样与响应时刻的校准时钟限制。
         return min(sample, self.account_clock())
 
     def _identity(self):
@@ -581,7 +600,7 @@ class DemoAPI:
                 detail = usdt_detail(row, at)
             except AccountCheck as exc:
                 # uTime 是最后更新时刻。只按重新取得的交易所样本复核，不向未来挪动截止时间。
-                if not exc.diagnostic.endswith("_ahead"):
+                if not exc.diagnostic.endswith(("_ahead", "_future")):
                     raise
                 trace = self._reader.trace
                 at = self._sync_clock()
@@ -612,15 +631,10 @@ class DemoAPI:
             ),
             default=0,
         )
-        at = self.account_clock()
-        if latest > at:
-            trace = self._reader.trace
-            if latest - at > 1000:
-                raise DemoError("balance", AccountCheck("time_position_future"))
-            cutoff = self._sync_clock()
-            self._reader.trace = trace
-            if latest > cutoff:
-                raise DemoError("balance", AccountCheck("time_position_ahead"))
+        cutoff = self._response_clock(latest)
+        if latest > cutoff:
+            code = "time_position_future" if latest - cutoff > 1000 else "time_position_ahead"
+            raise DemoError("balance", AccountCheck(code))
         for row in rows:
             _instrument(row, symbol)
         result = []
@@ -636,12 +650,34 @@ class DemoAPI:
             result.append(projected)
         return result
 
+    def _response_clock(self, latest):
+        # 请求返回后采样。过期偏移不能作未来判决，重校一次，以实测交易所时刻为上限。
+        at = self.account_clock()
+        if latest > at:
+            trace = self._reader.trace
+            at = self._sync_clock()
+            self._reader.trace = trace
+        return at
+
+    @_operation
+    def receipt_clock(self, detail, fills):
+        stamps = [timestamp(r["fillTime"]) for r in fills]
+        if detail.get("uTime"):
+            stamps.append(timestamp(detail["uTime"]))
+        return self._response_clock(max(stamps, default=0))
+
     def _pending(self, symbol, endpoint, key, **query):
         query.update(_filter(symbol))
         self._ready()
         rows = all_pages(self._reader, endpoint, key, **query)
         for row in rows:
             _instrument(row, symbol)
+        latest = max((timestamp(r["uTime"]) for r in rows if r.get("uTime")), default=0)
+        if latest:
+            cutoff = self._response_clock(latest)
+            if latest > cutoff:
+                code = "time_pending_future" if latest - cutoff > 1000 else "time_pending_ahead"
+                raise DemoError("balance", AccountCheck(code))
         allowed = fields.STOP if endpoint == Endpoint.ALGOS else fields.ORDER
         return [self._project(row, allowed) for row in rows]
 
@@ -699,8 +735,10 @@ class DemoAPI:
         self._ids[client_id] = oid
 
     @_operation
-    def order(self, symbol: str, client_id: str) -> dict:
+    def order(self, symbol: str, client_id: str, *, exchange_id=None) -> dict:
         query = {"instId": check_symbol(symbol), "clOrdId": identifier(client_id)}
+        if exchange_id is not None:
+            query["ordId"] = _exchange_id(exchange_id)
         self._ready()
         matches = self._reader.get(Endpoint.ORDER, **query)
         if matches == []:
@@ -710,6 +748,7 @@ class DemoAPI:
         oid = _exchange_id(row.get("ordId"))
         if (
             row.get("clOrdId") != client_id
+            or (exchange_id is not None and oid != exchange_id)
             or row.get("tdMode") != "isolated"
             or row.get("posSide") != "net"
             or row.get("side") not in ("buy", "sell")
@@ -1022,7 +1061,140 @@ class DemoAPI:
             evidence.fills = [row for row in evidence.fills if row.get("clOrdId") == client_id]
         return evidence
 
-    def _submit(self, body: dict, *, cancel: bool, deadline=None) -> dict:
+    @_operation
+    def _receipt_pages(self, orders):
+        """收尾只读首分页。限速、签名、错误归类和回执校验在会话线程执行。"""
+        if not self._exits_only or not 1 <= len(orders) <= 5:
+            raise Rejected("收尾复核范围异常")
+        self._ready()
+        queries = []
+        for order in orders:
+            symbol = check_symbol(order.symbol)
+            queries.append(
+                (Endpoint.ORDER, {"instId": symbol, "clOrdId": identifier(order.client_id)})
+            )
+            if order.exchange_id:
+                queries.append(
+                    (
+                        Endpoint.FILLS,
+                        {
+                            "instId": symbol,
+                            "instType": "SWAP",
+                            "ordId": _exchange_id(order.exchange_id),
+                            "limit": "100",
+                        },
+                    )
+                )
+        pages = {}
+        jobs = {}
+        reader = self._reader
+        with ThreadPoolExecutor(
+            max_workers=min(5, len(queries)), thread_name_prefix="demo-check"
+        ) as pool:
+            for endpoint, query in queries:
+                key = endpoint, frozenset(query.items())
+                reader.trace = (endpoint.name, uuid4().hex, None)
+                try:
+                    reader.throttle(endpoint)
+                except DemoError as exc:
+                    pages[key] = reader.trace, exc
+                    continue
+                request = reader._read_request(endpoint, **query)
+                jobs[key] = (
+                    reader.trace,
+                    pool.submit(self._client.send, request, auth=None, follow_redirects=False),
+                )
+            for key, (trace, task) in jobs.items():
+                reader.trace = trace
+                try:
+                    rows = reader._decode(task.result())
+                except (httpx.HTTPError, OSError) as exc:
+                    rows = _transport_error(exc)
+                except DemoError as exc:
+                    if exc.kind not in (
+                        "network",
+                        "timeout",
+                        "rate_limit",
+                        "not_found",
+                        "protocol",
+                        "validation",
+                    ):
+                        raise
+                    rows = exc
+                except (ValueError, Rejected, KeyError, TypeError):
+                    rows = DemoError("protocol", "无法解析原单回报")
+                pages[key] = reader.trace, rows
+        return pages
+
+    @contextmanager
+    def receipt_reads(self, orders):
+        # 首页仅在这一次核对中可消费一次。后续分页与双号补查沿用原接口。
+        with self._lock:
+            try:
+                self._reader.receipt_pages = {}
+                self._reader.receipt_pages = self._receipt_pages(orders)
+                yield
+            finally:
+                self._reader.receipt_pages = None
+
+    @_operation
+    def finish_exits(self, exits):
+        """仅同一已授权收尾波次。共用一次身份与实仓复核，只有 HTTP 传输并发。"""
+        if not self._exits_only or not self._running or self._write_hold:
+            raise DemoError("paused", "没有模拟收尾权限")
+        exits = deepcopy(exits)
+        if not 1 <= len(exits) <= 5:
+            raise Rejected("收尾数量不符")
+        symbols, keys = set(), set()
+        for body, _ in exits:
+            _validate_body(body)
+            key = body["clOrdId"]
+            if (
+                not body["reduceOnly"]
+                or body["instId"] in symbols
+                or key in keys
+                or key in self._submitted
+                or key in self._ids
+            ):
+                raise Rejected("收尾只允许不同原仓的单次只减仓")
+            symbols.add(body["instId"])
+            keys.add(key)
+        self._identity()
+        rows = self.positions()
+        nets = net_positions(rows)
+        averages = {r["instId"]: r["avgPx"] for r in rows if r["instId"] in symbols}
+        results = {}
+        sent = {}
+        with ThreadPoolExecutor(max_workers=len(exits), thread_name_prefix="demo-reduce") as pool:
+            for body, average in exits:
+                symbol, key = body["instId"], body["clOrdId"]
+                net = nets.get(symbol)
+                if (
+                    not net
+                    or (net > 0) != (body["side"] == "sell")
+                    or abs(net) != Decimal(body["sz"])
+                    or number(averages[symbol], positive=True) != average
+                ):
+                    results[key] = (None, DemoError("validation", "原仓方向、均价或数量已改变"))
+                    continue
+                try:
+                    future = self._submit(body, cancel=False, pool=pool)
+                    sent[key] = (symbol, self.submitted_at(key), future)
+                except DemoError as exc:
+                    results[key] = (None, exc)
+                    # 一旦闸门失效，同波次未交给传输的其余意图一并作废。
+                    for other in keys - sent.keys() - results.keys():
+                        results[other] = (None, exc)
+                    break
+            for key, (symbol, at, future) in sent.items():
+                try:
+                    result = self._write_result(symbol, key, False, future.result, grouped=True)
+                except DemoError as exc:
+                    result = exc
+                results[key] = (at, result)
+        return results
+
+    def _submit(self, body: dict, *, cancel: bool, deadline=None, pool=None):
         symbol, client_id = body["instId"], body["clOrdId"]
         target = "/api/v5/trade/cancel-order" if cancel else "/api/v5/trade/order"
         self._reader.throttle(target)
@@ -1054,12 +1226,21 @@ class DemoAPI:
                 self._cancels.add(client_id)
             else:
                 self._submitted[client_id] = body
+
+        def transmit():
+            return self._client.send(request, auth=None, follow_redirects=False)
+
+        if not cancel:
+            # 本机交给 HTTP 传输层的时刻，不能证明对端已受理。
+            self._last_dispatch = (client_id, now_ms())
+        if pool is not None:
+            return pool.submit(transmit)
+        return self._write_result(symbol, client_id, cancel, transmit)
+
+    def _write_result(self, symbol, client_id, cancel, transmit, *, grouped=False):
         try:
             self._reader.trace = ("CANCEL" if cancel else "PLACE", uuid4().hex, None)
-            if not cancel:
-                # 本机交给 HTTP 传输层的时刻，不能证明对端已受理。
-                self._last_dispatch = (client_id, now_ms())
-            response = self._client.send(request, auth=None, follow_redirects=False)
+            response = transmit()
             self._reader.trace = (*self._reader.trace[:2], response.status_code)
             row = single(_rows(response, client_id))
             oid = _exchange_id(row.get("ordId"))
@@ -1072,7 +1253,9 @@ class DemoAPI:
             error = _transport_error(exc)
         except DemoError as exc:
             if exc.kind == "rate_limit":
-                self._reader.limited(target, response)
+                self._reader.limited(
+                    "/api/v5/trade/cancel-order" if cancel else "/api/v5/trade/order", response
+                )
             # 发送后的本地样本过期不能证明交易所拒单，按未知结果保留原编号。
             if not sample_retry(exc) and exc.kind in {
                 "authentication",
@@ -1096,7 +1279,7 @@ class DemoAPI:
         if sample_retry(error):
             unknown.diagnostic = error.diagnostic
             unknown.clock_values = error.clock_values
-        if error.kind != "redirect":
+        if error.kind != "redirect" and not grouped:
             unknown.evidence = self._collect(symbol, client_id)
             if not cancel and error.kind in ("timeout", "network") and unknown.evidence.order:
                 self._owned.add(client_id)
@@ -1111,8 +1294,8 @@ class DemoAPI:
         if not self._running or self._exits_only:
             raise Rejected("实验未在运行")
         row = single(self._reader.get(Endpoint.MARK, instType="SWAP", instId=SYMBOL))
-        at = self._reader.server_ms()
         stamp = timestamp(row.get("ts"))
+        at = self._response_clock(stamp)
         if (
             row.get("instId") != SYMBOL
             or abs(now_ms() - at) > 1000
@@ -1141,8 +1324,6 @@ class DemoAPI:
 
     def public_minutes(self):
         """仅在已对账空仓后使用。与会话完全分离，不携带身份、权限或私有连接。"""
-        from copy import deepcopy
-
         if self._source == "fixture" and self._mock_transport is None:
             raise Rejected("离线传输缺失")
         if self.features:
