@@ -447,6 +447,9 @@
         return status.retireIssue ?? "账户已空，原只减仓请求仍查无回执。若本人已在欧易模拟盘手动平仓，可只读核对并结案。"
       }
       if status.permitsRecovery {
+        if status.fault?.faultCheck?.hasPrefix("algo_") == true {
+          return "原策略与预算已冻结。确认后复核两次，保护不符或已到复评时刻仍暂停，不补发。"
+        }
         return status.finishing == true ? "只复核原仓与收尾条件，不能恢复新增。" : "保持本场策略和预算，重新核实前不提交。"
       }
       if status.recoveryChecks != nil { return "暂缓提交，正在按原编号只读复核，不重发委托。" }
@@ -467,7 +470,9 @@
       if status.state == .ended { return "本次会话已结束。记录保存在「模拟盘观察」。再次启动前请验证连接。" }
       if status.threeMinute == true {
         if status.state == .blocked { return "已阻止新增，请核对专户、原委托和连接状态。" }
-        if status.resumeExits == true { return "选择 180 秒模拟探索 并确认恢复收尾，只管理已登记的组合，不再开仓。" }
+        if status.resumeExits == true {
+          return "原执行授权已停，本机不主动止盈止损。请核对模拟盘保护与余仓。收尾仅减仓，不能恢复新增。"
+        }
         if status.unresolved { return "请核对委托、持仓与保护。暂停时不会主动发出退出委托。请勿重复提交。" }
         if status.state == .running, let strategy = status.strategy {
           return strategy.allocation + " · 本场策略与上限已冻结。"

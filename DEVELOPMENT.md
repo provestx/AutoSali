@@ -1,3 +1,13 @@
+# 0.5.33 · 保护单读取与原会话复核
+
+仅限 OKX 官方模拟盘。同一后台进程内，已核实成交和保护的三分钟组合遇到部分保护单读取格式异常时暂停提交。选择「模拟盘会话 → 复核并恢复原会话…」，确认后连续两次核实原专户、策略、预算、原委托及逐笔成交、净仓、保护编号与触发条件。通过后继续原场次，保留原席位、资金配置和复评时限。不会补发原委托。
+
+已到复评时刻、触及退出条件、成交或保护变化、未知回执和身份冲突均不能借此恢复。重启、重新验证连接或升级后不继承执行授权。已有余仓时「纳管原场次余仓并收尾」只允许退出，不能恢复新增。暂停时本机不会主动执行止盈止损，请核对模拟盘已有保护。
+
+按 [OKX 有效策略单查询](https://www.okx.com/docs-v5/en/#order-book-trading-algo-trading-get-algo-order-list) 校验字符串字段、毫秒时间与分页结果。诊断只使用本地白名单字段名，不能由 HTTP 200 推断单据有效。仅格式异常的部分字段支持申请原会话复核，其他异常保持原有拦截。原始异常没有字段级记录，无法反推具体失败字段。
+
+同进程短时保留已核实开仓证据，仅供原编号复查。读取门禁关闭期间禁止提交。人工确认后每轮核验都必须与原成交及保护证据相符，核验期间过期或风险发生变化即停止。旧版已失去执行权或已过期的仓位不适用，无在线热补丁。
+
 # 0.5.32 · 按委托号核对手动平仓
 
 [OKX 近三天成交](https://www.okx.com/docs-v5/en/#order-book-trading-trade-get-transaction-details-last-3-days) 的 begin 按 ts 筛选，成交顺序按 fillTime。subType 表示交易类型，posSide 在净仓模式为 net，execType 只表示挂单或吃单。[历史委托](https://www.okx.com/docs-v5/en/#order-book-trading-trade-get-order-history-last-7-days) 的 cTime 与 uTime 为创建和更新时间，末笔成交另有 tradeId、fillTime、fillPx、fillSz。

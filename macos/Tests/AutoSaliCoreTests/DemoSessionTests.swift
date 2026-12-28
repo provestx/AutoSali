@@ -855,6 +855,18 @@ extension DemoSessionTests {
       "environment":"demo", "threeContract":DemoSessionStatus.exploreContract,
       "model":DemoSessionStatus.threeName, "startedAt":time-10000, "pending":true
     ]
+    var protected = values
+    var sample = fault
+    sample["faultKind"] = "validation"
+    sample["faultCode"] = nil
+    sample["faultPending"] = false
+    sample["faultCheck"] = "algo_utime"
+    protected["fault"] = sample
+    protected["pending"] = false
+    let check = try status(protected)
+    XCTAssertTrue(check.permitsRecovery)
+    XCTAssertTrue(check.fault?.summary.contains("保护单 uTime") == true)
+    XCTAssertFalse(check.canVerify)
     let original = try status(values)
     XCTAssertTrue(original.permitsRecovery)
     XCTAssertFalse(original.canVerify)
