@@ -108,6 +108,30 @@ class Journal:
         if not self.owned or not self._held():
             raise LostControl("已失去模拟会话执行权")
 
+    def resume_closing(self, now):
+        """旧版收尾只接续同一专户的原编号，不恢复旧策略、入场计划或执行权。"""
+        self.check()
+        sid = self.previous_id
+        if not isinstance(sid, str) or not re.fullmatch("[a-f0-9]{32}", sid):
+            raise Rejected("原收尾编号未核实")
+        last = self.conn.execute(
+            """SELECT payload FROM snapshots WHERE category=%s
+            AND payload->>'sessionId'=%s AND payload->>'kind'='session'
+            ORDER BY id DESC LIMIT 1""",
+            (EVENTS, sid),
+        ).fetchone()
+        if (
+            not last
+            or last[0].get("state") != "finishing"
+            or last[0].get("source") != ("fixture" if self.fixture else "local")
+        ):
+            raise Rejected("原收尾记录未核实")
+        start = last[0].get("startedAt")
+        if start is not None and (type(start) is not int or not 0 < start <= now):
+            raise Rejected("原收尾时间无效")
+        self.session_id = sid
+        return {"startedAt": start, **(self._timeline(sid, start, now) if start else {})}
+
     def resume_flat(self, contract, model, now, *, portfolio=False):
         """仅恢复同一已验证账户中未结束的实验记录。绝不恢复执行许可或原入场计划。"""
         self.check()
@@ -138,6 +162,23 @@ class Journal:
             or not 0 < start <= now
         ):
             return {}
+        timeline = self._timeline(sid, start, now)
+        if not timeline:
+            return {}
+        self.session_id = sid
+        return {
+            **(
+                {"runContract": run["experimentSha256"], "runStrategy": run.get("strategySha256")}
+                if isinstance(contract, tuple)
+                else {}
+            ),
+            "startedAt": start,
+            "experiment": True,
+            "model": model,
+            **timeline,
+        }
+
+    def _timeline(self, sid, start, now):
         # 旧版已在每次资金快照记录启动时间和首笔基准。没有服务器时钟证据时不推测账单边界。
         query = """SELECT payload FROM snapshots WHERE category=%s AND payload->>'sessionId'=%s
               AND payload->>'kind'='account' AND payload->>'startedAt'=%s AND payload->>'source'=%s"""
@@ -149,16 +190,7 @@ class Journal:
         series = {r["sampledAt"]: r["equity"] for (r,) in reversed(recent)}
         if not start <= first[0]["sampledAt"] <= max(series) <= now:
             raise Rejected("历史快照时钟异常，不能覆盖原会话")
-        self.session_id = sid
         return {
-            **(
-                {"runContract": run["experimentSha256"], "runStrategy": run.get("strategySha256")}
-                if isinstance(contract, tuple)
-                else {}
-            ),
-            "startedAt": start,
-            "experiment": True,
-            "model": model,
             "series": [{"at": stamp, "equity": equity} for stamp, equity in series.items()],
             "baseline": {
                 "at": first[0]["sampledAt"],

@@ -276,8 +276,10 @@ def labels(base, t, c, received, due):
     return events
 
 
-def closing_labels(api, journal, at, *, pending=None, on_fault=None):
+def closing_labels(api, journal, at, *, pending=None, on_fault=None, deadline=None):
     """收尾优先核实仓位。只在空仓后处理本会话已到期的标签，不再发报。"""
+    from time import monotonic
+
     t = at // BAR * BAR
     if pending is None:
         _, pending = journal.three_history(at)
@@ -285,7 +287,7 @@ def closing_labels(api, journal, at, *, pending=None, on_fault=None):
     for symbol, due in list(pending.items()):
         if not any(p["targetEnd"] <= t for p in due):
             continue
-        if now_ms() - at > 2000 or reads >= 8:
+        if now_ms() - at > 2000 or reads >= 8 or (deadline and monotonic() >= deadline):
             break
         reads += 1
         pending.pop(symbol)
@@ -310,3 +312,40 @@ def closing_labels(api, journal, at, *, pending=None, on_fault=None):
             costBps=COST,
         )
         yield from labels(base, t, c, received, due)
+
+
+def final_labels(api, journal, at):
+    """交易已核清。标签最多等待一秒，后台只能读取匿名行情，不能访问数据库。"""
+    from queue import Empty, Queue
+    from threading import Thread
+    from time import monotonic
+    from types import SimpleNamespace
+
+    _, due = journal.three_history(at)
+    if not any(row["targetEnd"] <= at for rows in due.values() for row in rows):
+        return []
+    market = api.public_minutes()
+    source = SimpleNamespace(fixture=journal.fixture)
+    results = Queue()
+    expires = monotonic() + 1
+
+    def collect():
+        try:
+            for row in closing_labels(market, source, at, pending=due, deadline=expires):
+                results.put(row)
+        except (Rejected, RuntimeError, OSError, ValueError, TypeError, ArithmeticError, KeyError):
+            return
+        finally:
+            results.put(None)
+
+    Thread(target=collect, name="public-labels", daemon=True).start()
+    events = []
+    while True:
+        try:
+            row = results.get(timeout=max(0, expires - monotonic()))
+        except Empty:
+            break
+        if row is None:
+            break
+        events.append(row)
+    return events

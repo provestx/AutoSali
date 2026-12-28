@@ -7,17 +7,7 @@
   import UniformTypeIdentifiers
 
   private enum DemoTime {
-    static let clock: DateFormatter = {
-      let result = DateFormatter()
-      result.locale = Locale(identifier: "en_US_POSIX")
-      result.timeZone = TimeZone(secondsFromGMT: 0)
-      result.dateFormat = "yyyy-MM-dd HH:mm:ss.SSS"
-      return result
-    }()
-
-    static func stamp(_ ms: Int) -> String {
-      clock.string(from: Date(timeIntervalSince1970: Double(ms) / 1000))
-    }
+    static func stamp(_ ms: Int) -> String { ShanghaiClock.event(ms) }
 
     static func age(_ ms: Int, at: Int) -> String {
       guard at >= ms else { return "时钟待核实" }
@@ -33,7 +23,7 @@
       let panel = NSSavePanel()
       panel.title = "导出本机研究记录"
       panel.message = "保存本次会话截至导出首批记录时的事件和到期标签，含虚拟金额，排除账户身份与凭据。仅供本机复盘，无 A13 独立评估资格。请选择本地非同步目录。"
-      panel.nameFieldStringValue = "AutoSali-研究-\(start).jsonl"
+      panel.nameFieldStringValue = "AutoSali-研究-北京-\(ShanghaiClock.filename(start)).jsonl"
       if let type = UTType(filenameExtension: "jsonl") { panel.allowedContentTypes = [type] }
       return panel.runModal() == .OK ? panel.url : nil
     }
@@ -47,7 +37,7 @@
       }
       do {
         let result = try await DemoResearch.save(session: session, to: file, load: load)
-        return "已保存 \(result.count) 条记录，含 \(result.fills) 笔成交和 \(result.labels) 条到期标签。文件末行附清单和摘要。"
+        return "已保存 \(result.count) 条记录，含 \(result.fills) 笔成交和 \(result.labels) 条到期标签。截至 \(DemoSessionStatus.eventTime(result.cutoff))。文件末行附清单和摘要。"
       } catch {
         return "未能导出。请核对本机后台和会话，选择本地非同步目录中的新文件名。"
       }
@@ -180,7 +170,7 @@
       let key = replay.request
       VStack(alignment: .leading, spacing: 16) {
         HStack(alignment: .top) {
-          Heading(title: "模拟盘观察", detail: "只读 · 虚拟资金 · 时间统一为 UTC")
+          Heading(title: "模拟盘观察", detail: "只读 · 虚拟资金 · 全部为北京时间")
           if replay.loaded == key.query, let session = replay.data?.session {
             Button {
               export(session)
@@ -551,7 +541,7 @@
               AxisGridLine()
               AxisValueLabel {
                 if let date = mark.as(Date.self) {
-                  Text(String(DemoTime.clock.string(from: date).dropFirst(5).prefix(14)))
+                  Text(ShanghaiClock.timeline(date))
                 }
               }
             }

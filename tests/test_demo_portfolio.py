@@ -562,3 +562,95 @@ def test_catalog_restart(pg_db, venues, tmp_path, catalog, monkeypatch):
             s.three_minute(Event(), identity=lib.FrozenStrategy(lib.BASELINE).identity)
         assert s.three_minute(Event(), identity=identity)["state"] == "running"
         assert not venues.posts
+
+
+def test_display_shanghai():
+    from autosali.control.demo_observe import display_time
+
+    assert display_time(1798732800001) == "2027-01-01 00:00:00.001"
+    assert display_time(1798675200123) == "2026-12-31 08:00:00.123"
+
+
+@pytest.mark.postgres
+def test_finish_readonly_recheck(pg_db, venues, clock, tmp_path):
+    venues.products = []
+    original = venues.transport.handler
+
+    def timeout(req):
+        if req.url.path.endswith("/account/positions"):
+            raise httpx.ReadTimeout("private", request=req)
+        return original(req)
+
+    with closing(DemoSession(pg_db[0], KEYS, home=tmp_path)) as s:
+        s.connect()
+        old = s.three_minute(Event())
+        venues.transport.handler = timeout
+        assert s.tick()["state"] == "blocked"
+        venues.transport.handler = original
+        first = s.finish()
+        assert first["finishStep"] == "second" and not first["verified"]
+        venues.transport.handler = timeout
+        assert s.tick()["finishStep"] == "recheck"
+        venues.transport.handler = original
+        clock[0] += 1000
+        assert s.tick()["finishStep"] == "second"
+        assert not s._active.is_set() and not s._binding.api._running
+    with closing(DemoSession(pg_db[0], KEYS, home=tmp_path)) as s:
+        clock[0] += 1000
+        reopened = s.connect()
+        assert reopened["sessionId"] == old["sessionId"] and reopened["finishStep"] == "second"
+        assert reopened["baseline"] == old["baseline"]
+        assert not reopened["canStart"] and not reopened["verified"]
+        assert not s._active.is_set() and not s._binding.api._running
+        assert s.tick()["state"] == "ended" and not venues.posts
+
+
+@pytest.mark.postgres
+def test_finish_restart_book(pg_db, venues, clock, tmp_path):
+    venues.products = venues.products[:2]
+    with closing(DemoSession(pg_db[0], KEYS, home=tmp_path)) as s:
+        s.connect()
+        old = s.three_minute(Event())
+        s.tick()
+        s.tick()
+        assert s.finish()["finishStep"] == "position"
+    with closing(DemoSession(pg_db[0], KEYS, home=tmp_path)) as s:
+        clock[0] += three.STEP
+        view = s.connect()
+        assert view["finishing"] and view["resumeExits"] and view["sessionId"] == old["sessionId"]
+        assert len(venues.posts) == 2 and not s._binding.api._running
+        assert s.three_minute(Event())["state"] == "finishing"
+        assert len(venues.posts) == 4 and all(row["reduceOnly"] for _, row in venues.posts[2:])
+        assert s.tick()["state"] == "ended"
+
+
+@pytest.mark.postgres
+def test_bounded_label_wait(pg_db, venues, clock, tmp_path, monkeypatch):
+    from time import monotonic
+
+    from autosali.control.demo_research import record
+
+    gate, called = Event(), Event()
+
+    class Slow:
+        def research_minutes(self, *_):
+            called.set()
+            gate.wait(5)
+            raise Rejected("网络延迟")
+
+    monkeypatch.setattr(three, "load", lambda _: {})
+    monkeypatch.setattr(three, "score", lambda *_: (0.5, 0))
+    with closing(DemoSession(pg_db[0], KEYS, home=tmp_path)) as s:
+        s.connect()
+        at = clock[0]
+        s.three_minute(Event())
+        historical = next(e for e in records(pg_db[0]) if e.get("predictionKind") == "three_minute")
+        clock[0] += three.STEP
+        monkeypatch.setattr(s._binding.api, "public_minutes", Slow)
+        start = monotonic()
+        try:
+            assert s.finish()["state"] == "ended"
+            assert called.is_set() and monotonic() - start < 3 and not venues.posts
+        finally:
+            gate.set()
+        assert record(pg_db[0], 1, at, historical, clock[0])[0]["labelStatus"] == "missing"

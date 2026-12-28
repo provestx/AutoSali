@@ -7,7 +7,7 @@
   private func decimal(_ n: Double) -> String { String(format: "%.6f", n) }
   private func signed(_ n: Double) -> String { String(format: "%+.6f", n) }
   private func interval(_ part: ProvMO.Window) -> String {
-    String(part.fromUtc.prefix(10)) + " 至 " + String(part.untilUtc.prefix(10))
+    ShanghaiClock.instant(part.fromUtc) + " 至 " + ShanghaiClock.instant(part.untilUtc)
   }
   private struct DetailRow: View {
     let label, value: String
@@ -130,10 +130,10 @@
             .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 6)
         }
       }
-      Panel("来源与兼容性", "训练窗口、实际训练日期和模型冻结时间分别记录。") {
-        if let period = m.evaluation["fit24"] { DetailRow("训练数据", interval(period) + "  UTC，右端不含") }
-        DetailRow("训练日期", train.trainedAtUtc ?? "未单独记录，待验证")
-        DetailRow("冻结时间", m.frozenAtUtc)
+      Panel("来源与兼容性", "训练窗口和冻结时刻按北京时间显示，只有日期的来源保留原日期。") {
+        if let period = m.evaluation["fit24"] { DetailRow("训练数据", interval(period) + "  北京时间，右端不含") }
+        DetailRow("训练日期", train.trainedAtUtc.map(ShanghaiClock.instant) ?? "未单独记录，待验证")
+        DetailRow("冻结时间（北京）", ShanghaiClock.instant(m.frozenAtUtc))
         DetailRow("行情来源", m.lineage.source)
         DetailRow("依赖", m.dependencies.joined(separator: "、") + " ≥ " + m.compatible.minPython)
         DetailRow(
@@ -218,7 +218,7 @@
         }
       }
       Panel("输入、标准化与输出") {
-        DetailRow("特征输入", "每个合约在 UTC 日界取样。使用 t−26 至 t−2 的 25 根连续正数小时收盘价。")
+        DetailRow("特征输入", "每个合约在北京时间 08:00 取样。使用 t−26 至 t−2 的 25 根连续正数小时收盘价。")
         DetailRow("标准化", "按训练集均值和标准差归一化，截断至 ±" + String(card.model.clip) + "。")
         DetailRow("输出", card.model.output + "  ·  0 到 1 的概率，缺少合格输入时为空。")
         DetailRow("标签", "t+23 小时收盘价严格高于 t 时刻开盘价记为上涨，相等时记为未上涨。")
@@ -266,7 +266,7 @@
     var body: some View {
       let evidence = card.evaluation
       let train = card.model.fit
-      Panel("时间切分与覆盖", "按 UTC 划分，区间不含终点。只有保留期附带逐样本输入与标签。") {
+      Panel("时间切分与覆盖", "按北京时间显示，区间不含终点。只有保留期附带逐样本输入与标签。") {
         Picker("区间", selection: $split) {
           ForEach(ProvMO.sections, id: \.0) { item in Text(item.1).tag(item.0) }
         }.pickerStyle(.segmented).labelsHidden()
