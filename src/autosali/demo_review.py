@@ -44,7 +44,67 @@ REASONS = {
 }
 
 
-def decision(api, model, leg, plan, prior, due, fixture, on_fault):
+# 换仓只比较同一预测窗口的未来现金流。已付开仓手续费只进账本。
+BUFFER = Decimal(2)
+IMPACT = Decimal(1)
+COST_FIELDS = (
+    "edgeBps",
+    "switchCostBps",
+    "edgeAfterCostBps",
+    "futureFeeBps",
+    "spreadCostBps",
+    "impactCostBps",
+    "bufferBps",
+)
+WEAK = "短暂转弱，换向增益不足，保留原保护并缓冲一窗。"
+KEEP = "同向信号仍合格，保持原仓和保护，不加仓。"
+SKIP = "预测收益未覆盖双边手续费、价差、滑点和缓冲，不开仓。"
+
+
+def compare(gain, fees, spreads, impact):
+    cost = fees + spreads + impact + BUFFER
+    return {
+        k: format(v, ".10f")
+        for k, v in zip(
+            COST_FIELDS, (gain, cost, gain - cost, fees, spreads, impact, BUFFER), strict=True
+        )
+    }
+
+
+def entry_cost(expected, fee, spread, slip):
+    # 预估新仓整个回合，滑点按相对标记价的单侧偏离超出半价差的部分计。
+    impact = max(IMPACT, slip - spread / 2)
+    return compare(abs(expected), 2 * fee, spread, 2 * impact)
+
+
+def retain(same, direction, probability, expected, fee, spread, slip, weak):
+    # 比较平旧 + 开反向两笔新交易；后续同等退出成本相抵。
+    signed = expected if same == "long" else -expected
+    support = probability if same == "long" else 1 - probability
+    facts = compare(-2 * signed, 2 * fee, spread, 2 * max(IMPACT, slip - spread / 2))
+    if direction == same:
+        return "renew", {**facts, "weakWindows": 0}
+    if support <= Decimal(".48") and signed < 0:
+        return "reverse", facts
+    if (
+        support >= Decimal(".48")
+        and signed >= -BUFFER
+        and weak < 2
+        and Decimal(facts["edgeAfterCostBps"]) <= 0
+    ):
+        return "renew", {**facts, "weakWindows": weak + 1}
+    return ("flat" if direction == "flat" else "reverse"), facts
+
+
+def explain(code, facts):
+    if code == "renew" and "weakWindows" in facts:
+        return WEAK if facts["weakWindows"] else KEEP
+    if code in ("flat", "reverse") and "edgeBps" in facts:
+        return "反向风险、偏离或连续转弱超出缓冲，只减仓退出，不直接反手。"
+    return REASONS[code]
+
+
+def decision(api, model, leg, plan, prior, due, fixture, on_fault, *, cost_aware=False):
     held = leg["holding"]
     symbol, end = held["instId"], held["exitAt"]
     at = three.now_ms()
@@ -111,9 +171,9 @@ def decision(api, model, leg, plan, prior, due, fixture, on_fault):
         or not 0 <= api.account_clock() - quote < market.QUOTE_MS
     ):
         result = "stale"
-    elif direction == "flat":
+    elif not cost_aware and direction == "flat":
         result = "flat"
-    elif direction != ("long" if net > 0 else "short"):
+    elif not cost_aware and direction != ("long" if net > 0 else "short"):
         result = "reverse"
     elif depth < abs(net):
         result = "depth"
@@ -125,7 +185,55 @@ def decision(api, model, leg, plan, prior, due, fixture, on_fault):
         > Decimal(".002") * number(row["referencePx"], positive=True)
     ):
         result = "cost"
+    elif cost_aware:
+        result, detail = retain(
+            "long" if net > 0 else "short",
+            direction,
+            prob,
+            expected,
+            fee,
+            spread,
+            slip,
+            leg.get("weakWindows", 0),
+        )
+        facts.update(detail)
+        if result == "renew":
+            row["positionDecision"] = "hold"
     else:
         result = "renew"
-    row["reason"] = REASONS[result]
+    row["reason"] = explain(result, facts)
     return result, facts, events
+
+
+def compare_seat(row, book):
+    """仅作等名义比较。无任何换币委托权，不能凭排名挤走仍受保护的仓位。"""
+    eligible = []
+    for key, leg in book.items():
+        if (
+            not leg.get("holding")
+            or leg.get("pending")
+            or leg.get("issue")
+            or leg.get("holdStart") != row["targetStart"]
+        ):
+            continue
+        raw = Decimal(leg["holdEdge"])
+        current = raw if Decimal(leg["holding"]["net"]) > 0 else -raw
+        eligible.append((current, key))
+    if not eligible:
+        return
+    incumbent, key = min(eligible)
+    held = book[key]
+    # 入围阶段尚未取新标的专户费率，按容许的单边上限估算，不据此执行。
+    spread = Decimal(held["holdSpread"])
+    costs = compare(
+        abs(Decimal(row["expectedReturnBps"])) - incumbent,
+        Decimal(held["holdFee"]) + 5,
+        (spread + Decimal(row["spreadBps"])) / 2,
+        max(IMPACT, Decimal(held["holdSlip"]) - spread / 2) + IMPACT,
+    )
+    row.update(costs, comparedSymbol=key)
+    row["reason"] = (
+        "席位已满，换币增益不足，保留原仓。"
+        if Decimal(costs["edgeAfterCostBps"]) <= 0
+        else "席位已满，换币仅作比较，等待原仓独立退出并核清。"
+    )

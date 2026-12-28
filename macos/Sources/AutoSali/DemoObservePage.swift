@@ -316,6 +316,17 @@
           )
           .font(.callout).foregroundStyle(.secondary)
         }
+        if let totals = data.symbolTotals, !totals.isEmpty {
+          DisclosureGroup("本场逐币累计 · 含当前毛浮动，按成交与账单核对") {
+            ForEach(totals) { coin in
+              VStack(alignment: .leading) {
+                Text(coin.symbol + "  本场净盈亏 " + Style.pnl(coin.sessionNet) + " USDT").fontWeight(.medium)
+                Text("已实现毛额 \(Style.pnl(coin.grossRealized))   交易费 \(Style.pnl(coin.actualFees))   资金费 \(Style.pnl(coin.actualFunding))   已实现净额 \(Style.pnl(coin.netRealized))")
+                  .foregroundStyle(.secondary)
+              }.frame(maxWidth: .infinity, alignment: .leading)
+            }
+          }
+        }
         if let positions = data.positions, let stamp = data.positionsAt {
           Text(DemoTime.stamp(stamp)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
           if positions.isEmpty {
@@ -327,15 +338,17 @@
                   Tag(name: position.net.hasPrefix("-") ? "空" : "多", tint: Style.violet)
                   Text(position.symbol).fontWeight(.semibold)
                   Text("净持仓 \(position.net) 张")
+                  Text("当前仓净盈亏 " + Style.pnl(position.currentNet) + " USDT").fontWeight(.medium)
                 }
                 Text(
-                  "均价 \(position.average ?? "—")   标记价 \(position.mark ?? "—")   浮动盈亏 \(position.upl ?? "—")"
+                  "均价 \(position.average ?? "—")   标记价 \(position.mark ?? "—")   毛浮动 \(Style.pnl(position.upl))"
                 )
                 .foregroundStyle(.secondary)
                 Text(
-                  "已实现损益 \(position.realizedPnl ?? "—")   手续费 \(position.fee ?? "—")   资金费 \(position.fundingFee ?? "—")"
+                  "已实现毛额 \(Style.pnl(position.currentGross))   手续费 \(Style.pnl(position.fee))   资金费 \(Style.pnl(position.fundingFee))"
                 )
                 .foregroundStyle(.secondary)
+                Text("按 5 基点估算平仓手续费 \(Style.pnl(position.exitEstimate)) USDT，未扣入实际盈亏").font(.caption)
                 if let updated = position.updatedAt {
                   Text("持仓更新 \(DemoTime.stamp(updated))").font(.caption).foregroundStyle(.secondary)
                 }

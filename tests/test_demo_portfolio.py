@@ -231,7 +231,12 @@ def venues(market, exchange, clock, monkeypatch, tmp_path, request):
 
 
 @pytest.mark.postgres
-async def test_finder_portfolio(pg_db, venues, clock, monkeypatch, tmp_path, keychain):
+@pytest.mark.parametrize("policy", [strategy.REVIEW, strategy.COST_REVIEW])
+async def test_finder_portfolio(pg_db, venues, clock, monkeypatch, tmp_path, keychain, policy):
+    if policy == strategy.COST_REVIEW:
+        monkeypatch.setattr(
+            three, "score", lambda m, t, c, v: (0.4, -45.0) if c[0] == "99.5" else (0.6, 45.0)
+        )
     monkeypatch.setattr(
         demo.DemoController, "_official", staticmethod(lambda v: v["source"] == "fixture")
     )
@@ -264,7 +269,7 @@ async def test_finder_portfolio(pg_db, venues, clock, monkeypatch, tmp_path, key
                 contract=strategy.CONTRACT,
                 notionalPercent=10,
                 sizingSha256=strategy.SIZING,
-                reviewSha256=strategy.REVIEW,
+                reviewSha256=policy,
             )
         )["ok"]
         async with asyncio.timeout(6):
@@ -274,8 +279,27 @@ async def test_finder_portfolio(pg_db, venues, clock, monkeypatch, tmp_path, key
                     break
                 await asyncio.sleep(0.03)
         assert {(o["instId"], o["side"]) for _, o in venues.posts} == {(BTC, "buy"), (ETH, "sell")}
-        assert live["reviewSha256"] == strategy.REVIEW
+        assert live["reviewSha256"] == policy
         assert live["notionalPercent"] == 10
+        if policy == strategy.COST_REVIEW:
+            assert live["account"]["openedLong"] == live["account"]["openedShort"] == 1
+            for pos in venues.positions.values():
+                pos.update(fee="-0.001", fundingFee="0", realizedPnl="-0.001")
+            venues.data["account/bills"] = [
+                {
+                    "instType": "SWAP",
+                    "instId": r["instId"],
+                    "type": "2",
+                    "subType": "3",
+                    "ccy": "USDT",
+                    "tradeId": r["tradeId"],
+                    "billId": r["billId"],
+                    "fee": r["fee"],
+                    "ts": str(clock[0] + 1),
+                }
+                for r in venues.executions.values()
+            ]
+            monkeypatch.setattr(three, "score", lambda *args: (0.5, 0.0))
         clock[0] += three.STEP
         async with asyncio.timeout(6):
             while True:
@@ -287,6 +311,10 @@ async def test_finder_portfolio(pg_db, venues, clock, monkeypatch, tmp_path, key
                 ):
                     break
                 await asyncio.sleep(0.03)
+        if policy == strategy.COST_REVIEW:
+            assert all(D(p["currentNet"]) == D("-.001") for p in live["account"]["positions"])
+            assert all(D(p["sessionNet"]) == D("-.001") for p in live["account"]["symbolTotals"])
+            assert live["account"]["predictedFlat"] == 2
         assert len(venues.posts) == 2
         assert all(
             i["covered"] and i["quantity"] == "10" and i["sizeReason"] == "depth"
@@ -304,8 +332,22 @@ async def test_finder_portfolio(pg_db, venues, clock, monkeypatch, tmp_path, key
         redacted(events)
         reviews = [e for e in events if e.get("reviewCode") == "renew"]
         assert len(reviews) == 2
+        if policy == strategy.COST_REVIEW:
+            assert all(e["weakWindows"] == 1 and D(e["switchCostBps"]) > 0 for e in reviews)
+            assert all(
+                "actualFeeBps" in e and e["fillNet"] == "-0.001"
+                for e in events
+                if e["kind"] == "fill"
+            )
+            assert any(
+                D(t["netRealized"]) == D("-.001")
+                for e in events
+                for t in e.get("symbolTotals", [])
+                if t["netRealized"]
+            )
+
         for e in reviews:
-            assert e["reviewSha256"] == strategy.REVIEW and e["extensions"] == 1
+            assert e["reviewSha256"] == policy and e["extensions"] == 1
             assert e["nextReviewAt"] == e["previousExitAt"] + three.STEP
             assert e["reviewId"] in {
                 f.get("decisionId") for f in events if f.get("predictionKind") == "three_minute"
@@ -327,7 +369,7 @@ async def test_finder_portfolio(pg_db, venues, clock, monkeypatch, tmp_path, key
             e["side"]
             for e in events
             if e.get("predictionKind") == "three_minute" and e["labelStatus"] == "mature"
-        } == {"short", "long"}
+        } >= {"short", "long"}
         assert any(len(e.get("portfolioItems", [])) == 2 for e in events)
 
 
@@ -2118,3 +2160,70 @@ def test_cash_dynamic_five_slots(
             assert D(free) * D(".98") < D(b["usedMargin"]) < D(free)
         s.tick()
         assert len(venues.posts) == 5 and not v["pending"]
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize("five", [True])
+@pytest.mark.parametrize(
+    "scenario", ["buffer", "cost", "stop", "weak", "five", "reverse", "unknown", "stale"]
+)
+def test_cost_portfolio(pg_db, venues, clock, tmp_path, multi_catalog, monkeypatch, five, scenario):
+    identity = multi_catalog(3, 5)
+    count = 5 if scenario == "five" else 1
+    venues.products = venues.products[:count]
+    score = [0.6, 0.5 if scenario == "cost" else 45.0]
+    monkeypatch.setattr(
+        three,
+        "score",
+        lambda m, t, c, v: (1 - score[0], -score[1]) if c[0] == "99.5" else tuple(score),
+    )
+    with closing(DemoSession(pg_db[0], KEYS, home=tmp_path)) as s:
+        s.connect()
+        live = s.three_minute(
+            Event(), identity=identity, target_percent=10, rolling=True, cost_aware=True
+        )
+        assert live["reviewSha256"] == strategy.COST_REVIEW
+        for i in range(count):
+            live = s.tick()
+        if scenario == "cost":
+            assert (
+                not venues.posts
+                and live["account"]["costSkipped"] == 1
+                and not s._binding.api._approved_entry
+            )
+            return
+        assert len(venues.posts) == count
+        assert live["account"]["openedLong"] + live["account"]["openedShort"] == count
+        initial = dict(venues.protection)
+        for i in range(2):
+            score[:] = [0.499, -0.1]
+            clock[0] += three.STEP
+            s.tick()
+            s.tick()
+            assert venues.protection == initial and len(venues.posts) == count
+        if scenario == "unknown":
+            s.request_pause()
+        if scenario == "stop":
+            venues.protection.clear()
+        if scenario == "stale":
+            clock[0] += 31000
+        if scenario == "reverse":
+            score[:] = [0.46, -0.2]
+        if scenario in ("five", "buffer"):
+            score[:] = [0.58, 0.3]
+        clock[0] += three.STEP
+        s.tick()
+        live = s.tick()
+        if scenario in ("five", "buffer"):
+            assert venues.protection == initial and len(venues.posts) == count
+            assert all(x["extensions"] == 3 for x in live["portfolio"]["items"])
+        elif scenario == "unknown":
+            assert len(venues.posts) == count
+        else:
+            assert (
+                not venues.positions
+                and len(venues.posts) == 2
+                and venues.posts[-1][1]["reduceOnly"]
+            )
+        rows = [r for r in records(pg_db[0]) if r.get("weakWindows")]
+        assert len(rows) == 2 * count and all(r["reviewCode"] == "renew" for r in rows)

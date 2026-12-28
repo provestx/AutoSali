@@ -89,6 +89,8 @@ public enum DemoResearch {
     "tradeAction","submittedAt","positionDecision","faultRetryAt","faultBillType","faultBillSubType","faultCode","faultHTTP","faultCheck","faultPending",
     "strategyId","strategyVersion","strategySha256","strategyLong","strategyShort","strategyLongProbBps","strategyShortProbBps","strategyLimit","strategyFloor","strategyMin","strategyMax",
     "sizeCaps","featureSha256","featureTick","featureLot","demoTick","demoLot","faceValue","requestedLimit",
+    "reductionsPerHour","symbolTotals","predictedLong","predictedShort","predictedFlat","openedLong","openedShort","closedOrders","fillCount","costSkipped",
+    "edgeBps","switchCostBps","edgeAfterCostBps","futureFeeBps","spreadCostBps","impactCostBps","bufferBps","weakWindows","comparedSymbol","actualFeeBps","fillNet",
     "reviewSha256","reviewCode","reviewId","extensions","firstOpenedAt","reviewedAt","previousExitAt",
     "nextReviewAt","holdQuoteAt","holdFeeBps","holdSpreadBps","holdSlippageBps",
     "cashPool","cashPerSeat","cashRemaining","cashReserve","exitReserve","usedMargin","fullBudget","sizingSha256","notionalPercent","targetQty","plannedQty","sizeReason","zeroMinutes","lastZeroAt","volumeField","marketEnvironment",
@@ -119,7 +121,7 @@ public enum DemoResearch {
 
   private static func reviewed(_ event: [String: Any], kind: String) -> Bool {
     let positions: Set<String> = [
-      "symbol", "net", "average", "mark", "upl", "realizedPnl", "fee", "fundingFee", "updatedAt",
+      "currentNet","sessionNet","currentGross","exitEstimate","symbol", "net", "average", "mark", "upl", "realizedPnl", "fee", "fundingFee", "updatedAt",
     ]
     func scalar(_ value: Any) -> Bool {
       value is NSNull || value is NSNumber || value is String
@@ -130,7 +132,7 @@ public enum DemoResearch {
       guard source == (live ? "okx_public" : "okx_demo"),
         event["dataSource"] as? String == (live ? "okx_anonymous_trade_candles_1m" : "okx_public_history_candles_1m") else { return false }
     }
-    if let policy = event["reviewSha256"], policy as? String != DemoSessionStatus.reviewContract { return false }
+    if let policy = event["reviewSha256"], ![DemoSessionStatus.reviewContract,DemoSessionStatus.legacyReview].contains(policy as? String ?? "") { return false }
     if let code = event["reviewCode"] {
       let codes = ["renew","reverse","flat","input","stale","limit","risk","market","cost","depth","stop","finish","recovery",
         "manual","unknown_order","pending_order","position_set","open_orders","protection_count","seat_cap","leg_issue","position_size","entry_price","protection","risk_cap","gross_cap","margin_cap","available","risk_data"]
@@ -215,6 +217,18 @@ public enum DemoResearch {
           "unit_dictionary", "position_before_after",
         ]
         return known.isSuperset(of: issues)
+      }
+      if key == "symbolTotals" {
+        guard kind == "account", let totals = value as? [[String: Any]] else { return false }
+        let allowed: Set<String> = ["grossRealized","actualFees","actualFunding","netRealized","sessionNet"]
+        for var total in totals {
+          guard let name = total.removeValue(forKey:"symbol") as? String,
+            name.range(of: #"\A[A-Z0-9]{1,40}-USDT-SWAP\z"#, options:.regularExpression) != nil,
+            Set(total.keys)==allowed,
+            total.values.allSatisfy({ $0 is NSNull || Double($0 as? String ?? "")?.isFinite == true })
+          else { return false }
+        }
+        return true
       }
       if key == "positions", !(value is NSNull) {
         guard kind == "account", let items = value as? [[String: Any]] else { return false }

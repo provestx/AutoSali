@@ -5,6 +5,7 @@ import json
 import re
 from decimal import Decimal, localcontext
 
+from autosali import demo_results as results
 from autosali import demo_scan as market
 from autosali import demo_three as three
 from autosali import demo_three_strategy as exploration
@@ -48,6 +49,13 @@ def reason(row):
     return "原因已隐藏，请核对会话状态"
 
 
+def totals(row):
+    return [
+        {"symbol": check_symbol(x["symbol"]), **{key: amount(x, key) for key in results.TOTALS}}
+        for x in objects(row["symbolTotals"])
+    ]
+
+
 def positions(row):
     if row.get("positions") is None:
         return None
@@ -68,6 +76,7 @@ def positions(row):
             "realizedPnl": amount(item, "realizedPnl"),
             "fee": amount(item, "fee"),
             "fundingFee": amount(item, "fundingFee"),
+            **{k: amount(item, k) for k in results.MONEY if k in item},
             "updatedAt": time_ms(item.get("uTime")),
         }
     return list(positions.values())
@@ -349,9 +358,19 @@ def record(conn, key, at, row, cutoff, through=None):
             if row.get(field) is not None:
                 event[field] = amount(row, field, positive=True)
     if "reviewSha256" in row:
-        if row["reviewSha256"] != exploration.REVIEW:
+        if row["reviewSha256"] not in exploration.REVIEWS:
             raise Rejected("续持契约异常")
-        event["reviewSha256"] = exploration.REVIEW
+        event["reviewSha256"] = row["reviewSha256"]
+        if row["reviewSha256"] == exploration.COST_REVIEW and kind == "risk":
+            for field in demo_review.COST_FIELDS:
+                if field in row:
+                    event[field] = amount(row, field)
+            if row.get("costSkipped") is True:
+                event["costSkipped"] = True
+            if "weakWindows" in row:
+                event["weakWindows"] = order_count(row["weakWindows"])
+            if "comparedSymbol" in row:
+                event["comparedSymbol"] = check_symbol(row["comparedSymbol"])
     if "reviewCode" in row:
         count = order_count(row.get("extensions"))
         if (
@@ -677,10 +696,21 @@ def record(conn, key, at, row, cutoff, through=None):
             fee=amount(row, "fee") if row.get("feeCcy") == "USDT" else None,
             feeCcy="USDT" if row.get("feeCcy") == "USDT" else None,
             fillPnl=amount(row, "fillPnl"),
+            **{
+                k: amount(row, k)
+                for k in ("fillNet", "actualFeeBps")
+                if row.get("feeCcy") == "USDT" and k in row
+            },
             slippageBps=format(bps, ".8f") if bps is not None else None,
             slippageSource="fill_vs_reference" if bps is not None else None,
         )
     elif kind == "account":
+        if "symbolTotals" in row:
+            event.update(
+                reductionsPerHour=amount(row, "reductionsPerHour"),
+                symbolTotals=totals(row),
+                **{k: order_count(row.get(k)) for k in results.COUNTS},
+            )
         if "portfolio" in row:
             book = row["portfolio"]
             legs = objects(book["items"])

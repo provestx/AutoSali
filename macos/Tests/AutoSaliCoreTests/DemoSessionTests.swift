@@ -349,6 +349,17 @@ extension DemoSessionTests {
     controls.prepare(.three, at: time, modelReady: false)
     let rolling = try XCTUnwrap(controls.confirming)
     XCTAssertTrue(rolling.rolling)
+    XCTAssertTrue(rolling.costAware)
+    var legacy = controls
+    legacy.costAware = false
+    XCTAssertNil(legacy.confirm(rolling, at: time, modelReady: false))
+    legacy.prepare(.three, at: time, modelReady: false)
+    let consentV1 = try XCTUnwrap(legacy.confirming)
+    let requestV1 = try XCTUnwrap(legacy.confirm(consentV1, at: time, modelReady: false))
+    let v1 = try XCTUnwrap(JSONSerialization.jsonObject(with: requestV1.encode(revision: rev)) as? [String: Any])
+    XCTAssertEqual(v1["reviewSha256"] as? String, DemoSessionStatus.legacyReview)
+    XCTAssertNotEqual(DemoSessionStatus.legacyReview, DemoSessionStatus.reviewContract)
+    XCTAssertEqual(DemoSessionStatus.reviewContract, "47efb2cdd4f22ac95c3d7d443b6b07fb52c2e1b9704417eebe4f5355585032e9")
     var fixed = controls
     fixed.rolling = false
     XCTAssertNil(fixed.confirm(rolling, at: time, modelReady: false))

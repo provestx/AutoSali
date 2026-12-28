@@ -142,6 +142,7 @@ class Scan:
     gaps: dict = field(default_factory=dict)
     retried: set = field(default_factory=set)
     refused: int = 0
+    cost_skips: int = 0
     reused: int = 0
     done: int | None = None
     quoted_out: int = 0

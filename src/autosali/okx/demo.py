@@ -641,7 +641,11 @@ class DemoAPI:
         self._ready()
         self._reader.trace = None
         try:
-            return {"source": self._source, **breakdown(self._reader, begin_ms, end_ms)}
+            self._bill_match = None
+            evidence = {"trades": {}, "funding": {}, "bad": set()}
+            totals = breakdown(self._reader, begin_ms, end_ms, evidence=evidence)
+            self._bill_match = evidence
+            return {"source": self._source, **totals}
         except BillCheck as exc:
             error = DemoError("validation", str(exc))
             error.diagnostic = exc.diagnostic
@@ -1179,6 +1183,10 @@ class DemoAPI:
             min(quote + QUOTE_MS, target + ENTRY_MS),
         )
         return order, quote
+
+    def discard_entry(self):
+        """本地成本未通过时撤销尚未使用的单次报价许可，绝不发出请求。"""
+        self._approved_entry = None
 
     @_operation
     def review_market(self, symbol, leg):

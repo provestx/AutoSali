@@ -21,6 +21,7 @@ from . import demo_assessment as assessment
 from . import demo_experiment as xp
 from . import demo_fault as fault
 from . import demo_portfolio as portfolio
+from . import demo_results as results
 from . import demo_review as review
 from . import demo_scan as market
 from . import demo_session_a13 as a13
@@ -154,6 +155,7 @@ class DemoSession:
         self._assess_at = 0
         self._scan = None
         self._last_scan = {}
+        self._results = None
         self._strategy = None
         self._stage = "session"
         self._deferred_fault = None
@@ -270,8 +272,8 @@ class DemoSession:
             if self._view.get("threeMinute"):
                 if self._state.get("featureSha256") == three.PUBLIC:
                     item["featureSha256"] = three.PUBLIC
-                if self._state.get("reviewSha256") == exploration.REVIEW:
-                    item["reviewSha256"] = exploration.REVIEW
+                if self._state.get("reviewSha256") in exploration.REVIEWS:
+                    item["reviewSha256"] = self._state["reviewSha256"]
                 item.update(exploration.sizing_fields(exploration.target_of(self._state)))
             if self._strategy:
                 item.update(exploration.frozen_fields(self._strategy))
@@ -294,6 +296,18 @@ class DemoSession:
             item.setdefault("source", "local")
             if item["kind"] == "decision":
                 item["predictionKind"] = a13.timing(item, at)
+            if item["kind"] == "fill" and self._view.get("threeMinute"):
+                original = self._state.get("book", {}).get(item["instId"], {})
+                item.update(results.fill_metrics(item, original.get("face")))
+                pending = original.get("pending")
+                if pending and pending["body"].get("clOrdId") == item.get("clOrdId"):
+                    item["reduceOnly"] = pending["body"]["reduceOnly"]
+                elif (
+                    not pending
+                    and original.get("holding")
+                    and item["decisionId"] == original["holding"]["decisionId"]
+                ):
+                    item["reduceOnly"] = True
             if item["kind"] in ("decision", "order", "fill"):
                 item["a13"] = a13.check(item, at)
             if item["kind"] == "account":
@@ -306,6 +320,9 @@ class DemoSession:
         before = self._stage
         self._stage = "database"
         self._journal.record(at, checkpoint, *records)
+        if self._results and self._results.sid == self._journal.session_id:
+            for row in records:
+                self._results.record(row)
         self._stage = before
         self._state = checkpoint
         view = {
@@ -576,7 +593,14 @@ class DemoSession:
         )
 
     def three_minute(
-        self, cancelled, *, identity=None, target_percent=0, rolling=False, public_input=False
+        self,
+        cancelled,
+        *,
+        identity=None,
+        target_percent=0,
+        rolling=False,
+        public_input=False,
+        cost_aware=False,
     ):
         with self._lock:
             binding = self._binding
@@ -592,9 +616,13 @@ class DemoSession:
                 )
             ):
                 raise Rejected("原场次行情来源不可更换")
-            policy = exploration.REVIEW if rolling else None
+            policy = (
+                exploration.COST_REVIEW if cost_aware else exploration.REVIEW if rolling else None
+            )
             if (
                 type(rolling) is not bool
+                or type(cost_aware) is not bool
+                or (cost_aware and not rolling)
                 or (resume and rolling)
                 or (
                     not resume
@@ -858,6 +886,8 @@ class DemoSession:
                     row.update(reason="本币已有仓位或在途委托，不加仓。")
                 elif len(self._state.get("book", {})) >= self._capacity:
                     row.update(reason=portfolio.NO_CAPACITY)
+                    if self._state.get("reviewSha256") == exploration.COST_REVIEW:
+                        review.compare_seat(row, self._state["book"])
                 elif stamp < max(
                     self._state.get("threeCooldown", 0),
                     self._state.get("cooldowns", {}).get(symbol, 0),
@@ -938,14 +968,22 @@ class DemoSession:
                 row.update(self._binding.api.sizing)
                 if scan.entered == before:
                     scan.refused += 1
+                    scan.cost_skips += int(reason == review.SKIP)
             row["reason"] = reason
             self._save(
                 {
                     "kind": "risk",
                     "reason": reason,
+                    **({"costSkipped": True} if reason == review.SKIP else {}),
                     **{
                         k: row[k]
-                        for k in ("targetQty", "plannedQty", "sizeReason", "sizeCaps")
+                        for k in (
+                            "targetQty",
+                            "plannedQty",
+                            "sizeReason",
+                            "sizeCaps",
+                            *review.COST_FIELDS,
+                        )
                         if k in row
                     },
                     "instId": symbol,
@@ -969,6 +1007,10 @@ class DemoSession:
                 if not scan.prices
                 else "正在分批扫描，暂未建立初始仓位。"
                 if not scan.done
+                else review.SKIP
+                if scan.refused and scan.cost_skips == scan.refused
+                else "部分信号未覆盖交易成本，其他候选未通过复核，维持空仓。"
+                if scan.cost_skips
                 else "本轮风控复核未通过，维持空仓。"
                 if scan.refused
                 else "本轮没有可提交的信号，维持空仓。"
@@ -1020,6 +1062,21 @@ class DemoSession:
                 return "可执行张数未达最小值，详见盘口与预算上限。"
             self._fault(exc, "risk")
             return "合约、杠杆、保护或风险预算复核失败。"
+        if self._state.get("reviewSha256") == exploration.COST_REVIEW:
+            metrics = self._binding.api.sizing
+            expected = number(entry["expectedReturnBps"], signed=True)
+            entry.update(
+                review.entry_cost(
+                    expected,
+                    *(
+                        number(metrics[k])
+                        for k in ("entryFeeBps", "entrySpreadBps", "entrySlipBps")
+                    ),
+                )
+            )
+            if Decimal(entry["edgeAfterCostBps"]) <= 0:
+                self._binding.api.discard_entry()
+                return review.SKIP
         previous = self._view.get("fault")
         if (
             previous
@@ -1380,7 +1437,7 @@ class DemoSession:
                     self._journal.feature = restored.get("featureSha256")
                     if restored.get("reviewSha256") not in (
                         None,
-                        exploration.REVIEW,
+                        *exploration.REVIEWS,
                     ) or restored.get("reviewSha256") != self._state.get("reviewSha256"):
                         raise Rejected("原续持授权无法核对")
                     saved = restored.get("notionalPercent", 0)
@@ -1601,6 +1658,22 @@ class DemoSession:
                 fundingTotal=bills.get("funding"),
                 billsThrough=bills.get("through"),
             )
+        if self._view.get("threeMinute") and self._view.get("startedAt"):
+            if self._results is None or self._results.sid != self._journal.session_id:
+                self._results = results.Results(self._journal.session_id)
+                for (r,) in self._journal.conn.execute(
+                    """SELECT payload FROM snapshots WHERE category='demo_events'
+                    AND payload->>'sessionId'=%s AND (payload->>'kind'='fill' OR payload->>'predictionKind'='three_minute'
+                    OR payload->>'costSkipped'='true') ORDER BY id""",
+                    (self._journal.session_id,),
+                ):
+                    self._results.record(r)
+            proof = (
+                getattr(self._binding.api, "_bill_match", None)
+                if current.get("billsThrough")
+                else None
+            )
+            self._results.reconcile(current, proof, self._state.get("book", {}))
         self._save({"kind": "account", "source": self._binding.source, **current})
         # 余额清单只随当前本机会话展示，不加入反馈、检查点或策略预算。
         if account.assets is not None:
@@ -2367,6 +2440,7 @@ class DemoSession:
                     due.get(symbol, ()),
                     self._binding.fixture,
                     self._fault,
+                    cost_aware=self._state.get("reviewSha256") == exploration.COST_REVIEW,
                 )
             if not self._active.is_set():
                 return
@@ -2390,12 +2464,14 @@ class DemoSession:
                 reviewedAt=stamp,
                 firstOpenedAt=held["openedAt"],
                 extensions=count,
-                reason=review.REASONS[code],
+                reason=review.explain(code, facts),
                 **facts,
             )
             if events:
                 events[0]["reason"] = (
-                    review.REASONS[code] if "probabilityUp" in events[0] else events[0]["reason"]
+                    review.explain(code, facts)
+                    if "probabilityUp" in events[0]
+                    else events[0]["reason"]
                 )
                 if self._scan and "probabilityUp" in events[0]:
                     self._scan.recent[symbol] = events[0]
@@ -2407,9 +2483,15 @@ class DemoSession:
                     leg=symbol,
                     holding={**held, "exitAt": next_at},
                     extensions=count,
+                    weakWindows=facts.get("weakWindows", 0),
+                    holdStart=held["exitAt"],
+                    holdEdge=events[0]["expectedReturnBps"],
+                    holdFee=facts["holdFeeBps"],
+                    holdSpread=facts["holdSpreadBps"],
+                    holdSlip=facts["holdSlippageBps"],
                     reviewedAt=stamp,
                 )
-                self._view["experimentStatus"] = symbol + " · " + event["reason"]
+                self._view["experimentStatus"] = event["reason"]
             else:
                 self._save(*events, event)
                 self._close_leg(symbol, portfolio.scoped(account, symbol), held, event["reason"])
@@ -2504,8 +2586,8 @@ class DemoSession:
             and expired
             and self._active.is_set()
             and self._binding.executor
-            and self._state.get("reviewSha256") == exploration.REVIEW
-            and self._view.get("reviewSha256") == exploration.REVIEW
+            and self._state.get("reviewSha256") in exploration.REVIEWS
+            and self._view.get("reviewSha256") == self._state.get("reviewSha256")
             and not self._closing.is_set()
             and holding["clOrdId"] not in self._original_legs
         ):
