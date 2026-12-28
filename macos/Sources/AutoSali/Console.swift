@@ -66,7 +66,12 @@
     var now: Int { Int(Date.now.timeIntervalSince1970 * 1000) }
     var demoStatus: DemoSessionStatus? { connected ? demo.current(at: now) : nil }
     var modelReady: Bool {
-      !desk.busy && desk.info?.damaged != true && DemoSessionStatus.accepts(desk.current)
+      if desk.busy { return false }
+      if demo.mode == .experiment || demo.mode == .three {
+        if desk.info?.unifiedDamaged == true { return false }
+        if desk.info?.unifiedReady == true { return true }
+      }
+      return desk.info?.damaged != true && DemoSessionStatus.accepts(desk.current)
     }
 
     func configureDemo(_ input: DemoSessionInput) {
@@ -336,7 +341,7 @@
               case .provmo: ProvMOPage(desk: model.desk)
               case .updates: UpdateCenter(desk: model.desk)
               }
-            }.frame(maxWidth: 1450, alignment: .leading).padding(24)
+            }.frame(maxWidth: model.page == .demoSession ? .infinity : 1450, alignment: .leading).padding(24)
           }
           #if AUTOSALI_MAC_CHECK
             .onAppear { [page = model.page] in MacCheck.presented = page }

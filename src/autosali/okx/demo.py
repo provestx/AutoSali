@@ -10,6 +10,7 @@ from functools import wraps
 from hashlib import sha256
 from threading import Lock, RLock
 from typing import ClassVar
+from uuid import uuid4
 
 import httpx
 
@@ -164,17 +165,25 @@ class _Reader(Reader):
         self._until[route] = time.monotonic() + max(2, seconds)
 
     def get(self, endpoint, **query):
+        self.trace = (endpoint.name, uuid4().hex, None)
         self.throttle(endpoint)
         return super().get(endpoint, **query)
 
     def _decode(self, response):
+        if getattr(self, "trace", None):
+            self.trace = (*self.trace[:2], response.status_code)
         # 行情为九字符串数组，私有回执始终要求字典。公开成交线不借用私有解码规则。
-        if (
-            response.request.url.path == "/api/v5/market/history-candles"
-            and response.status_code == 200
-        ):
-            return super()._decode(response)
         try:
+            if (
+                response.request.url.path == "/api/v5/market/history-candles"
+                and response.status_code == 200
+            ):
+                if response.headers.get("x-simulated-trading", "1") != "1":
+                    raise DemoError("environment", "服务器响应与模拟环境不匹配")
+                # HTTP 200 也可能带限频或环境错误码。沿用模拟适配器的错误分类及退避。
+                envelope = response.json()
+                if isinstance(envelope, dict) and envelope.get("code") == "0":
+                    return super()._decode(response)
             return _rows(response)
         except DemoError as exc:
             if exc.kind == "rate_limit":
@@ -250,7 +259,18 @@ def _operation(method):
             except (ValueError, ArithmeticError, TypeError, KeyError):
                 raise DemoError("protocol", "模拟盘数据格式或精度异常") from None
 
-    return run
+    @wraps(method)
+    def traced(self, *args, **kwargs):
+        with self._lock:
+            self._reader.trace = None
+            try:
+                return run(self, *args, **kwargs)
+            except DemoError as exc:
+                if self._reader.trace and not hasattr(exc, "demo_trace"):
+                    exc.demo_trace = self._reader.trace
+                raise
+
+    return traced
 
 
 def _exchange_id(value) -> str:
@@ -326,7 +346,9 @@ class DemoAPI:
         self._owned: set[str] = set()
         self._cancels: set[str] = set()
         self._unknown = False
+        self._unresolved_ids = set()
         self._scan_products = {}
+        self._strategy = None
         self._approved_entry = None
 
     def __enter__(self):
@@ -403,7 +425,7 @@ class DemoAPI:
         }
 
     @_operation
-    def start(self) -> dict:
+    def start(self, *, strategy=None) -> dict:
         with self._switch:
             self._running = False
             generation = self._generation
@@ -411,6 +433,7 @@ class DemoAPI:
         with self._switch:
             if generation != self._generation:
                 raise DemoError("paused", "启动期间已暂停模拟会话")
+            self._strategy = strategy
             self._running = True
             self._exits_only = False
         return result
@@ -723,7 +746,9 @@ class DemoAPI:
                 raise Rejected("实验报文与已核验风险意图不一致")
             self._identity()
             balance = funds(self.balance(), self._reader.server_ms())
-            if balance.equity != approval[3].equity or balance.available != approval[3].available:
+            if len(approval) == 5 and (
+                balance.equity != approval[3].equity or balance.available != approval[3].available
+            ):
                 raise Rejected("预算复核时资金发生变化")
         else:
             self.verify()
@@ -756,7 +781,19 @@ class DemoAPI:
         if deadline is not None:
             if product != approval[1] or number(leverage["lever"], positive=True) != approval[2]:
                 raise Rejected("合约规格或逐仓杠杆已变化")
-            symbol = None  # 实验只允许空专户，最后一次核对覆盖所有合约。
+            if len(approval) == 7:
+                from .. import demo_portfolio as portfolio
+                from ..demo_session_orders import Account
+
+                # 临近提交重取全账户。原仓数量、身份、保护、可用和组合预算必须同时成立。
+                held, extra = approval[5:]
+                fresh = Account.read(self, self._reader.server_ms, self._source)
+                other = portfolio.validate(fresh, held, self._reader.server_ms())
+                if symbol in held or len(held) >= portfolio.MAX_COINS:
+                    raise Rejected(portfolio.NO_CAPACITY)
+                portfolio.budget(fresh.balance, other, extra)
+                return
+            symbol = None  # Daily 仍只允许全账户空仓。
         if net_positions(self.positions(symbol)) or self.open_orders(symbol) or self.stops(symbol):
             raise Rejected("该合约仍有持仓、委托或策略单，禁止新增")
 
@@ -820,7 +857,9 @@ class DemoAPI:
             else:
                 self._submitted[client_id] = body
         try:
+            self._reader.trace = ("CANCEL" if cancel else "PLACE", uuid4().hex, None)
             response = self._client.send(request, auth=None, follow_redirects=False)
+            self._reader.trace = (*self._reader.trace[:2], response.status_code)
             row = single(_rows(response, client_id))
             oid = _exchange_id(row.get("ordId"))
             receipt = self._project(row, fields.ACK)
@@ -847,9 +886,11 @@ class DemoAPI:
         except (Rejected, TypeError, KeyError):
             error = DemoError("protocol", "未取得唯一有效回执")
         self._unknown = True
+        self._unresolved_ids.add(client_id)
         unknown = DemoError(
             error.kind, f"{error}，委托结果待核对，禁止重发", code=error.code, unknown=True
         )
+        unknown.demo_trace = self._reader.trace
         if error.kind != "redirect":
             unknown.evidence = self._collect(symbol, client_id)
             if not cancel and error.kind in ("timeout", "network") and unknown.evidence.order:
@@ -958,7 +999,10 @@ class DemoAPI:
         return order, quote
 
     @_operation
-    def short_horizon_order(self, funds, forecast):
+    def short_horizon_order(self, account, forecast, book):
+        from copy import deepcopy
+
+        from .. import demo_portfolio as portfolio
         from ..demo_experiment_risk import proposal
         from ..demo_scan import domain
         from ..demo_session_orders import QUOTE_MS
@@ -972,12 +1016,23 @@ class DemoAPI:
         t = forecast["targetStart"]
         p = number(forecast["probabilityUp"])
         r = number(forecast["expectedReturnBps"], signed=True)
-        direction = classify(p, r)
+        limit = portfolio.MAX_COINS
+        if self._strategy:
+            from ..demo_three_strategy import CATALOG, frozen_fields
+
+            contract = CATALOG
+            if any(forecast.get(k) != v for k, v in frozen_fields(self._strategy).items()):
+                raise Rejected("策略身份与本场授权不符")
+            direction = self._strategy.compare(p, r)[0]
+            limit = self._strategy.rule.maxPositions
+        else:
+            contract = CONTRACT
+            direction = classify(p, r)
         at = self._reader.server_ms()
         if (
             not self._running
             or self._exits_only
-            or forecast.get("experimentSha256") != CONTRACT
+            or forecast.get("experimentSha256") != contract
             or any(forecast.get(k) != v for k, v in IDENTITY.items())
             or forecast.get("modelExecutionEnabled") is not False
             or forecast.get("reused")
@@ -997,6 +1052,10 @@ class DemoAPI:
             or not t <= at < t + BAR
         ):
             raise Rejected("三分钟实验信号、费用或时效不符")
+        if symbol in book or len(book) >= limit or self._unknown:
+            raise Rejected(portfolio.UNVERIFIED)
+        funds = account.balance
+        other = portfolio.validate(account, book, at)
         side = "buy" if direction == "long" else "sell"
         order, quote = proposal(
             self._reader,
@@ -1004,8 +1063,10 @@ class DemoAPI:
             side,
             t,
             symbol=symbol,
+            other=other,
             reference=number(forecast["referencePx"], positive=True),
         )
+        portfolio.budget(funds, other, order.reservation)
         if order.signal.instrument != self._scan_products[symbol]:
             raise Rejected("扫描后合约规格已变化")
         self._approved_entry = (
@@ -1014,8 +1075,16 @@ class DemoAPI:
             order.leverage,
             funds,
             min(quote + QUOTE_MS, t + BAR),
+            deepcopy(book),
+            order.reservation,
         )
         return order, quote
+
+    def _terminal_verified(self, client_id, order_id):
+        # 仅在会话层已核对终态、完整逐笔及实仓后解除对应编号的未知状态。
+        if self._ids.get(client_id) == order_id:
+            self._unresolved_ids.discard(client_id)
+            self._unknown = bool(self._unresolved_ids)
 
     @_operation
     def place(self, body: dict, *, deadline=None) -> dict:

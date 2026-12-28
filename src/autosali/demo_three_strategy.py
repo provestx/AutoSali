@@ -11,10 +11,21 @@ OLD_CONTRACT = sha(
 )
 
 
-RULE = "autosali.3m.explore.v2"
+V2_RULE = "autosali.3m.explore.v2"
+V2_CONTRACT = sha(
+    (
+        V2_RULE + "/" + PIN + "/OKX-demo/USDT-SWAP/extrapolation/55-45/min-ioc/one/taker-5bp/180s"
+    ).encode()
+)
+
+
+RULE = "autosali.3m.explore.v3"
 CONTRACT = sha(
     (
-        RULE + "/" + PIN + "/OKX-demo/USDT-SWAP/extrapolation/55-45/min-ioc/one/taker-5bp/180s"
+        RULE
+        + "/"
+        + PIN
+        + "/OKX-demo/USDT-SWAP/extrapolation/55-45/min-ioc/max3/gross25pct/isolated-net/taker-5bp/180s"
     ).encode()
 )
 
@@ -26,3 +37,46 @@ def direction(p, r, *, comparison=False):
     if p <= Decimal(".45") and r < -floor:
         return "short"
     return "flat"
+
+
+# 组合 v3 的行情与硬风险独立于方向规则。目录 v1 只允许进一步收紧至一仓。
+CATALOG_RULE = "autosali.3m.catalog.v1"
+CATALOG = sha(
+    (CATALOG_RULE + "/" + CONTRACT + "/autosali.direction.3m.v1/max1/explicit-digest").encode()
+)
+
+
+def frozen_fields(frozen):
+    rule = frozen.rule
+    return dict(
+        **frozen.identity,
+        strategyLong=rule.longPercent,
+        strategyShort=rule.shortPercent,
+        strategyFloor=rule.floorBps,
+        strategyLimit=rule.maxPositions,
+        strategyMin=rule.minApp,
+        strategyMax=rule.maxAppExclusive,
+    )
+
+
+def from_fields(row):
+    from .strategies.contract import ENGINE, PACK, FrozenStrategy, Rule, require
+
+    rule = Rule.parse(
+        {
+            "schema": PACK,
+            "id": row["strategyId"],
+            "version": row["strategyVersion"],
+            "engine": ENGINE,
+            "minApp": row["strategyMin"],
+            "maxAppExclusive": row["strategyMax"],
+            "horizonSeconds": 180,
+            "longPercent": row["strategyLong"],
+            "shortPercent": row["strategyShort"],
+            "floorBps": row["strategyFloor"],
+            "comparisonBps": 10,
+            "maxPositions": row["strategyLimit"],
+        }
+    )
+    require(rule.digest == row["strategySha256"], "策略摘要不一致")
+    return FrozenStrategy(rule)

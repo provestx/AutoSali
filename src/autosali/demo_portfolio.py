@@ -1,0 +1,178 @@
+"""三分钟模拟组合。不同合约分别核实净仓及保护，预算按绝对风险相加。"""
+
+from decimal import Decimal
+
+from .demo_experiment_risk import LIMITS
+from .demo_session_orders import Account, amount
+from .demo_three_strategy import CONTRACT
+from .okx.wire import Rejected, check_symbol, number
+from .risk.portfolio import Exposure, fits
+from .risk.sizing import TOTAL_BACKUP, TOTAL_NORMAL
+
+D = Decimal
+MAX_COINS = 3
+GROSS = D(".25")  # 沿用原单仓名义上限作为组合硬上限，禁止用多空互抵。
+NO_CAPACITY = "已达组合上限或风险预算不足。"
+UNVERIFIED = "持仓、保护或在途回执尚未核实，禁止新增。"
+
+
+def scoped(account, symbol):
+    check_symbol(symbol)
+    return Account(
+        account.balance,
+        {symbol: account.positions[symbol]} if symbol in account.positions else {},
+        [r for r in account.orders if r["instId"] == symbol],
+        [r for r in account.stops if r["instId"] == symbol],
+    )
+
+
+def change(state, symbol, updates):
+    """一次检查点原子更新一个币和全局未决标记，旧更新器也能识别未结案状态。"""
+    book = state.get("book", {}).copy()
+    symbol = check_symbol(symbol)
+    leg = {**book.get(symbol, {}), **updates}
+    if leg.get("pending") or leg.get("holding"):
+        pending = leg.get("pending")
+        if pending and pending["body"]["instId"] != symbol:
+            raise Rejected(UNVERIFIED)
+        if leg.get("holding") and leg["holding"]["instId"] != symbol:
+            raise Rejected(UNVERIFIED)
+        book[symbol] = leg
+    else:
+        book.pop(symbol, None)
+    if len(book) > MAX_COINS:
+        raise Rejected(NO_CAPACITY)
+    return {
+        "book": book,
+        "bookContract": CONTRACT,
+        "pending": any(v.get("pending") for v in book.values()) or None,
+        "holding": any(v.get("holding") for v in book.values()) or None,
+    }
+
+
+def exposure(leg, pos=None):
+    # 未决和部分成交按原委托全额预留。只减仓在途仍按退出前预算。
+    r = leg["reserve"]
+    risk = Exposure(
+        *(number(r[k], positive=True) for k in ("normal", "backup", "notional", "margin"))
+    )
+    if not pos:
+        return risk
+    value = number(leg["face"], positive=True) * abs(pos.net)
+    current = value * max(pos.mark, pos.average)
+    # 保护距离随标记价格变化。预算只上调，浮盈不能抵扣其他持仓的风险。
+    extra = max(D(0), (pos.mark - pos.average) * pos.net * number(leg["face"], positive=True))
+    return Exposure(
+        risk.normal + extra,
+        risk.backup + extra,
+        max(current, risk.notional),
+        max(risk.margin, pos.margin or D(0)),
+    )
+
+
+def validate(account, book, now):
+    """新增前逐一核对所有合约。新增和退出使用不同的安全条件。"""
+    if (
+        set(account.positions) != set(book)
+        or account.orders
+        or len(account.stops) != len(book)
+        or len(book) > MAX_COINS
+    ):
+        raise Rejected(UNVERIFIED)
+    total = Exposure()
+    for symbol, leg in book.items():
+        held = leg.get("holding")
+        if (
+            not held
+            or leg.get("pending")
+            or leg.get("issue")
+            or leg.get("exitBlocked")
+            or held["instId"] != symbol
+        ):
+            raise Rejected(UNVERIFIED)
+        pos = account.positions[symbol]
+        if (
+            pos.net != number(held["net"], signed=True)
+            or pos.average != number(held["average"], positive=True)
+            or pos.net * (pos.mark - number(held["normal"], positive=True)) <= 0
+            or now >= held["exitAt"]
+            or not scoped(account, symbol).covered(held, now)
+        ):
+            raise Rejected(UNVERIFIED)
+        own = exposure(leg, pos)
+        total += own
+        if not fits(LIMITS, account.balance.equity, own, total):
+            raise Rejected(NO_CAPACITY)
+    return total
+
+
+def budget(funds, held, added):
+    total = held + added
+    if (
+        not fits(LIMITS, funds.equity, added, total)
+        or total.notional > funds.equity * GROSS
+        or total.margin > funds.equity * GROSS
+        or added.margin + funds.equity * LIMITS.reserve_rate > funds.available
+    ):
+        raise Rejected(NO_CAPACITY)
+
+
+def summary(account, book, now):
+    total = Exposure()
+    items = []
+    for symbol, leg in sorted(book.items()):
+        pos = account.positions.get(symbol)
+        held, pending = leg.get("holding"), leg.get("pending")
+        own = exposure(leg, pos)
+        total += own
+        covered = bool(
+            held
+            and pos
+            and pos.net == number(held["net"], signed=True)
+            and scoped(account, symbol).covered(held, now)
+        )
+        reference = held or pending
+        items.append(
+            {
+                "instId": symbol,
+                "exitAt": reference["exitAt"],
+                "covered": covered,
+                "normalPx": reference["normal"],
+                "backupPx": held["backup"]
+                if held
+                else pending["body"]["attachAlgoOrds"][0]["slTriggerPx"],
+                "reservedMargin": amount(own.margin),
+                "riskNormal": amount(own.normal),
+                "riskBackup": amount(own.backup),
+                "gross": amount(own.notional),
+                "margin": amount(pos.margin) if pos else None,
+                "notional": amount(abs(pos.net) * pos.mark * number(leg["face"], positive=True))
+                if pos
+                else None,
+                "report": pending["state"] if pending else leg["report"],
+                "reducing": bool(leg.get("exitBlocked")),
+                "quantity": pending["body"]["sz"] if pending else leg["quantity"],
+                "filled": pending["accFillSz"] if pending else leg["filled"],
+                "direction": leg["direction"],
+            }
+        )
+    eq = account.balance.equity
+    try:
+        validate(account, book, now)
+        budget(account.balance, total, Exposure())
+    except Rejected:
+        ready = False
+    else:
+        ready = True
+    return {
+        "items": items,
+        "limit": MAX_COINS,
+        "riskNormal": amount(total.normal),
+        "riskBackup": amount(total.backup),
+        "reservedMargin": amount(total.margin),
+        "gross": amount(total.notional),
+        "grossLimit": amount(eq * GROSS),
+        "normalLimit": amount(eq * TOTAL_NORMAL),
+        "backupLimit": amount(eq * TOTAL_BACKUP),
+        "verified": ready,
+    }

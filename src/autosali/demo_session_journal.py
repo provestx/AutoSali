@@ -108,7 +108,7 @@ class Journal:
         if not self.owned or not self._held():
             raise LostControl("已失去模拟会话执行权")
 
-    def resume_flat(self, contract, model, now):
+    def resume_flat(self, contract, model, now, *, portfolio=False):
         """仅恢复同一已验证账户中未结束的实验记录。绝不恢复执行许可或原入场计划。"""
         self.check()
         sid = self.previous_id
@@ -124,10 +124,16 @@ class Journal:
         run = session[0]
         start = run.get("startedAt")
         if (
-            run.get("state") not in ("running", "paused")
+            run.get("state")
+            not in (
+                ("running", "paused", "blocked", "finishing", "recovering")
+                if portfolio
+                else ("running", "paused")
+            )
             or run.get("model") != model
             or run.get("source") != ("fixture" if self.fixture else "local")
-            or run.get("experimentSha256") != contract
+            or run.get("experimentSha256")
+            not in (contract if isinstance(contract, tuple) else (contract,))
             or type(start) is not int
             or not 0 < start <= now
         ):
@@ -145,6 +151,11 @@ class Journal:
             raise Rejected("历史快照时钟异常，不能覆盖原会话")
         self.session_id = sid
         return {
+            **(
+                {"runContract": run["experimentSha256"], "runStrategy": run.get("strategySha256")}
+                if isinstance(contract, tuple)
+                else {}
+            ),
             "startedAt": start,
             "experiment": True,
             "model": model,
@@ -206,6 +217,21 @@ class Journal:
             AND payload->>'forecastKeySha256'=%s AND payload->>'source'=%s LIMIT 1""",
                 (EVENTS, key, "fixture" if self.fixture else "local"),
             ).fetchone()
+        )
+
+    def record_incident(self, row):
+        """失权期间禁止写入。仅重新获得原账户执行权后补入原会话，不覆盖检查点。"""
+        self.check()
+        event = {
+            "sessionId": self.previous_id,
+            "source": "fixture" if self.fixture else "local",
+            "kind": "error",
+            "reason": "曾失去账本连接或执行权，已停止执行。",
+            **row,
+        }
+        self.conn.execute(
+            "INSERT INTO snapshots(at_ms,category,payload) VALUES(%s,%s,%s)",
+            (row["faultLast"], EVENTS, Jsonb(event)),
         )
 
     def record(self, at_ms: int, state: dict, *events: dict):

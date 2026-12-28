@@ -1,0 +1,139 @@
+"""只保留本地枚举、随机关联号和数值状态。禁止序列化异常及网络对象。"""
+
+import re
+from uuid import uuid4
+
+import psycopg
+
+from .demo_session_journal import LostControl
+from .okx.account import ACCOUNT_CHECKS
+from .okx.demo import DemoError
+from .okx.wire import Endpoint, Rejected
+
+STAGES = {
+    "connect": "连接核验",
+    "control": "执行权检查",
+    "account": "账户快照",
+    "receipt": "回执核对",
+    "risk": "风险复核",
+    "protect": "持仓与保护",
+    "market": "行情扫描",
+    "submit": "委托提交",
+    "model": "模型评估",
+    "bills": "账单同步",
+    "session": "会话控制",
+    "recheck": "只读复核",
+    "database": "账本写入",
+    "unknown": "未知阶段",
+}
+KINDS = {
+    "network": "网络中断或服务不可用",
+    "timeout": "请求超时",
+    "rate_limit": "请求限频",
+    "clock": "时钟偏差或校时失败",
+    "protocol": "响应解析失败",
+    "validation": "数据校验失败",
+    "account": "账户配置核验失败",
+    "balance": "资金核验失败",
+    "unknown": "未知原因",
+    "permission": "权限不足",
+    "authentication": "认证失败",
+    "ip": "访问白名单不符",
+    "environment": "模拟环境不符",
+    "redirect": "拒绝重定向",
+    "rejected": "委托被拒",
+    "not_found": "暂未查到委托",
+    "duplicate": "委托号已存在",
+    "paused": "执行已暂停",
+    "database": "数据库异常",
+    "control": "执行权丢失",
+    "model": "模型不可用",
+    "three_model": "三分钟模型未核实",
+    "keychain": "钥匙串不可用",
+    "missing": "配置缺失",
+}
+ROUTES = {e.name: e.value for e in Endpoint} | {
+    "PLACE": "提交委托",
+    "CANCEL": "撤单",
+    "LOCAL": "本机",
+}
+TRANSIENT = {"network", "timeout", "rate_limit"}
+
+
+def details(exc, stage, at, previous=None, *, pending=False):
+    kind = "unknown"
+    if isinstance(exc, LostControl):
+        kind = "control"
+        stage = "control"
+    elif isinstance(exc, psycopg.Error):
+        kind = "database"
+    elif isinstance(exc, DemoError):
+        kind = exc.kind if exc.kind in KINDS else "unknown"
+    elif isinstance(exc, TimeoutError):
+        kind = "timeout"
+    elif isinstance(exc, Rejected):
+        kind = "validation"
+    elif isinstance(exc, (KeyError, ValueError, ArithmeticError, TypeError)):
+        kind = "protocol"
+    route, request, status = getattr(exc, "demo_trace", ("LOCAL", uuid4().hex, None))
+    code = exc.code if isinstance(exc, DemoError) else None
+    check = getattr(exc, "diagnostic", None)
+    row = {
+        "faultStage": stage if stage in STAGES else "unknown",
+        "faultKind": kind,
+        "faultEndpoint": route if route in ROUTES else "LOCAL",
+        "faultHTTP": status if type(status) is int and 100 <= status <= 599 else None,
+        "faultCode": code if isinstance(code, str) and re.fullmatch("[0-9]{5}", code) else None,
+        "faultCheck": check if check in ACCOUNT_CHECKS else None,
+        "faultPending": bool(pending or getattr(exc, "unknown", False)),
+    }
+    same = (
+        previous
+        and not previous.get("faultRecovered")
+        and all(previous.get(k) == v for k, v in row.items())
+    )
+    return dict(
+        row,
+        faultRequestId=request
+        if isinstance(request, str) and re.fullmatch("[0-9a-f]{32}", request)
+        else uuid4().hex,
+        faultFirst=previous["faultFirst"] if same else at,
+        faultLast=at,
+        faultCount=previous["faultCount"] + 1 if same else 1,
+        faultRecovered=None,
+    )
+
+
+def message(row):
+    detail = ACCOUNT_CHECKS.get(row["faultCheck"]) or KINDS[row["faultKind"]]
+    return (
+        STAGES[row["faultStage"]]
+        + " · "
+        + detail
+        + ("，回执未决，禁止重发" if row["faultPending"] else "")
+    )
+
+
+def export(row):
+    if (
+        row.get("faultStage") not in STAGES
+        or row.get("faultKind") not in KINDS
+        or row.get("faultEndpoint") not in ROUTES
+        or not isinstance(row.get("faultRequestId"), str)
+        or not re.fullmatch("[0-9a-f]{32}", row["faultRequestId"])
+    ):
+        return {}
+    allowed = ("faultStage", "faultKind", "faultEndpoint", "faultRequestId")
+    out = {k: row[k] for k in allowed}
+    for k in ("faultFirst", "faultLast", "faultCount", "faultRecovered"):
+        if type(row.get(k)) is int and 0 < row[k] < 253402300800000:
+            out[k] = row[k]
+    if type(row.get("faultHTTP")) is int and 100 <= row["faultHTTP"] <= 599:
+        out["faultHTTP"] = row["faultHTTP"]
+    if isinstance(row.get("faultCode"), str) and re.fullmatch("[0-9]{5}", row["faultCode"]):
+        out["faultCode"] = row["faultCode"]
+    if row.get("faultCheck") in ACCOUNT_CHECKS:
+        out["faultCheck"] = row["faultCheck"]
+    if type(row.get("faultPending")) is bool:
+        out["faultPending"] = row["faultPending"]
+    return out

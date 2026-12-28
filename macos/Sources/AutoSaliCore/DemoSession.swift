@@ -73,15 +73,72 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
   public let nextTargetAt: Int?
   public let assessment: Assessment?
   public static let threeName = "ProvMO-3M 0.1.0"
+  public static let catalogContract = "7870fe8da2fc7391f00600740d8840122ffeb4171b5cad2eea1e1a6eca8d574e"
+  public let strategy: RunStrategy?
+  public let fault: RunDiagnostic?
+  public let reviewRequired: Bool?
   public static let oldExploreContract =
     "47871e2cb1b72b2e8651b728a51c51e5005fdabbe5b44379d98f0c81e6afae51"
   public static let exploreContract =
+    "32bc116a0a3c3e585316404614f2886f0a605b59008f2bb2a2a220fa3e97fe92"
+  public static let v2ExploreContract =
     "0d2ff71d3b3093271a6c6ac452ea2b62a906dcd28eaf981f04c1588340b06e78"
+  public let resumeExits: Bool?
+  public let portfolio: Portfolio?
+  public struct Portfolio: Decodable, Equatable, Sendable {
+    public let items: [Leg]
+    public let limit: Int
+    public let verified: Bool
+    public let riskNormal, riskBackup, reservedMargin, gross, grossLimit, normalLimit, backupLimit: String
+    fileprivate var valid: Bool {
+      guard [1,3].contains(limit), items.count <= limit, Set(items.map(\.instId)).count == items.count,
+        [riskNormal, riskBackup, reservedMargin, gross, grossLimit, normalLimit, backupLimit].allSatisfy(Self.amount)
+      else { return false }
+      return items.allSatisfy { item in
+        item.instId.range(of: #"\A[A-Z0-9]{1,40}-USDT-SWAP\z"#, options: .regularExpression) != nil
+          && ["long","short"].contains(item.direction) && item.receipt != nil
+          && item.exitAt > 0 && item.exitAt < 253_402_300_800_000
+          && [item.normalPx, item.backupPx, item.reservedMargin, item.riskNormal, item.riskBackup,
+              item.gross, item.quantity, item.filled, item.margin ?? "0", item.notional ?? "0"].allSatisfy(Self.amount)
+          && (Double(item.filled) ?? -1) <= (Double(item.quantity) ?? -1)
+      }
+    }
+    private static func amount(_ v: String) -> Bool {
+      v.range(of: #"\A[0-9]{1,70}(?:\.[0-9]{1,32})?\z"#, options: .regularExpression) != nil
+    }
+    public struct Leg: Decodable, Equatable, Identifiable, Sendable {
+      public let instId, direction, normalPx, backupPx, reservedMargin, riskNormal, riskBackup, gross: String
+      public let report, quantity, filled: String
+      public let exitAt: Int
+      public let covered, reducing: Bool
+      public let margin, notional: String?
+      public var id: String { instId }
+      public var receipt: String? {
+        let names = ["intent":"已登记", "accepted":"已受理", "filled":"已成交", "live":"挂单中",
+          "partially_filled":"部分成交", "unknown":"结果未知", "rejected":"拒绝",
+          "canceled":"已撤余单", "mmp_canceled":"保护撤单"]
+        guard let name = names[report] else { return nil }
+        let prefix = reducing ? "只减仓" : "开仓"
+        let progress = ["intent","accepted","unknown","rejected"].contains(report)
+          ? "委托 \(quantity) 张" : "成交 \(filled)/\(quantity) 张"
+        return "\(prefix) · \(name) · \(progress)"
+      }
+    }
+  }
   public let threeScan: MarketScan?
   public struct MarketScan: Decodable, Equatable, Sendable {
     public let scanAt, scanTotal, scanUnsupported, scanEligible, scanVisited: Int
     public let scanPredicted, scanRemaining, scanRefused, scanQuoteExcluded, scanReused: Int
     public let scanDone: Int?
+    public let scanGaps: [String: Int]?
+    private static let categories = ["zero_volume":"零成交量", "incomplete":"未齐或未收盘",
+      "discontinuous":"时间缺口", "clock":"时钟或迟到", "transport":"连接中断",
+      "rate_limit":"限频", "invalid":"输入异常"]
+    public var gapSummary: String? {
+      guard let scanGaps, !scanGaps.isEmpty else { return nil }
+      return scanGaps.keys.sorted().map { (Self.categories[$0] ?? "未分类") + " " + String(scanGaps[$0] ?? 0) }
+        .joined(separator: " · ")
+    }
     public var gaps: Int { scanVisited - scanPredicted - scanReused }
     public var excluded: Int { scanTotal - scanEligible - scanQuoteExcluded }
     public var progress: String {
@@ -96,6 +153,11 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
         [scanTotal, scanUnsupported, scanEligible, scanVisited, scanPredicted, scanRemaining,
          scanRefused, scanQuoteExcluded, scanReused].allSatisfy({ (0...100_000).contains($0) })
       else { return false }
+      if let scanGaps {
+        guard Set(Self.categories.keys).isSuperset(of: scanGaps.keys),
+          scanGaps.values.allSatisfy({ (1...100_000).contains($0) }),
+          scanGaps.values.reduce(0, +) == gaps else { return false }
+      }
       return scanEligible == scanVisited + scanRemaining && gaps >= 0
         && scanUnsupported <= excluded && scanRefused <= scanPredicted
         && (scanDone ?? scanAt) >= scanAt
@@ -156,11 +218,14 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
     guard threeContract == Self.exploreContract, canThree == true, verified, configured == true,
       source == .official, environment == "demo", orderAccess == false, state == .paused,
       revision != nil, sessionId != nil, finishing != true, experiment != true,
-      startedAt == nil || threeMinute == true, pending == false, hasPosition == false,
-      account?.source == .official, account?.positions?.isEmpty == true, account?.openOrders == 0,
-      account?.stops == 0, let stamp = lastAccountAt, stamp > 0, stamp <= now, now - stamp < 20_000
-    else { return false }
-    return problem == nil
+      startedAt == nil || threeMinute == true, account?.source == .official,
+      let stamp = lastAccountAt, stamp > 0, stamp <= now, now - stamp < 20_000,
+      problem == nil else { return false }
+    if resumeExits == true {
+      return threeMinute == true && portfolio?.items.isEmpty == false
+    }
+    return pending == false && hasPosition == false && account?.positions?.isEmpty == true
+      && account?.openOrders == 0 && account?.stops == 0 && portfolio?.items.isEmpty != false
   }
 
   public static func beijingTime(_ ms: Int) -> String {
@@ -340,7 +405,7 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
 
   public var canEnd: Bool {
     source == .official && sessionId != nil && !processing && state != .ended && state != .finishing
-      && finishing != true && (orderAccess == false || (!unresolved && verified))
+      && finishing != true && resumeExits != true && (orderAccess == false || (!unresolved && verified))
   }
 
   public var canVerify: Bool {
@@ -352,6 +417,11 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
     func amount(_ value: String) -> Bool {
       value.range(of: #"\A-?[0-9]{1,70}(?:\.[0-9]{1,32})?\z"#, options: .regularExpression) != nil
     }
+    if fault?.valid == false || strategy?.valid == false || (strategy != nil && threeMinute != true) { throw ClientError.mismatch }
+    if let portfolio {
+      guard portfolio.limit == (strategy?.rule.maxPositions ?? 3), threeMinute == true, portfolio.valid, account != nil else { throw ClientError.mismatch }
+    }
+    if resumeExits == true && portfolio?.items.isEmpty != false { throw ClientError.mismatch }
     if threeMinute == true {
       guard threeContract == Self.exploreContract, model == Self.threeName, experiment != true,
         assessment == nil, canExperiment != true, environment == "demo", source != .local,
@@ -533,7 +603,7 @@ public enum DemoSessionFault: Error, Sendable, Equatable {
     case .usdtAvailable: return "USDT 可用余额缺失或异常。请在模拟交易账户核对 USDT 可用金额后重新验证。"
     case .auth: return "认证未通过。请将同一组模拟 API 的三项凭据重新填入，并核对有效期。"
     case .keychain: return "无法访问本机钥匙串。请解锁登录钥匙串，并核对 AutoSali 的访问权限。"
-    case .threeModel: return "3M 研究包未核实。请导入原版 0.1.0 ZIP 并重新验证连接。"
+    case .threeModel: return "双周期预测未核实。请在更新中心重新核对 ProvMO 0.1，再验证连接。"
     case .model: return "模型尚未核实。请在 ProvMO 页面检查本机版本与完整性。"
     case .conflict: return "会话状态已变化。请刷新并核对现有会话、委托和持仓。"
     case .unknown: return "结果待核实。请刷新会话并在「模拟盘观察」核对委托和持仓，勿重复提交。"
@@ -543,6 +613,7 @@ public enum DemoSessionFault: Error, Sendable, Equatable {
 
 public enum DemoSessionRequest: Sendable {
   case configure(DemoSessionInput)
+  case catalog(RunStrategy)
   case verify, delete, start, monitor, experiment, three, pause, end
 
   func encode(revision: String? = nil) throws -> Data {
@@ -551,6 +622,7 @@ public enum DemoSessionRequest: Sendable {
       var uid, key, secret, passphrase, model: String?
       var confirmed: Bool?
       var revision, contract: String?
+      var strategyId, strategyVersion, strategySha256: String?
     }
     var body: Body
     switch self {
@@ -563,6 +635,11 @@ public enum DemoSessionRequest: Sendable {
     case .delete: body = Body(op: "demoDelete", confirmed: true)
     case .start: body = Body(op: "demoStart", model: DemoSessionStatus.modelName, confirmed: true)
     case .monitor: body = Body(op: "demoMonitor", confirmed: true)
+    case .catalog(let pick):
+      guard pick.valid, let revision, revision.range(of: #"\A[a-f0-9]{32}\z"#, options:.regularExpression) != nil
+      else { throw ClientError.mismatch }
+      body = Body(op:"demoThree",model:DemoSessionStatus.threeName,confirmed:true,
+        contract:DemoSessionStatus.catalogContract,strategyId:pick.rule.id,strategyVersion:pick.rule.version,strategySha256:pick.digest)
     case .three:
       guard let revision, revision.range(of: #"\A[a-f0-9]{32}\z"#, options: .regularExpression) != nil
       else { throw ClientError.mismatch }
@@ -613,13 +690,15 @@ public struct DemoSessionControls: Sendable {
     public let action: Action
     fileprivate let at: Int
     fileprivate let status: DemoSessionStatus
+    public let strategy: RunStrategy?
+    public var exitsOnly: Bool { status.resumeExits == true }
   }
 
   public enum Mode: String, CaseIterable, Sendable {
     case monitor = "仅观察专户"
     case history = "ProvMO 0.1 · 历史复算"
-    case experiment = "ProvMO 0.1 · 官方模拟实验"
-    case three = "ProvMO-3M · 180 秒模拟探索"
+    case experiment = "ProvMO 0.1 · 24 小时官方模拟实验"
+    case three = "ProvMO 0.1 · 180 秒模拟探索"
 
     public var action: Action {
       switch self {
@@ -634,6 +713,8 @@ public struct DemoSessionControls: Sendable {
   public var mode: Mode = .monitor {
     didSet { if oldValue != mode { cancel() } }
   }
+  public var useCatalog = false { didSet { if oldValue != useCatalog { cancel() } } }
+  public var nextStrategy: RunStrategy? { didSet { if oldValue != nextStrategy { cancel() } } }
   public var selected: Bool {
     get { mode == .history }
     set { mode = newValue ? .history : .monitor }
@@ -675,6 +756,7 @@ public struct DemoSessionControls: Sendable {
     guard let status = current(at: now) else { return false }
     switch action {
     case .three:
+      if useCatalog && status.startedAt == nil && nextStrategy?.valid != true { return false }
       return mode == .three && status.permitsThree(at: now) && submittedRevision != status.revision && fault == nil
     case .experiment:
       return mode == .experiment && modelReady && status.permitsExperiment(at: now)
@@ -702,7 +784,8 @@ public struct DemoSessionControls: Sendable {
       cancel()
       return
     }
-    confirming = Confirmation(action: action, at: now, status: status)
+    let pick = status.startedAt != nil ? status.strategy : (useCatalog ? nextStrategy : nil)
+    confirming = Confirmation(action: action, at: now, status: status, strategy: action == .three && status.resumeExits != true ? pick : nil)
     approvalID = confirming?.id
   }
 
@@ -714,7 +797,8 @@ public struct DemoSessionControls: Sendable {
     defer { cancel() }
     guard let status, now >= proposal.at, now - proposal.at < 60_000,
       status.sessionId == proposal.status.sessionId, status.state == proposal.status.state,
-      status.revision == proposal.status.revision,
+      status.revision == proposal.status.revision, status.resumeExits == proposal.status.resumeExits,
+      status.strategy == proposal.status.strategy,
       status.source == proposal.status.source, status.verifiedAt == proposal.status.verifiedAt,
       allows(proposal.action, at: now, modelReady: modelReady)
     else { return nil }
@@ -722,6 +806,7 @@ public struct DemoSessionControls: Sendable {
     case .monitor: return .monitor
     case .three:
       submittedRevision = status.revision
+      if let pick = proposal.strategy { return .catalog(pick) }
       return .three
     case .experiment:
       submittedRevision = status.revision

@@ -391,3 +391,96 @@ extension DemoSessionTests {
     XCTAssertThrowsError(try status(values))
   }
 }
+
+extension DemoSessionTests {
+  func testMixedPortfolioAndExitOnlyRecovery() throws {
+    let legs: [[String: Any]] = ["BTC-USDT-SWAP", "ETH-USDT-SWAP"].map { name in
+      ["instId": name, "direction": name.hasPrefix("BTC") ? "long" : "short", "covered": true,
+       "reducing": false, "report": "canceled", "filled": "1", "quantity": "2",
+       "normalPx": "100", "backupPx": "98", "exitAt": time + 180000, "reservedMargin":"1.5",
+       "riskNormal":"0.1", "riskBackup":"0.2", "gross":"3", "notional":"1.5", "margin":"0.75"]
+    }
+    var book: [String: Any] = ["limit":3, "verified":true, "items":legs, "riskNormal":"0.2",
+      "riskBackup":"0.4", "gross":"6", "reservedMargin":"3", "grossLimit":"25",
+      "normalLimit":"2.5", "backupLimit":"5"]
+    let account: [String: Any] = ["source":"okx_demo", "equity":"100", "available":"98.5",
+      "upl":"0", "openOrders":0, "stops":2, "positions":[
+        ["instId":"BTC-USDT-SWAP","pos":"1","upl":"1"], ["instId":"ETH-USDT-SWAP","pos":"-1","upl":"-1"]]]
+    var scan: [String: Any] = ["scanAt":time, "scanTotal":158, "scanUnsupported":0,
+      "scanEligible":49, "scanVisited":49, "scanPredicted":6, "scanRemaining":0, "scanRefused":0,
+      "scanQuoteExcluded":37, "scanReused":0, "scanGaps":["zero_volume":43]]
+    var values: [String: Any] = [
+      "threeContract": DemoSessionStatus.exploreContract, "canThree":true, "startedAt":time,
+      "model": DemoSessionStatus.threeName, "environment":"demo", "orderAccess":false,
+      "sessionId":"demo", "revision":String(repeating:"d",count:32), "pending":false,
+      "hasPosition":true, "resumeExits":true, "threeMinute":true, "portfolio":book,
+      "account":account, "lastAccountAt":time, "canStart":false, "threeScan":scan, "nextThreeAt":time+180000]
+    let paused = try status(values)
+    XCTAssertTrue(paused.permitsThree(at: time))
+    XCTAssertFalse(paused.canEnd)
+    XCTAssertEqual(paused.threeScan?.gapSummary, "零成交量 43")
+    XCTAssertEqual(paused.portfolio?.items.last?.direction, "short")
+    XCTAssertTrue(paused.portfolio?.items.first?.receipt?.contains("成交 1/2") == true)
+    var controls = DemoSessionControls()
+    controls.receive(paused, at: time)
+    controls.mode = .three
+    controls.prepare(.three, at: time, modelReady: false)
+    XCTAssertTrue(try XCTUnwrap(controls.confirming).exitsOnly)
+    values["resumeExits"] = false
+    XCTAssertFalse(try status(values).permitsThree(at: time))
+    scan["scanGaps"] = ["zero_volume":42]
+    values["threeScan"] = scan
+    XCTAssertThrowsError(try status(values))
+    values["threeScan"] = nil
+    book["items"] = legs + legs
+    values["portfolio"] = book
+    XCTAssertThrowsError(try status(values))
+  }
+}
+
+extension DemoSessionTests {
+  func testFaultAndCatalogConsent() throws {
+    let rev = String(repeating: "f", count: 32)
+    var fault: [String: Any] = [
+      "faultKind":"rate_limit","faultStage":"account","faultRequestId":rev,"faultHTTP":429,
+      "faultFirst":time-500,"faultLast":time,"faultCount":2,"faultEndpoint":"POSITIONS",
+      "faultCode":"50011","faultPending":false,"faultRecovered":time
+    ]
+    let report = try XCTUnwrap(status(["fault":fault]).fault)
+    XCTAssertTrue(report.summary.contains("限频") && report.summary.contains("account/positions"))
+    XCTAssertTrue(report.summary.contains("429") && report.summary.contains("50011"))
+    XCTAssertTrue(report.timeline.contains("只读恢复"))
+    fault["faultEndpoint"] = "private-response"
+    XCTAssertThrowsError(try status(["fault":fault]))
+    let rule: [String:Any] = ["id":"explore","version":"1.0.0","engine":"autosali.direction.3m.v1",
+      "minApp":"0.5.11","maxAppExclusive":"0.6.0","horizonSeconds":180,"longPercent":52,
+      "shortPercent":48,"floorBps":0,"comparisonBps":10,"maxPositions":1]
+    let pick: [String:Any] = ["rule":rule,"digest":rev+rev]
+    let strategy = try JSONDecoder().decode(RunStrategy.self, from:JSONSerialization.data(withJSONObject:pick))
+    let funds: [String:Any] = ["source":"okx_demo","equity":"100","available":"90","upl":"0",
+      "openOrders":0,"stops":0,"positions":[]]
+    let view = try status(["threeContract":DemoSessionStatus.exploreContract,"canThree":true,
+      "sessionId":"sample","revision":rev,"pending":false,"hasPosition":false,"orderAccess":false,
+      "environment":"demo","account":funds,"lastAccountAt":time])
+    var buttons=DemoSessionControls()
+    buttons.receive(view,at:time)
+    buttons.mode = .three
+    buttons.useCatalog=true
+    XCTAssertFalse(buttons.allows(.three,at:time,modelReady:true))
+    buttons.nextStrategy=strategy
+    buttons.prepare(.three,at:time,modelReady:true)
+    let stale=try XCTUnwrap(buttons.confirming)
+    buttons.useCatalog=false
+    XCTAssertNil(buttons.confirm(stale,at:time,modelReady:true))
+    buttons.useCatalog=true
+    buttons.prepare(.three,at:time,modelReady:true)
+    let proposal=try XCTUnwrap(buttons.confirming)
+    XCTAssertEqual(proposal.strategy,strategy)
+    let request=try XCTUnwrap(buttons.confirm(proposal,at:time,modelReady:true))
+    let body=try XCTUnwrap(JSONSerialization.jsonObject(with:request.encode(revision:rev)) as? [String:Any])
+    XCTAssertEqual(body["contract"] as? String,DemoSessionStatus.catalogContract)
+    XCTAssertEqual(body["strategySha256"] as? String,rev+rev)
+    XCTAssertNil(body["rule"])
+    XCTAssertNil(buttons.confirm(proposal,at:time,modelReady:true))
+  }
+}

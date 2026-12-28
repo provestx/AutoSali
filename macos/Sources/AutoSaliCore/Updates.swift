@@ -49,6 +49,9 @@ public struct UpdateStatus: Decodable, Sendable {
   public let software: String
   public let installed, installedPath, previousSoftware, modelPath: String?
   public let softwareSummary: String?
+  public let unifiedBuild: String?
+  public let unifiedDamaged: Bool?
+  public var unifiedReady: Bool { unifiedBuild == "0.1-unified-r1" && unifiedDamaged != true }
   public let model, previousModel: ProvMO?
   public let events: [Entry]
   public let running, canRevertModel: Bool

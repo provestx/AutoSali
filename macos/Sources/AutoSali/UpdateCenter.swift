@@ -34,7 +34,7 @@
     func currentVersion(_ channel: Channel) -> String {
       channel == .software
         ? (info?.software ?? Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString")
-          as? String ?? "0.5.11") : (current?.manifest.version ?? "未安装")
+          as? String ?? "0.5.12") : (current?.manifest.version ?? "未安装")
     }
     func refresh() {
       #if !AUTOSALI_MAC_CHECK
@@ -69,6 +69,12 @@
       let title: String
       let detail: String
       switch op {
+      case "installUnified":
+        title = "安装 ProvMO 0.1 双周期？"
+        detail = "通过已有私仓只读授权，自动下载并核对固定候选 r1。保留原版 Daily，切换 24 小时与 180 秒无需下载。不会启动会话。"
+      case "withdrawUnified":
+        title = "停用双周期候选？"
+        detail = "停用 180 秒预测，24 小时仅使用已核实的原版 Daily。如无旧版则两者都停用。本地副本可离线恢复。"
       case "install":
         let restart = info?.desktop == true ? "退出后重新打开 AutoSali 即可。" : "请自行启动新版。"
         let policy = isApp ? "自动备份数据库，安装到新目录，保留原版。" + restart : "仅切换本机离线研究模型，无需重启，不改变策略。"
@@ -149,13 +155,13 @@
     let channel: Channel
     @EnvironmentObject var console: ConsoleModel
     private var software: Bool { channel == .software }
-    private var title: String { software ? "AutoSali" : "ProvMO" }
+    private var title: String { software ? "AutoSali" : "Daily 历史资料" }
     private var offer: Offer? { desk.offers[channel] }
     var body: some View {
       VStack(alignment: .leading, spacing: 16) {
         Panel(
           software ? "软件更新" : "模型更新",
-          software ? "核对兼容性并备份。新版安装在相邻目录，原目录保留。" : "独立的纯数据包。只切换研究页面显示的版本，不参与下单。"
+          software ? "核对兼容性并备份。新版安装在相邻目录，原目录保留。" : "历史资料与双周期候选单独校验。安装不启动策略。"
         ) {
           HStack {
             Image(systemName: software ? "shippingbox.fill" : "cube.transparent.fill")
@@ -172,6 +178,18 @@
           Label("发现新版后，确认一次即可自动下载、校验 SHA-256 并安装。", systemImage: "checkmark.shield")
             .font(.caption).foregroundStyle(.secondary)
           if !software {
+            HStack {
+              Text("ProvMO 0.1 · 24 小时 / 180 秒 · 实验 r1")
+              Spacer()
+              if desk.info?.unifiedReady == true {
+                Tag(name: "已核验")
+              } else {
+                Button("安装双周期…") { desk.prepare(.model, "installUnified") }
+              }
+              if desk.info?.unifiedReady == true || desk.info?.unifiedDamaged == true {
+                Button("停用双周期…") { desk.prepare(.model, "withdrawUnified") }
+              }
+            }.disabled(console.demoStatus?.startedAt != nil && console.demoStatus?.state != .ended)
             DisclosureGroup("私有仓库授权") {
               VStack(alignment: .leading, spacing: 8) {
                 Text("优先读取 Mac 钥匙串中的 ProvMO 专用凭据。没有专用条目时，使用本机已登录的 GitHub CLI。")

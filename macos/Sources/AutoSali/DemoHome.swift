@@ -15,37 +15,46 @@
           metrics(columns: 4).frame(minWidth: 720)
           metrics(columns: 2)
         }
-        if let start = status.startedAt {
-          VStack(alignment: .leading, spacing: 4) {
-            Text("启动于 " + DemoSessionStatus.beijingTime(start) + " 北京时间")
-            if let change = status.change {
-              Text("权益变化从 " + DemoSessionStatus.eventTime(change.since) + " 的首笔快照计算，包含转入转出及费用。")
-            }
-            Text(
-              "净转入 " + (status.bills?.transfers ?? "未知") + "   ·   交易费 "
-                + (status.bills?.tradingFees ?? "未知") + "   ·   资金费 "
-                + (status.bills?.funding ?? "未知") + "  USDT")
-            if let at = status.bills?.through {
-              Text("模拟交易账单截至 " + DemoSessionStatus.eventTime(at) + "，支出为负。")
-            }
-            if status.threeMinute == true {
+        if status.threeMinute == true {
+          if let book = status.portfolio {
+            PortfolioPanel(book: book, account: account, status: status)
+          } else {
+            DemoHoldings(status: status, account: account)
+          }
+          ViewThatFits(in: .horizontal) {
+            HStack(alignment: .top, spacing: 14) {
+              ScanSummary(status: status).frame(minWidth: 350, idealWidth: 390, maxWidth: 480)
+              CandidatePanel(status: status).frame(minWidth: 445)
+            }.frame(minWidth: 835)
+            VStack(spacing: 12) {
               ScanSummary(status: status)
-            } else if status.experiment == true, status.matchesExperiment, status.state == .running {
+              CandidatePanel(status: status)
+            }
+          }
+        } else if status.startedAt != nil {
+          Panel("研究信号") {
+            if status.experiment == true, status.matchesExperiment, status.state == .running {
               Text("北京时间 · 每 3 分钟评估 · ProvMO 0.1 预测 24 小时")
               if let point = status.assessment {
-                Text("本轮 " + DemoSessionStatus.beijingTime(point.assessedAt)
-                  + "   ·   下次 " + DemoSessionStatus.beijingTime(point.nextAt))
+                Text(
+                  "本轮 " + DemoSessionStatus.beijingTime(point.assessedAt)
+                    + "   ·   下次 " + DemoSessionStatus.beijingTime(point.nextAt))
                 if let price = point.markPx { Text("BTC 标记价格 " + price + " USDT") }
                 if let signal = point.signal, let stamp = point.generatedAt,
-                  let t = point.targetStart, let end = point.targetEnd {
+                  let t = point.targetStart, let end = point.targetEnd
+                {
                   Text(signal).fontWeight(.semibold).foregroundStyle(.primary)
-                  Text((point.reused == true ? "沿用预测 " : "模型生成 ")
-                    + DemoSessionStatus.beijingTime(stamp) + " · 25 根已确认小时线")
-                  Text("目标 " + DemoSessionStatus.beijingTime(t) + " 至 "
-                    + DemoSessionStatus.beijingTime(end))
+                  Text(
+                    (point.reused == true ? "沿用预测 " : "模型生成 ")
+                      + DemoSessionStatus.beijingTime(stamp) + " · 25 根已确认小时线")
+                  Text(
+                    "目标 " + DemoSessionStatus.beijingTime(t) + " 至 "
+                      + DemoSessionStatus.beijingTime(end))
                 }
                 Text(point.explanation).fixedSize(horizontal: false, vertical: true)
-              } else { Text("正在核对标记价格和最近完整小时线…") }
+              } else {
+                Text("正在核对标记价格和最近完整小时线…")
+              }
               if let at = status.nextTargetAt {
                 Text("日频委托复核起点 " + DemoSessionStatus.beijingTime(at))
               }
@@ -64,12 +73,12 @@
             }
           }.font(.callout.monospacedDigit()).foregroundStyle(.secondary)
         }
-        Text(
-          "挂单 \(account.openOrders)   ·   策略单 \(account.stops)   ·   "
-            + (status.pending == true ? "委托待核实" : "无未决委托")
-        )
-        .font(.callout.monospacedDigit().weight(.medium))
       }
+    }
+
+    private func direction(_ raw: String?) -> String {
+      guard let raw, let n = Double(raw) else { return "待核实" }
+      return n > 0 ? "增加" : n < 0 ? "减少" : "持平"
     }
 
     private func metrics(columns: Int) -> some View {
@@ -78,15 +87,24 @@
           repeating: GridItem(.flexible(), spacing: 16, alignment: .leading), count: columns),
         alignment: .leading, spacing: 10
       ) {
-        Metric(name: "账户总权益", value: account.equity, caption: "虚拟 USDT")
-        Metric(name: "可用资金", value: account.available, caption: "虚拟 USDT")
+        Metric(name: "账户总权益", value: account.equity, caption: "虚拟 USDT").fundCard()
+        Metric(name: "可用资金", value: account.available, caption: "虚拟 USDT").fundCard()
         Metric(
           name: "启动后权益变化", value: status.change?.amount ?? "—",
-          caption: status.change.map { Style.decimal($0.percent) + "%" }
+          caption: status.change.map {
+            direction($0.amount) + " · " + Style.decimal($0.percent) + "%"
+          }
             ?? (status.startedAt == nil ? "尚未启动" : "等待第二次快照"),
-          tint: tint(status.change?.amount))
-        Metric(name: "持仓浮动盈亏", value: account.upl, caption: "USDT", tint: tint(account.upl))
+          tint: tint(status.change?.amount)
+        ).fundCard()
+        Metric(name: "持仓浮动盈亏", value: account.upl, caption: profitCaption, tint: tint(account.upl))
+          .fundCard()
       }
+    }
+
+    private var profitCaption: String {
+      guard let n = Double(account.upl) else { return "待核实" }
+      return n > 0 ? "浮盈 · USDT" : n < 0 ? "浮亏 · USDT" : "持平 · USDT"
     }
 
     private func tint(_ value: String?) -> Color {
@@ -95,34 +113,241 @@
     }
   }
 
+  extension View {
+    fileprivate func fundCard() -> some View {
+      padding(.horizontal, 14).padding(.vertical, 9)
+        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color.primary.opacity(0.08)))
+    }
+  }
+
+  @MainActor private struct PortfolioPanel: View {
+    typealias Leg = DemoSessionStatus.Portfolio.Leg
+    let book: DemoSessionStatus.Portfolio
+    let account: DemoSessionStatus.Balance
+    let status: DemoSessionStatus
+
+    private func position(_ item: Leg) -> DemoSessionStatus.Position? {
+      account.positions?.first { $0.instId == item.instId }
+    }
+    private var foreign: [DemoSessionStatus.Position] {
+      let known = Set(book.items.map(\.instId))
+      return (account.positions ?? []).filter { !known.contains($0.instId) }
+    }
+
+    var body: some View {
+      Panel("组合持仓   ·   \(book.items.count) / \(book.limit) 席") {
+        if !book.verified {
+          Label("组合或回执待核实，暂停新增", systemImage: "exclamationmark.triangle")
+            .foregroundStyle(Style.loss)
+        }
+        if book.items.isEmpty && foreign.isEmpty {
+          Label(account.positions == nil ? "持仓明细待核实" : "当前空仓", systemImage: "tray")
+            .font(.headline)
+        } else {
+          ViewThatFits(in: .horizontal) {
+            table.fixedSize(horizontal: true, vertical: false)
+            VStack(alignment: .leading) { ForEach(book.items) { item in compact(item) } }
+          }
+          ForEach(foreign) { p in
+            Text("\(p.instId) · 未认领 · 净仓 \(p.pos) 张 · 浮盈亏 \(p.upl) USDT")
+              .foregroundStyle(Style.loss)
+          }
+        }
+        if let note = status.experimentMessage,
+          status.state == .running || status.state == .finishing
+        {
+          Text(note).font(.callout).fixedSize(horizontal: false, vertical: true)
+        }
+        Divider()
+        LazyVGrid(
+          columns: [GridItem(.adaptive(minimum: 192), alignment: .leading)], alignment: .leading
+        ) {
+          budget("名义总额", book.gross, book.grossLimit)
+          budget("保证金预占", book.reservedMargin, book.grossLimit)
+          budget("常规风险", book.riskNormal, book.normalLimit)
+          budget("兜底风险", book.riskBackup, book.backupLimit)
+        }
+        if let order = status.recentOrder { Text(order).font(.callout).foregroundStyle(.secondary) }
+      }.accessibilityIdentifier("demo.portfolio")
+    }
+
+    private func budget(_ name: String, _ value: String, _ limit: String) -> some View {
+      VStack(alignment: .leading, spacing: 3) {
+        Text(name + " / 上限").font(.caption).foregroundStyle(.secondary)
+        Text(Style.decimal(value) + " / " + Style.decimal(limit))
+          .font(.callout.weight(.medium).monospacedDigit())
+      }.accessibilityElement(children: .combine)
+    }
+
+    private func direction(_ item: Leg) -> some View {
+      let p = position(item)
+      let short = p?.pos.hasPrefix("-") ?? (item.direction == "short")
+      return Tag(
+        name: (short ? "空" : "多") + (p == nil ? "向待核" : ""), tint: short ? Style.loss : Style.teal)
+    }
+
+    private func pnl(_ item: Leg) -> some View {
+      let raw = position(item)?.upl
+      let value = raw.flatMap { Double($0) } ?? 0
+      let label = value > 0 ? "盈 " : value < 0 ? "亏 " : ""
+      return Text(label + (raw ?? "待核")).foregroundStyle(
+        value > 0 ? Style.teal : value < 0 ? Style.loss : Color.primary)
+    }
+
+    private func protection(_ item: Leg) -> some View {
+      VStack(alignment: .leading, spacing: 2) {
+        Text(item.covered ? "兜底已核实" : "兜底待核实")
+          .foregroundStyle(item.covered ? Style.teal : Style.loss)
+        Text(item.normalPx + " / " + item.backupPx).font(.caption)
+      }
+    }
+    private var table: some View {
+      Grid(alignment: .leading, horizontalSpacing: 18, verticalSpacing: 9) {
+        GridRow {
+          Text("合约")
+          Text("方向")
+          Text("净张数")
+          Text("名义 / 占用")
+          Text("浮盈亏")
+          Text("止损 / 兜底")
+          Text("到期 · 北京")
+          Text("最近回执")
+        }.font(.caption.weight(.medium)).foregroundStyle(.secondary)
+        ForEach(book.items) { item in
+          GridRow {
+            Text(item.instId).bold()
+            direction(item)
+            Text(position(item)?.pos ?? "待核")
+            Text((item.notional ?? "未知") + " / " + (item.margin ?? "未知"))
+            pnl(item)
+            protection(item)
+            Text(DemoSessionStatus.beijingTime(item.exitAt))
+            Text(item.receipt ?? "待核实")
+          }
+        }
+      }.monospacedDigit().textSelection(.enabled)
+    }
+    private func compact(_ item: Leg) -> some View {
+      VStack(alignment: .leading, spacing: 5) {
+        HStack {
+          Text(item.instId).bold()
+          direction(item)
+          Text((position(item)?.pos ?? "待核") + " 张")
+          Spacer()
+          pnl(item)
+        }
+        Text("名义 " + (item.notional ?? "未知") + " · 占用 " + (item.margin ?? "未知") + " USDT")
+        HStack {
+          protection(item)
+          Spacer()
+          Text("到期 " + DemoSessionStatus.beijingTime(item.exitAt) + " 北京时间")
+        }
+        Text(item.receipt ?? "回执待核实").fontWeight(.medium)
+        Divider()
+      }.monospacedDigit()
+    }
+  }
+
   @MainActor private struct ScanSummary: View {
     let status: DemoSessionStatus
     var body: some View {
-      VStack(alignment: .leading, spacing: 5) {
-        if let scan = status.threeScan {
-          Text(scan.progress).font(.headline).foregroundStyle(.primary)
-          if scan.scanEligible > 0 {
-            ProgressView(value: Double(scan.scanVisited), total: Double(scan.scanEligible))
-              .accessibilityLabel("本轮扫描进度")
-          }
-          Text(scan.summary)
-          Text("北京时间 · 本轮 " + DemoSessionStatus.beijingTime(scan.scanAt)
-            + (scan.scanDone.map { " 至 " + DemoSessionStatus.beijingTime($0) }
-               ?? (status.state == .running ? " · 扫描中" : " · 扫描已中断")))
-        }
+      Panel("市场扫描") {
         if let next = status.nextThreeAt, status.state == .running {
           TimelineView(.periodic(from: .now, by: 1)) { context in
-            let seconds = max(0, Int(ceil(Double(next) / 1000 - context.date.timeIntervalSince1970)))
-            Text("下次评估 " + DemoSessionStatus.beijingTime(next)
-              + (seconds > 0 ? " · 还有 \(seconds) 秒" : " · 等待本轮核对"))
+            let seconds = max(
+              0, Int(ceil(Double(next) / 1000 - context.date.timeIntervalSince1970)))
+            HStack {
+              Text(seconds > 0 ? String(format: "%02d:%02d", seconds / 60, seconds % 60) : "核对中")
+                .font(.title.bold().monospacedDigit()).foregroundStyle(Style.teal)
+              Text("下次评估 · " + DemoSessionStatus.beijingTime(next)).font(.callout)
+            }.accessibilityElement(children: .combine)
           }
         }
-        if let order = status.recentOrder { Text(order).foregroundStyle(.primary) }
-        ForEach(status.threePoints ?? []) { point in
-          Text(point.instId + " · " + point.signal).fontWeight(.medium).foregroundStyle(.primary)
-          if let note = point.explanation { Text(note) }
+        if let scan = status.threeScan {
+          HStack(spacing: 22) {
+            number("覆盖", "\(scan.scanVisited)/\(scan.scanEligible)", .primary)
+            number("有效", "\(scan.scanPredicted)", Style.teal)
+            number("缺数", "\(scan.gaps)", scan.gaps > 0 ? Style.amber : .primary)
+            number(scan.scanDone == nil ? "待扫" : "未覆盖", "\(scan.scanRemaining)", .primary)
+          }
+          if scan.scanEligible > 0 {
+            ProgressView(value: Double(scan.scanVisited), total: Double(scan.scanEligible))
+              .accessibilityLabel("本轮扫描进度").tint(Style.teal)
+          }
+          if let gaps = scan.gapSummary { Text(gaps).fontWeight(.medium) }
+          Text(
+            "本轮 " + DemoSessionStatus.beijingTime(scan.scanAt)
+              + (scan.scanDone.map { " 至 " + String(DemoSessionStatus.beijingTime($0).suffix(8)) }
+                ?? (status.state == .running ? " · 扫描中" : " · 已中断"))
+          )
+          .font(.callout.monospacedDigit()).foregroundStyle(.secondary)
+        } else {
+          Text(status.state == .running ? "等待当前市场清单与行情" : "尚无扫描记录")
         }
       }.accessibilityIdentifier("demo.scan")
+    }
+    private func number(_ name: String, _ value: String, _ color: Color) -> some View {
+      VStack(alignment: .leading, spacing: 3) {
+        Text(name).font(.callout).foregroundStyle(.secondary)
+        Text(value).font(.title2.bold().monospacedDigit()).foregroundStyle(color)
+      }.accessibilityElement(children: .combine)
+    }
+  }
+
+  @MainActor private struct CandidatePanel: View {
+    let status: DemoSessionStatus
+    var body: some View {
+      Panel("主要候选", status.strategy?.rule.thresholds ?? "多 ≥ 55%   ·   空 ≤ 45%   ·   预期收益须同向") {
+        if let points = status.threePoints, !points.isEmpty {
+          Grid(alignment: .leading, horizontalSpacing: 13, verticalSpacing: 8) {
+            GridRow {
+              Text("合约")
+              Text("上涨概率")
+              Text("预期 bp")
+              Text("目标")
+              Text("依据 / 进度")
+            }.font(.caption.weight(.medium)).foregroundStyle(.secondary)
+            ForEach(points) { point in
+              GridRow {
+                VStack(alignment: .leading, spacing: 2) {
+                  Text(String(point.instId.dropLast(10))).bold()
+                  Text(point.modelDomain == "unverified_extrapolation" ? "外推未验" : "原域")
+                    .font(.caption).foregroundStyle(.secondary)
+                }.help(point.instId)
+                Text(point.probabilityUp.flatMap { Double($0) }.map(Style.percent) ?? "—")
+                Text(
+                  point.expectedReturnBps.flatMap { Double($0) }.map { String(format: "%+.3f", $0) }
+                    ?? "—")
+                Tag(name: point.targetName, tint: point.targetTint)
+                Text(point.shortReason).font(.callout).fixedSize(horizontal: false, vertical: true)
+                  .help(point.explanation ?? point.signal)
+              }
+            }
+          }.monospacedDigit()
+        } else {
+          Text("本轮尚无可展示的候选").foregroundStyle(.secondary)
+        }
+      }.accessibilityIdentifier("demo.candidates")
+    }
+  }
+
+  extension DemoSessionStatus.ThreePoint {
+    fileprivate var targetName: String {
+      switch side {
+      case "long": return "做多"
+      case "short": return "做空"
+      case "flat": return "空仓"
+      default: return "跳过"
+      }
+    }
+    fileprivate var targetTint: Color {
+      side == "long" ? Style.teal : side == "short" ? Style.loss : .secondary
+    }
+    fileprivate var shortReason: String {
+      if reused == true { return "已有预测，不重发" }
+      if let reason, explanation != nil { return reason }
+      return probabilityUp == nil ? "输入待核实" : "等待复核"
     }
   }
 
@@ -153,7 +378,9 @@
             }
             Text(
               status.protection?.verified == true
-                ? "已核对保护" : ((status.experiment == true || status.threeMinute == true) ? "请核对保护和退出回执" : "保护和退出条件待核实 · 不会自动平仓")
+                ? "已核对保护"
+                : ((status.experiment == true || status.threeMinute == true)
+                  ? "请核对保护和退出回执" : "保护和退出条件待核实 · 不会自动平仓")
             )
             .font(.callout).foregroundStyle(.secondary)
           }

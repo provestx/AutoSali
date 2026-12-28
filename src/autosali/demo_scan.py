@@ -130,7 +130,9 @@ class Scan:
     recent: dict
     visited: int = 0
     predicted: int = 0
-    entered: bool = False
+    entered: int = 0
+    waiting: list = field(default_factory=list)
+    gaps: dict = field(default_factory=dict)
     refused: int = 0
     reused: int = 0
     done: int | None = None
@@ -169,6 +171,7 @@ class Scan:
             "scanVisited": self.visited,
             "scanRefused": self.refused,
             "scanReused": self.reused,
+            "scanGaps": self.gaps.copy(),
             "scanQuoteExcluded": self.quoted_out,
             "scanDone": self.done,
             "scanPredicted": self.predicted,
@@ -194,6 +197,8 @@ class Scan:
                 groups["reused"].append(row["instId"])
             elif "probabilityUp" not in row:
                 groups["gap"].append(row["instId"])
+                k = row["gapReason"]
+                self.gaps[k] = self.gaps.get(k, 0) + 1
             else:
                 self.predicted += 1
         for status, names in groups.items():

@@ -40,7 +40,9 @@ class Window:
 CURRENT = Window("ProvMO 0.1", HOUR, 25, DAY, HOUR)
 
 
-def evaluate(api, journal, home, account, at, *, pending, holding, plan, active, offset):
+def evaluate(
+    api, journal, home, account, at, *, pending, holding, plan, active, offset, on_fault=None
+):
     """本轮只读取已确认行情和刚完成对账的专户。旧输入不重新发报。"""
     t = xp.shadow_target(at)
     daily = t % DAY == 0
@@ -113,6 +115,8 @@ def evaluate(api, journal, home, account, at, *, pending, holding, plan, active,
             "protocol",
         }:
             raise
+        if on_fault:
+            on_fault(exc, "market")
         new = None
         for field in (
             "markAt",
