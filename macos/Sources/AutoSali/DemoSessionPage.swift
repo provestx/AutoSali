@@ -480,11 +480,14 @@
           button = "恢复收尾"
           break
         }
-        let rule =
-          proposal.strategy.map {
-            $0.label + " · " + $0.rule.thresholds + " · 摘要 " + String($0.digest.prefix(12))
-              + " · 限一个净仓"
-          } ?? "组合 v3 · 上涨概率至少 55% 且预计收益为正做多，至多 45% 且收益为负做空，否则空仓。最多三个币种，可同时持有不同币的多仓和空仓"
+        let rule: String
+        if let strategy = proposal.strategy {
+          let digest = String(strategy.digest.prefix(12))
+          let threshold = strategy.rule.thresholds
+          rule = "\(strategy.label) · \(threshold) · 摘要 \(digest) · 限一个净仓"
+        } else {
+          rule = "组合 v3 · 上涨概率至少 55% 且预计收益为正做多，至多 45% 且收益为负做空，否则空仓。最多三个币种，可同时持有不同币的多仓和空仓"
+        }
         title = "确认启动三分钟模拟探索？"
         detail = """
           仅限本人 OKX 官方模拟盘虚拟资金。ProvMO 0.1 的 180 秒实验头仅提供预测，本次授权以下规则。
