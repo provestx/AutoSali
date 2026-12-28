@@ -82,7 +82,7 @@ def exposure(leg, pos=None):
     )
 
 
-def validate(account, book, now, *, limit=MAX_COINS):
+def validate(account, book, now, *, limit=MAX_COINS, reconciling=False):
     """新增前逐一核对所有合约。新增和退出使用不同的安全条件。"""
     if (
         set(account.positions) != set(book)
@@ -108,8 +108,13 @@ def validate(account, book, now, *, limit=MAX_COINS):
         if (
             pos.net != number(held["net"], signed=True)
             or pos.average != number(held["average"], positive=True)
-            or pos.net * (pos.mark - number(held["normal"], positive=True)) <= 0
-            or now >= held["exitAt"]
+            or (
+                not reconciling
+                and (
+                    pos.net * (pos.mark - number(held["normal"], positive=True)) <= 0
+                    or now >= held["exitAt"]
+                )
+            )
             or not scoped(account, symbol).covered(held, now)
         ):
             raise Rejected(UNVERIFIED)
@@ -173,6 +178,7 @@ def summary(account, book, now, *, limit=MAX_COINS):
                 "quantity": pending["body"]["sz"] if pending else leg["quantity"],
                 "filled": pending["accFillSz"] if pending else leg["filled"],
                 "direction": leg["direction"],
+                **{k: leg[k] for k in ("targetQty", "plannedQty", "sizeReason") if k in leg},
             }
         )
     eq = account.balance.equity

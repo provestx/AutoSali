@@ -30,6 +30,12 @@ CONTRACT = sha(
 )
 
 
+# 显式确认的附加契约只覆盖 min-ioc 张数。未确认时原契约逐字节保持。
+SIZING = sha(
+    b"autosali.3m.sizing.v1/OKX-demo/replace-min-ioc/USDT-equity/5-10-15-20-25/equal-slots/depth-tier-lot/gross25-margin25/reserve30"
+)
+
+
 def direction(p, r, *, comparison=False):
     floor = COST if comparison else 0
     if p >= Decimal(".55") and r > floor:

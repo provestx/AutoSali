@@ -1,4 +1,4 @@
-"""日频固定 BTC，三分钟独立探索仅允许单个合格合约最小张数首仓。按模拟专户实测费率、合约和杠杆复核。"""
+"""日频固定 BTC，三分钟探索按本人确认的名义预算逐币限额。按模拟专户实测费率、合约和杠杆复核。"""
 
 from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
 from uuid import uuid4
@@ -12,7 +12,20 @@ from .okx.products import catalog, intersection
 from .okx.reviews import quarantined
 from .okx.wire import Endpoint, Rejected, number, objects, single, timestamp
 from .risk.portfolio import Exposure, StudyLimits, Terms, allocate
+from .risk.sizing import floor_lot
 
+TARGETS = (0, 5, 10, 15, 20, 25)
+SIZE_REASONS = (
+    "budget",
+    "exposure",
+    "depth",
+    "tier",
+    "exchange",
+    "available",
+    "margin",
+    "risk",
+    "lot",
+)
 D = Decimal
 SIDES = {"buy": Side.LONG, "sell": Side.SHORT}
 
@@ -21,7 +34,16 @@ STALE = "报价或专户条件已变化，禁止新增。"
 UNSAFE = "无法核实最小张数、费率、逐仓杠杆、风险或盘口，禁止新增。"
 
 
-def _spec(reader, symbol):
+def max_size(public, account):
+    # SWAP 的 IOC 与市价保护单均以张为单位。取公开及账户规格的较小上限。
+    return min(
+        number(row.get(key), positive=True)
+        for row in (public, account)
+        for key in ("maxLmtSz", "maxMktSz", "maxStopSz", "maxTriggerSz")
+    )
+
+
+def _spec(reader, symbol, sized):
     query = {"instId": symbol, "instType": "SWAP"}
     public = single(reader.get(Endpoint.PUBLIC, **query))
     account = single(reader.get(Endpoint.PRODUCTS, **query))
@@ -63,7 +85,12 @@ def _spec(reader, symbol):
     fee = abs(number(rate.get("taker"), signed=True))
     if fee >= D(".01"):
         raise Rejected(UNSAFE)
-    return product, int(lever), mmr, fee
+    caps = (
+        {"exchange": max_size(public, account), "tier": number(tier["maxSz"], positive=True)}
+        if sized
+        else {}
+    )
+    return product, int(lever), mmr, fee, caps
 
 
 def _quote(reader, product, direction):
@@ -100,17 +127,37 @@ def _quote(reader, product, direction):
         or (asize if direction == Side.LONG else bsize) < product.minimum
     ):
         raise Rejected(STALE)
-    return mark, ask if direction == Side.LONG else bid, first
+    return mark, ask if direction == Side.LONG else bid, first, min(asize, bsize)
 
 
-def proposal(reader, funds, side, target, *, reference=None, symbol=SYMBOL, other=None):
+def proposal(
+    reader,
+    funds,
+    side,
+    target,
+    *,
+    reference=None,
+    symbol=SYMBOL,
+    other=None,
+    target_percent=0,
+    slots=1,
+    sizing=None,
+):
+    if (
+        type(target_percent) is not int
+        or target_percent not in TARGETS
+        or type(slots) is not int
+        or not 1 <= slots <= 5
+        or (target_percent and reference is None)
+    ):
+        raise Rejected(UNSAFE)
     if symbol != SYMBOL and reference is None:
         raise Rejected(UNSAFE)
     if side not in SIDES:
         raise Rejected(UNSAFE)
     direction = SIDES[side]
-    product, leverage, mmr, fee = _spec(reader, symbol)
-    mark, edge, quote = _quote(reader, product, direction)
+    product, leverage, mmr, fee, caps = _spec(reader, symbol, target_percent)
+    mark, edge, quote, depth = _quote(reader, product, direction)
 
     def rounded(price, up):
         return (price / product.tick).to_integral_value(
@@ -142,7 +189,35 @@ def proposal(reader, funds, side, target, *, reference=None, symbol=SYMBOL, othe
         max(mark * D(".02"), abs(edge - mark) * 3),
         {leverage: liquidation},
     )
-    entry = Entry(product, direction, 1, target, product.minimum, price, normal, backup, terms)
+    requested = product.minimum
+    if target_percent:
+        from .demo_portfolio import GROSS
+
+        held = other or Exposure()
+        target_usdt = funds.equity * target_percent / 100
+        unit = max(mark, price) * product.contract_value
+        margin = unit * (D(1) / leverage + risk_fee)
+        desired = target_usdt / slots / unit
+        caps.update(
+            budget=desired,
+            exposure=(target_usdt - held.notional) / unit,
+            depth=depth,
+            available=(funds.available - funds.equity * LIMITS.reserve_rate) / margin,
+            margin=min(funds.equity * GROSS / slots, funds.equity * GROSS - held.margin) / margin,
+        )
+        reason = min(caps, key=caps.get)
+        requested = floor_lot(caps[reason], product.lot)
+        if reason == "budget" and requested < desired:
+            reason = "lot"
+        if sizing is not None:
+            sizing.update(
+                targetQty=format(floor_lot(desired, product.lot), "f"),
+                sizeReason=reason,
+                plannedQty="0",
+            )
+        if requested < product.minimum:
+            raise Rejected(UNSAFE)
+    entry = Entry(product, direction, 1, target, requested, price, normal, backup, terms)
     plan = allocate(
         product,
         direction,
@@ -154,9 +229,13 @@ def proposal(reader, funds, side, target, *, reference=None, symbol=SYMBOL, othe
         other or Exposure(),
         Exposure(),
         D(0),
-        product.minimum,
+        requested,
     )
-    if plan.quantity != product.minimum or plan.leverage != leverage:
+    if target_percent and sizing is not None:
+        sizing["plannedQty"] = format(plan.quantity, "f")
+        if plan.quantity < requested:
+            sizing["sizeReason"] = "risk"
+    if not product.minimum <= plan.quantity <= requested or plan.leverage != leverage:
         raise Rejected(UNSAFE)
     order = Order(
         uuid4().hex,

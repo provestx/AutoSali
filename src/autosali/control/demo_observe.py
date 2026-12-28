@@ -166,6 +166,31 @@ def _event(key, at, row):
             event["orderId"] = row["ordId"]
 
     detail = research.reason(row)
+    if row.get("sizeReason") in (
+        "budget",
+        "exposure",
+        "depth",
+        "tier",
+        "exchange",
+        "available",
+        "margin",
+        "risk",
+        "lot",
+    ):
+        labels = {
+            "budget": "目标预算",
+            "exposure": "原有敞口",
+            "depth": "双向盘口深度",
+            "tier": "风险档位",
+            "exchange": "交易所张数上限",
+            "available": "可用资金与预留",
+            "margin": "保证金限额",
+            "risk": "止损与风险预算",
+            "lot": "步长取整",
+        }
+        add("目标张数", research.amount(row, "targetQty"))
+        add("计划张数", research.amount(row, "plannedQty"))
+        add("定量约束", labels[row["sizeReason"]])
     if "strategySha256" in row:
         from autosali.demo_three_strategy import from_fields
 
@@ -307,7 +332,15 @@ def _event(key, at, row):
         for pos in positions or []:
             add(pos["symbol"], f"净持仓 {pos['net']} 张 · 浮动盈亏 {pos['upl'] or '—'} USDT")
     elif kind == "risk" and row.get("predictionKind") == "three_minute_gap":
-        title = "三分钟输入未通过"
+        title = "31 分钟输入未通过"
+        add(
+            "行情来源", "离线夹具" if source == "fixture" else "OKX 模拟行情 · history-candles · 1m"
+        )
+        add("模型成交量字段", "vol（合约张数）")
+        count = research.order_count(row.get("zeroMinutes"))
+        if count and count <= 31 and (latest := research.time_ms(row.get("lastZeroAt"))):
+            add("零量分钟数", f"{count} / 31")
+            add("最近零量分钟起点（北京时间）", display_time(latest))
         detail = research.three.GAPS.get(row.get("gapReason"), detail)
     elif kind == "risk" and row.get("predictionKind") == "three_scan":
         title = "三分钟市场扫描"

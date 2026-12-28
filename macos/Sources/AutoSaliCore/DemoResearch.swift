@@ -69,6 +69,7 @@ public enum DemoResearch {
     "faultKind","faultStage","faultEndpoint","faultFirst","faultLast","faultCount","faultRecovered","faultRequestId",
     "tradeAction","submittedAt","positionDecision","faultRetryAt","faultBillType","faultBillSubType","faultCode","faultHTTP","faultCheck","faultPending",
     "strategyId","strategyVersion","strategySha256","strategyLong","strategyShort","strategyLongProbBps","strategyShortProbBps","strategyLimit","strategyFloor","strategyMin","strategyMax",
+    "sizingSha256","notionalPercent","targetQty","plannedQty","sizeReason","zeroMinutes","lastZeroAt","volumeField","marketEnvironment",
     "unifiedBuild", "unifiedSha256", "gapReason", "portfolioItems", "portfolioVerified", "riskNormal", "riskBackup", "gross",
     "reservedMargin", "grossLimit", "normalLimit", "backupLimit",
     "scanAt", "scanDone", "scanStatus", "scanSymbols", "scanEligible", "scanVisited", "scanRemaining",
@@ -100,6 +101,10 @@ public enum DemoResearch {
     ]
     func scalar(_ value: Any) -> Bool {
       value is NSNull || value is NSNumber || value is String
+    }
+    if let value = event["notionalPercent"] {
+      guard let percent = value as? Int, DemoSessionStatus.percentages.contains(percent),
+        percent == 0 || event["sizingSha256"] as? String == DemoSessionStatus.sizingContract else { return false }
     }
     if let limit = event["strategyLimit"] {
       guard let count = limit as? Int, (1...5).contains(count),

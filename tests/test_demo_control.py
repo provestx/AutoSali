@@ -116,7 +116,7 @@ async def test_gui_account_faults_are_specific_and_redacted(
             ("copy_role", {"roleType": "1"}, [stable]),
             ("permission", {"perm": "read_only,trade,withdraw"}, [stable]),
             ("asset_currency", {}, [stable, stable]),
-            ("asset_time", {}, [dict(stable, uTime="")]),
+            ("time_usdt_invalid", {}, [dict(stable, uTime="")]),
             ("asset_debt", {}, [dict(idle, crossLiab="1"), stable]),
             ("asset_busy", {}, [dict(idle, frozenBal="1"), stable]),
             ("asset_unverified", {}, [dict(idle, ordFrozen=""), stable]),

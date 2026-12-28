@@ -61,6 +61,21 @@ ACCOUNT_CHECKS = {
     "auto_loan": "未核实自动借币已关闭",
     "copy_role": "未核实普通用户角色",
     "asset_currency": "余额币种缺失或重复",
+    "time_account_invalid": "账户 uTime 缺失或格式无效",
+    "time_account_ahead": "账户 uTime 略超前，重新校时仍未确认",
+    "time_account_future": "账户 uTime 超前超过一秒，请核对时钟",
+    "time_usdt_invalid": "USDT uTime 缺失或格式无效",
+    "time_usdt_ahead": "USDT uTime 略超前，重新校时仍未确认",
+    "time_usdt_future": "USDT uTime 超前超过一秒，请核对时钟",
+    "time_other_invalid": "其他币种 uTime 缺失或格式无效",
+    "time_other_ahead": "其他币种 uTime 略超前，重新校时仍未确认",
+    "time_other_future": "其他币种 uTime 超前超过一秒，请核对时钟",
+    "recheck_auth": "原授权或策略无法核实，请手动复核",
+    "recheck_book": "仓位、挂单或保护与原记录不一致，请核对专户",
+    "recheck_risk": "组合风险超限，请核对保证金和仓位",
+    "recheck_timeout": "只读复核超时，请检查网络后重新验证",
+    "time_position_ahead": "持仓 uTime 略超前，重新校时仍未确认",
+    "time_position_future": "持仓 uTime 超前超过一秒，请核对时钟",
     "asset_time": "账户或币种时间无效",
     "asset_debt": "存在负债、利息或负余额",
     "asset_busy": "其他币种存在冻结、占用或持仓风险",
@@ -106,13 +121,14 @@ def verify_config(row: dict, expected: str, *, read_only_key: bool = False) -> b
     return "trade" in permissions
 
 
-def _balance_time(value: object, at_ms: int) -> None:
+def _balance_time(value: object, at_ms: int, scope: str) -> None:
     try:
         updated = timestamp(value)
     except Rejected:
-        raise AccountCheck("asset_time") from None
+        raise AccountCheck(f"time_{scope}_invalid") from None
     if updated > at_ms:
-        raise AccountCheck("asset_time")
+        kind = "ahead" if updated - at_ms <= 1000 else "future"
+        raise AccountCheck(f"time_{scope}_{kind}")
 
 
 def _amount(item: dict, field: str) -> Decimal | None:
@@ -150,7 +166,7 @@ def usdt_detail(row: dict, at_ms: int) -> dict:
     currencies = {}
     account_at = row.get("uTime")
     if account_at not in (None, ""):
-        _balance_time(account_at, at_ms)
+        _balance_time(account_at, at_ms, "account")
     for item in objects(row.get("details")):
         ccy = item.get("ccy")
         if (
@@ -164,7 +180,7 @@ def usdt_detail(row: dict, at_ms: int) -> dict:
         updated = item.get("uTime")
         if ccy != "USDT" and updated in (None, ""):
             updated = account_at
-        _balance_time(updated, at_ms)
+        _balance_time(updated, at_ms, "usdt" if ccy == "USDT" else "other")
         # 合约模式不适用的负债字段可能为空。有明确负债或利息时始终拒绝。
         if any(
             _amount(item, field)

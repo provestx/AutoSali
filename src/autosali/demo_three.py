@@ -117,8 +117,8 @@ def score(model, anchor, closes, volumes):
 
 
 GAPS = {
-    "zero_volume": "窗口含零成交量分钟，模型要求每分钟有成交。",
-    "incomplete": "分钟线不足或尚未收盘确认。",
+    "zero_volume": "31 分钟历史窗口含零成交量分钟。",
+    "incomplete": "31 分钟输入不足或尚未收盘确认。",
     "discontinuous": "分钟时间戳缺口、重复或锚点不符。",
     "clock": "读取跨整分钟或时钟异常。",
     "transport": "读取超时或行情连接中断。",
@@ -147,6 +147,11 @@ def diagnose(rows, t, exc):
                 return "incomplete"
             if timestamp(r[0]) != t - (i + 1) * BAR:
                 return "discontinuous"
+            o, h, l, c = [number(x, positive=True) for x in r[1:5]]
+            if not l <= min(o, c) <= max(o, c) <= h:
+                return "invalid"
+            for field in r[5:8]:
+                number(field)
         if any(number(r[5]) == 0 for r in rows):
             return "zero_volume"
         if now_ms() >= t + BAR:
@@ -223,6 +228,15 @@ def assess(api, model, symbol, at, prior, fixture, *, due=(), extrapolate=False,
             on_fault(exc, "market")
         gap = diagnose(rows, t, exc)
         row.update(predictionKind="three_minute_gap", gapReason=gap, reason=GAPS[gap])
+        if gap == "zero_volume":
+            zeros = [timestamp(r[0]) for r in rows if not number(r[5])]
+            row.update(
+                zeroMinutes=len(zeros),
+                lastZeroAt=max(zeros),
+                inputStart=t - COUNT * BAR,
+                inputEndExclusive=t,
+                receivedAt=received,
+            )
         return row, [row]
     row.update(
         receivedAt=received,

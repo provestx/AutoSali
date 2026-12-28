@@ -44,12 +44,22 @@
     private let client = Client()
     let desk = ReleaseDesk()
     private let archive = try? Snapshot.archived()
-    @Published var snapshot: Snapshot? = nil
-    init() { snapshot = archive }
+    // 一份回包只发布一次。同步时不让页面先看到新余额和旧会话的组合。
+    private struct BackendState {
+      var snapshot: Snapshot?
+      var demo = DemoSessionControls()
+      var connected = false
+    }
+    @Published private var backend = BackendState()
+    init() { backend.snapshot = archive }
+    var snapshot: Snapshot? { backend.snapshot }
+    var connected: Bool { backend.connected }
+    var demo: DemoSessionControls {
+      get { backend.demo }
+      set { backend.demo = newValue }
+    }
     @Published var page: Page? = .demoSession
-    @Published var demo = DemoSessionControls()
     @Published var demoProgress: String?
-    @Published var connected = false
     @Published var pending: Checkpoint?
     @Published var busy = false
     @Published var notice: String?
@@ -128,6 +138,16 @@
       }
     }
 
+    private func receive(_ reply: Snapshot?) {
+      var next = backend
+      if let reply { next.snapshot = reply }
+      next.connected = reply != nil
+      next.demo.receive(reply?.demo, at: reply?.at ?? 0)
+      var update = Transaction(animation: nil)
+      update.disablesAnimations = true
+      withTransaction(update) { backend = next }
+    }
+
     func refresh(manual: Bool = false) async {
       let prior = generation
       guard refreshing != prior else { return }
@@ -144,18 +164,15 @@
         }
         guard prior == generation else { return }
         lastAlert = max(lastAlert, new.alerts.map(\.at).max() ?? 0)
-        snapshot = new
-        demo.receive(new.demo, at: new.at)
-        connected = true
+        receive(new)
         if manual { notice = "已同步本机后台" }
       } catch {
         if prior != generation { return }
         if notifications && connected { await notify("本机管理服务断开，请核查后台") }
         if prior != generation { return }
         if manual || connected { notice = "连接中断，已保留最近一次快照。后台操作已停用。" }
-        connected = false
-        demo.receive(nil, at: 0)
-        pending = nil
+        if connected || demo.status != nil { receive(nil) }
+        if pending != nil { pending = nil }
       }
     }
 
@@ -177,8 +194,7 @@
           notice = reason
           await refresh()
         } catch {
-          connected = false
-          demo.receive(nil, at: 0)
+          receive(nil)
           pending = nil
           notice = "操作结果未核实。请刷新并核对日志，勿重复提交。"
         }
@@ -346,7 +362,8 @@
           #if AUTOSALI_MAC_CHECK
             .onAppear { [page = model.page] in MacCheck.presented = page }
           #endif
-          .id(model.page)
+          // 只在用户切换页面时重置滚动位置，刷新快照时保留焦点和展开状态。
+          .id(model.page ?? .demoSession)
         }
         .background(Color(nsColor: .windowBackgroundColor))
         .navigationTitle("AutoSali · " + (model.page ?? .demoSession).rawValue)
@@ -375,7 +392,9 @@
         }
       }
       .tint(Style.teal)
-      .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: model.notice)
+      .animation(
+        reduceMotion || model.page == .demoSession ? nil : .easeOut(duration: 0.18),
+        value: model.notice)
       #if AUTOSALI_MAC_CHECK
         .allowsHitTesting(false)
         .onChange(of: renderedScheme, initial: true) { _, scheme in
