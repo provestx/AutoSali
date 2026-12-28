@@ -16,7 +16,13 @@ from .okx.wire import SYMBOL, Endpoint, Rejected, number, objects, timestamp
 BATCH = 10
 SLICE_MS = 2000
 WINDOW_MS = STEP - 15000
+PUBLIC_FILTERS = {
+    "public_missing": "公开清单无合资格的同名 USDT 线性永续。",
+    "public_face": "公开与模拟合约面值不同。",
+    "public_history": "公开合约上市未满 31 分钟。",
+}
 STATUSES = {
+    **PUBLIC_FILTERS,
     "queue": "等待分批回读。",
     "spec": "合约资格、规格或模拟专户交集不符。",
     "quote": "报价过期、价差过大或流动性不足。",
@@ -139,6 +145,7 @@ class Scan:
     reused: int = 0
     done: int | None = None
     quoted_out: int = 0
+    public_skips: dict = field(default_factory=dict)
     points: list = field(default_factory=list)
 
     @classmethod
@@ -150,11 +157,17 @@ class Scan:
             sorted(prices, key=lambda s: (last.get(s, 0), -prices[s][0], prices[s][1], s))
         )
         scan = cls(at, len(universe) + unsupported, unsupported, queue, prices, due, recent)
-        scan.quoted_out = len(products) - len(prices)
+        if getattr(api, "features", None):
+            scan.public_skips = dict(api.features.excluded)
+        eligible = products.keys() - scan.public_skips.keys()
+        scan.quoted_out = len(eligible) - len(prices)
         events = []
+        for code in PUBLIC_FILTERS:
+            names = sorted(s for s, cause in scan.public_skips.items() if cause == code)
+            events.extend(scan.groups(code, names))
         for status, symbols in (
             ("spec", universe - products.keys()),
-            ("quote", products.keys() - prices.keys()),
+            ("quote", eligible - prices.keys()),
             ("queue", queue),
         ):
             events.extend(scan.groups(status, sorted(symbols)))
@@ -170,6 +183,7 @@ class Scan:
             "scanTotal": self.total,
             "scanUnsupported": self.unsupported,
             "scanEligible": len(self.prices),
+            "scanPublicExcluded": len(self.public_skips),
             "scanVisited": self.visited,
             "scanRefused": self.refused,
             "scanReused": self.reused,

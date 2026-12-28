@@ -6,7 +6,7 @@ from .demo_experiment_risk import LIMITS
 from .demo_session_orders import Account, amount
 from .demo_three_strategy import CONTRACT
 from .okx.wire import Rejected, check_symbol, number
-from .risk.portfolio import Exposure, fits
+from .risk.portfolio import DEMO_ENTRY_FEE, DEMO_EXIT_COST, Exposure, fits
 from .risk.sizing import TOTAL_BACKUP, TOTAL_NORMAL
 
 D = Decimal
@@ -121,7 +121,7 @@ def reserve_view(account, book, proofs, now):
             "backup": body["attachAlgoOrds"][0]["slTriggerPx"],
         }
         if scoped(account, symbol).covered(held, now):
-            result[symbol] = dict(leg, pending=None, holding=held)
+            result[symbol] = dict(leg, pending=None, holding=held, provisional=True)
     return result
 
 
@@ -167,17 +167,48 @@ def validate(account, book, now, *, limit=MAX_COINS, reconciling=False):
     return total
 
 
-def budget(funds, held, added, *, slots=1):
+def settled_margin(account, book):
+    # 只认已核实实仓的实际逐仓保证金。未知或仅预占的部分绝不加回可用资金。
+    return sum(
+        (
+            min(pos.margin, number(book[s]["reserve"]["margin"], positive=True))
+            for s, pos in account.positions.items()
+            if s in book
+            and pos.margin
+            and not book[s].get("pending")
+            and not book[s].get("provisional")
+            and book[s].get("holding")
+        ),
+        D(0),
+    )
+
+
+def cash_plan(funds, held, slots, settled=0):
+    # available 已扣除交易所实际占用；先还原已证实部分，再且仅再扣一次完整预占。
+    pool = min(funds.equity, funds.available + min(settled, held.margin))
+    left = max(D(0), pool - held.margin - held.notional * DEMO_EXIT_COST)
+    return pool, pool / slots, left
+
+
+def budget(funds, held, added, *, slots=1, cash=False, settled=0):
     total = held + added
     if (
         not fits(LIMITS, funds.equity, added, total)
         or type(slots) is not int
         or not 1 <= slots <= MAX_SIGNED
-        or max(added.notional, added.margin) * slots > funds.equity * GROSS
+        or (not cash and max(added.notional, added.margin) * slots > funds.equity * GROSS)
         or added.normal * slots > funds.equity * TOTAL_NORMAL
         or added.backup * slots > funds.equity * TOTAL_BACKUP
     ):
         raise PortfolioCheck("risk_cap", NO_CAPACITY)
+    if cash:
+        pool, seat, left = cash_plan(funds, held, slots, settled)
+        cost = added.margin + added.notional * DEMO_EXIT_COST
+        if added.notional * slots > funds.equity or total.notional > funds.equity:
+            raise PortfolioCheck("risk_cap", NO_CAPACITY)
+        if cost > min(seat, left) or total.margin + total.notional * DEMO_EXIT_COST > pool:
+            raise PortfolioCheck("available", NO_CAPACITY)
+        return
     if total.notional > funds.equity * GROSS:
         raise PortfolioCheck("gross_cap", NO_CAPACITY)
     if total.margin > funds.equity * GROSS:
@@ -186,10 +217,11 @@ def budget(funds, held, added, *, slots=1):
         raise PortfolioCheck("available", NO_CAPACITY)
 
 
-def summary(account, book, now, *, limit=MAX_COINS, proofs=None):
+def summary(account, book, now, *, limit=MAX_COINS, proofs=None, cash=False):
     risk_book = reserve_view(account, book, proofs or {}, now)
     total = Exposure()
     items = []
+    entry_fees = D(0)
     for symbol, leg in sorted(book.items()):
         pos = account.positions.get(symbol)
         held, pending = leg.get("holding"), leg.get("pending")
@@ -203,8 +235,21 @@ def summary(account, book, now, *, limit=MAX_COINS, proofs=None):
         )
         reserved = bool(pending and not risk_book[symbol].get("pending"))
         reference = held or pending
+        allocation = {}
+        if cash:
+            leverage = leg["leverage"]
+            if type(leverage) is not int or not 1 <= leverage <= 10:
+                raise Rejected(UNVERIFIED)
+            planned = number(leg["reserve"]["notional"], positive=True)
+            entry_fees += planned * DEMO_ENTRY_FEE
+            allocation = {
+                "plannedMargin": amount(planned / leverage),
+                "plannedNotional": amount(planned),
+                "leverage": leverage,
+            }
         items.append(
             {
+                **allocation,
                 "instId": symbol,
                 "exitAt": reference["exitAt"],
                 "extensions": leg.get("extensions", 0),
@@ -237,9 +282,23 @@ def summary(account, book, now, *, limit=MAX_COINS, proofs=None):
             }
         )
     eq = account.balance.equity
+    settled = settled_margin(account, book) if cash else D(0)
+    cash_values = {}
+    if cash:
+        pool, seat, left = cash_plan(account.balance, total, limit, settled)
+        cash_values = {
+            "cashPool": amount(pool),
+            "cashPerSeat": amount(seat),
+            "cashRemaining": amount(left),
+            "cashReserve": amount(entry_fees + total.notional * DEMO_EXIT_COST),
+            "exitReserve": amount(total.notional * DEMO_EXIT_COST),
+            "usedMargin": amount(sum((p.margin for p in account.positions.values()), D(0)))
+            if all(p.margin is not None for p in account.positions.values())
+            else None,
+        }
     try:
         validate(account, book, now, limit=limit)
-        budget(account.balance, total, Exposure())
+        budget(account.balance, total, Exposure(), cash=cash, settled=settled)
     except Rejected:
         ready = False
     else:
@@ -248,7 +307,7 @@ def summary(account, book, now, *, limit=MAX_COINS, proofs=None):
     if any(item["receiptReserved"] for item in items):
         try:
             validate(account, risk_book, now, limit=limit)
-            budget(account.balance, total, Exposure())
+            budget(account.balance, total, Exposure(), cash=cash, settled=settled)
         except Rejected:
             pass
         else:
@@ -285,7 +344,8 @@ def summary(account, book, now, *, limit=MAX_COINS, proofs=None):
         "riskBackup": amount(total.backup),
         "reservedMargin": amount(total.margin),
         "gross": amount(total.notional),
-        "grossLimit": amount(eq * GROSS),
+        "grossLimit": amount(eq if cash else eq * GROSS),
+        **cash_values,
         "normalLimit": amount(eq * TOTAL_NORMAL),
         "backupLimit": amount(eq * TOTAL_BACKUP),
         "verified": ready,

@@ -36,6 +36,23 @@ SIZING = sha(
 )
 
 
+# 独立预算契约替代原组合名义 25% 限额。方向、保护、风险、杠杆与策略文件保持冻结。
+CASH = sha(
+    b"autosali.3m.cash.v2/OKX-demo/USDT-available/isolated/equal-slots/worst-pending/dynamic-cost/entry10bp/exit30bp/individual25/gross100/no-add"
+)
+FULL = -1  # 仅程序内部使用。跨进程和账本使用 fullBudget 与独立摘要，不能编码为名义百分比。
+
+
+def target_of(row):
+    return FULL if row.get("fullBudget") is True else row.get("notionalPercent", 0)
+
+
+def sizing_fields(target):
+    if target == FULL:
+        return {"fullBudget": True, "notionalPercent": 0, "sizingSha256": CASH}
+    return {"notionalPercent": target, **({"sizingSha256": SIZING} if target else {})}
+
+
 REVIEW = sha(
     b"autosali.3m.review.v1/okx-demo/same-plan/new-180s/full-protection/no-add/max10/grace30s/fee5/spread10/exit-slip10/flat-first"
 )

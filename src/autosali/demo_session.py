@@ -45,7 +45,7 @@ from .demo_session_receipts import ReceiptCheck, accepted, receipt
 from .demo_session_signal import MODEL, RESEARCH_ONLY, Decision
 from .market import DAY, HOUR
 from .models import Side
-from .okx.demo import DemoAPI, DemoError
+from .okx.demo import DemoAPI, DemoError, sample_retry
 from .okx.wire import DemoKeys, Rejected, check_environment, check_symbol, now_ms, number, timestamp
 from .risk.portfolio import Denied
 from .settings import data_home
@@ -272,9 +272,7 @@ class DemoSession:
                     item["featureSha256"] = three.PUBLIC
                 if self._state.get("reviewSha256") == exploration.REVIEW:
                     item["reviewSha256"] = exploration.REVIEW
-                item["notionalPercent"] = self._state.get("notionalPercent", 0)
-                if item["notionalPercent"]:
-                    item["sizingSha256"] = exploration.SIZING
+                item.update(exploration.sizing_fields(exploration.target_of(self._state)))
             if self._strategy:
                 item.update(exploration.frozen_fields(self._strategy))
                 if "experimentSha256" in item:
@@ -351,7 +349,10 @@ class DemoSession:
         self._save(*events, event)
 
     def _fault(self, exc, stage, *, pending=False, blocking=False):
-        row = fault.details(exc, stage, now_ms(), self._view.get("fault"), pending=pending)
+        previous = self._view.get("fault")
+        if previous and previous.get("instId") != getattr(exc, "market_symbol", None):
+            previous = None
+        row = fault.details(exc, stage, now_ms(), previous, pending=pending)
         if row["faultPending"] and self._view.get("threeMinute"):
             self._review = True
         # 不能让附属账单/行情的警告覆盖仍须手工处理的阻断。
@@ -362,6 +363,11 @@ class DemoSession:
             and self._view["state"] != "blocked"
         ):
             self._view["fault"] = row
+        symbol = (
+            getattr(exc, "market_symbol", None) if stage in ("market", "protect", "risk") else None
+        )
+        if symbol:
+            row["instId"] = check_symbol(symbol)
         self._save({"kind": "error", "reason": fault.message(row), **row})
         return row
 
@@ -609,15 +615,15 @@ class DemoSession:
                 raise DemoError("three_model", "三分钟研究包未核实") from None
             if (
                 type(target_percent) is not int
-                or target_percent not in TARGETS
+                or target_percent not in (*TARGETS, exploration.FULL)
                 or (resume and target_percent)
                 or (
                     not resume
                     and self._view["startedAt"]
-                    and target_percent != self._state.get("notionalPercent", 0)
+                    and target_percent != exploration.target_of(self._state)
                 )
             ):
-                raise Rejected("本场名义预算不匹配")
+                raise Rejected("本场资金预算不匹配")
             frozen = self._strategy if resume else self._freeze(identity)
             if not resume and frozen and frozen.identity != identity:
                 raise Rejected("所选策略身份或席位与核实结果不符")
@@ -644,10 +650,10 @@ class DemoSession:
                 self._journal.feature = feature
                 self._state["featureSha256"] = self._view["featureSha256"] = feature
                 self._state["reviewSha256"] = self._view["reviewSha256"] = policy
-                self._state["notionalPercent"] = target_percent
-                self._view["notionalPercent"] = target_percent
-                if target_percent:
-                    self._view["sizingSha256"] = self._state["sizingSha256"] = exploration.SIZING
+                for record in (self._state, self._view):
+                    record.pop("fullBudget", None)
+                    record.pop("sizingSha256", None)
+                    record.update(exploration.sizing_fields(target_percent))
                 self._review = False
             if frozen:
                 self._view["strategy"] = frozen.view
@@ -707,7 +713,9 @@ class DemoSession:
             self._interrupt_scan()
             self._scan = None
             self._assess_at = at + three.STEP
-            self._view.update(threePoints=[], nextThreeAt=self._assess_at, threeScan=None)
+            self._view.update(
+                threePoints=[], nextThreeAt=self._assess_at, threeScan=None, publicFilters={}
+            )
         try:
             model = three.load(self._home or data_home())
         except INVALID_DATA as exc:
@@ -739,6 +747,7 @@ class DemoSession:
             if events:
                 self._save(*events)
         scan = self._scan
+        self._view["publicFilters"] = scan.public_skips
         rows, events, qualified = [], [], []
         started = now_ms()
         batch = market.BATCH
@@ -835,8 +844,8 @@ class DemoSession:
                         **exploration.frozen_fields(self._strategy),
                         experimentSha256=exploration.execution(self._strategy),
                     )
-                if target := self._state.get("notionalPercent"):
-                    row.update(notionalPercent=target, sizingSha256=self._state["sizingSha256"])
+                if target := exploration.target_of(self._state):
+                    row.update(exploration.sizing_fields(target))
                 row.update(market.shadows(r, Decimal(row["spreadBps"])))
                 leg = self._state.get("book", {}).get(symbol, {})
                 if leg.get("holding") and not leg.get("pending"):
@@ -861,6 +870,29 @@ class DemoSession:
                 scan.due.pop(symbol, None)
             events.extend(records)
             rows.append(row)
+        current_fault = self._view.get("fault")
+        if (
+            current_fault
+            and current_fault["faultStage"] == "market"
+            and not current_fault["faultRecovered"]
+            and any(
+                (
+                    current_fault["faultEndpoint"] in ("CANDLES", "LOCAL")
+                    and x["instId"] == current_fault.get("instId")
+                    and "probabilityUp" in x
+                    and not x.get("reused")
+                )
+                or (
+                    current_fault.get("instId") is None
+                    and current_fault["faultEndpoint"] in ("PUBLIC", "PRODUCTS", "TICKERS")
+                    and new
+                )
+                for x in rows
+            )
+        ):
+            recovered = dict(current_fault, faultRecovered=now_ms())
+            self._view["fault"] = recovered
+            events.append({"kind": "error", "reason": "对应行情读取已恢复。", **recovered})
         events.extend(scan.progress(rows))
         self._save(*events)
         risk_book = portfolio.reserve_view(
@@ -967,6 +999,8 @@ class DemoSession:
         try:
             order, quote = self._binding.api.short_horizon_order(account, entry, risk_book)
         except INVALID_DATA as exc:
+            if isinstance(exc, DemoError):
+                exc.market_symbol = entry["instId"]
             if isinstance(exc, DemoError) and exc.kind in fault.TRANSIENT and not exc.unknown:
                 self._fault(exc, "market")
                 return "盘口或合约读取暂不可用，本轮跳过。"
@@ -981,8 +1015,23 @@ class DemoSession:
                 portfolio.UNVERIFIED,
             }:
                 return str(exc)
+            sizing = self._binding.api.sizing
+            if sizing.get("plannedQty") == "0" and sizing.get("sizeReason"):
+                return "可执行张数未达最小值，详见盘口与预算上限。"
             self._fault(exc, "risk")
             return "合约、杠杆、保护或风险预算复核失败。"
+        previous = self._view.get("fault")
+        if (
+            previous
+            and not previous.get("faultRecovered")
+            and previous.get("instId") == entry["instId"]
+            and previous["faultStage"] in ("market", "risk")
+            and previous["faultEndpoint"]
+            in ("BOOK", "MARK", "LEVERAGE", "TIERS", "FEES", "PUBLIC", "PRODUCTS")
+        ):
+            recovered = dict(previous, faultRecovered=now_ms())
+            self._view["fault"] = recovered
+            self._save({"kind": "error", "reason": "原合约盘口与风险复核已通过。", **recovered})
         if (
             not self._active.is_set()
             or self._closing.is_set()
@@ -1340,9 +1389,16 @@ class DemoSession:
                         or saved not in TARGETS
                         or saved != self._state.get("notionalPercent", 0)
                         or restored.get("sizingSha256") != self._state.get("sizingSha256")
-                        or (saved and restored.get("sizingSha256") != exploration.SIZING)
+                        or type(restored.get("fullBudget", False)) is not bool
+                        or restored.get("fullBudget", False)
+                        is not self._state.get("fullBudget", False)
+                        or (restored.get("fullBudget") and saved != 0)
+                        or restored.get("sizingSha256")
+                        != exploration.sizing_fields(exploration.target_of(restored)).get(
+                            "sizingSha256"
+                        )
                     ):
-                        raise Rejected("原场次名义预算无法核实")
+                        raise Rejected("原场次资金预算无法核实")
                     digest = restored.pop("runStrategy")
                     limit = restored.pop("runLimit")
                     record = self._state.get("strategyRecord")
@@ -1363,6 +1419,7 @@ class DemoSession:
                         raise Rejected("原策略契约冲突")
                 else:
                     self._state.pop("strategyRecord", None)
+                    self._state.pop("fullBudget", None)
                     self._state.pop("notionalPercent", None)
                     self._state.pop("sizingSha256", None)
                     self._state.pop("featureSha256", None)
@@ -1512,6 +1569,7 @@ class DemoSession:
                 self._state.get("book", {}),
                 self._now(),
                 limit=self._capacity,
+                cash=self._state.get("fullBudget") is True,
                 proofs=self._proofs,
             )
             self._view["portfolio"] = summary
@@ -1580,6 +1638,7 @@ class DemoSession:
     def _submit(self, pending, *events, quote_ms=None, **changes):
         self._check()
         leg = pending["body"]["instId"] if self._view.get("threeMinute") else None
+        prior = self._state.get("book", {}).get(leg)
         self._save(*events, order_event(pending, "intent"), leg=leg, pending=pending, **changes)
         # 独立提交后才允许写请求。即使进程在此退出，恢复也只能查原单。
         if not self._active.is_set() or (
@@ -1610,10 +1669,14 @@ class DemoSession:
             oid = accepted(row, pending["body"]["clOrdId"])
         except Exception as error:
             api = self._binding.executor
-            # 仅限新增意图的只读预检。只要进入发送阶段或结果不确定，就保留原号走回执核对。
+            # 仅限确定从未交给传输层的意图。退出预检失败也要还原原仓的已核实数量和保护。
+            restore_leg = prior if leg and pending["body"]["reduceOnly"] else None
             if (
                 leg
-                and not pending["body"]["reduceOnly"]
+                and (
+                    not pending["body"]["reduceOnly"]
+                    or (restore_leg and not restore_leg.get("pending"))
+                )
                 and type(api) is DemoAPI
                 and self._retryable_read(error)
                 and pending["body"]["clOrdId"] not in api._submitted
@@ -1626,7 +1689,14 @@ class DemoSession:
                     ),
                     leg=leg,
                     pending=None,
-                    report="rejected",
+                    **(
+                        {
+                            k: restore_leg.get(k)
+                            for k in ("quantity", "filled", "exitBlocked", "report")
+                        }
+                        if restore_leg
+                        else {"report": "rejected"}
+                    ),
                 )
                 self._stage = "account"
                 raise
@@ -1786,6 +1856,20 @@ class DemoSession:
                     fillPnl=trade.get("fillPnl"),
                 )
             )
+        if leg:
+            previous = self._view.get("fault")
+            if (
+                previous
+                and previous.get("instId") == leg
+                and previous.get("faultStage") == "protect"
+                and not previous.get("faultRecovered")
+                and previous["faultKind"] in fault.TRANSIENT | {"not_found"}
+            ):
+                recovered = dict(previous, faultRecovered=now_ms())
+                self._view["fault"] = recovered
+                events.append(
+                    {"kind": "error", "reason": "原保护单及逐笔成交已核清。", **recovered}
+                )
         self._save(*events, leg=leg, holding=None)
         self._view["protection"] = None
         self._view["experimentStatus"] = "已核实交易所保护单成交，本币无余仓。"
@@ -1909,7 +1993,7 @@ class DemoSession:
 
     @staticmethod
     def _retryable_read(exc):
-        return (
+        return sample_retry(exc) or (
             isinstance(exc, DemoError)
             and not exc.unknown
             and getattr(exc, "demo_trace", ("",))[0]
@@ -1933,7 +2017,14 @@ class DemoSession:
         if (
             not self._view.get("threeMinute")
             or not self._binding.experiment
-            or self._stage not in ("account", "recheck")
+            or (
+                self._stage not in ("account", "recheck")
+                and not (sample_retry(exc) and self._stage in ("market", "bills", "protect"))
+                and not (
+                    self._stage in ("market", "bills", "protect")
+                    and getattr(exc, "demo_trace", ("",))[0] in ("TIME", "CONFIG")
+                )
+            )
             or not self._retryable_read(exc)
             or not self._active.is_set()
             or self._review
@@ -1962,7 +2053,7 @@ class DemoSession:
             }
             self._interrupt_scan()
             self._scan = None
-            self._view.update(threeScan=None, threePoints=[])
+            self._view.update(threeScan=None, threePoints=[], publicFilters={})
         retry = self._recovery
         retry["checks"] = 0
         retry["failures"] += 1
@@ -2001,7 +2092,11 @@ class DemoSession:
             or self._view["sessionId"] != retry["session"]
             or (
                 not self._closing.is_set()
-                and self._binding.api._target_percent != self._state.get("notionalPercent", 0)
+                and self._binding.api._target_percent != exploration.target_of(self._state)
+            )
+            or any(
+                self._view.get(key) != self._state.get(key)
+                for key in ("fullBudget", "sizingSha256", "notionalPercent")
             )
             or self._binding.api._unknown
             or self._view.get("featureSha256") != self._state.get("featureSha256")
@@ -2022,7 +2117,15 @@ class DemoSession:
             held = portfolio.validate(
                 account, book, self._now(), limit=self._capacity, reconciling=True
             )
-            portfolio.budget(account.balance, held, portfolio.Exposure())
+            cash = self._state.get("fullBudget") is True
+            portfolio.budget(
+                account.balance,
+                held,
+                portfolio.Exposure(),
+                slots=self._capacity,
+                cash=cash,
+                settled=portfolio.settled_margin(account, book) if cash else 0,
+            )
         except Rejected as exc:
             lock("recheck_risk" if str(exc) == portfolio.NO_CAPACITY else "recheck_book")
         retry["checks"] += 1
@@ -2051,7 +2154,7 @@ class DemoSession:
         # 未知提交、身份冲突和撤单结果不明不进入该路径。
         retry = (isinstance(exc, ReceiptCheck) and exc.retry) or (
             isinstance(exc, DemoError)
-            and exc.kind in fault.TRANSIENT | {"not_found"}
+            and (exc.kind in fault.TRANSIENT | {"not_found"} or sample_retry(exc))
             and not exc.unknown
         )
         temporary = bool(
@@ -2097,7 +2200,7 @@ class DemoSession:
                 try:
                     evidence[symbol] = self._lookup(pending)
                 except DemoError as exc:
-                    if exc.kind not in (
+                    if not sample_retry(exc) and exc.kind not in (
                         "network",
                         "timeout",
                         "rate_limit",
@@ -2115,6 +2218,7 @@ class DemoSession:
             return self.snapshot()
         reviews = []
         for symbol in sorted(book):
+            leg = book[symbol]
             try:
                 self._stage = "protect"
                 if self._portfolio_leg(
@@ -2126,6 +2230,8 @@ class DemoSession:
             except ReceiptCheck as exc:
                 self._receipt_wait(symbol, book[symbol].get("pending"), exc)
             except INVALID_DATA as exc:
+                if self._stage == "account" and self._retryable_read(exc):
+                    raise
                 if isinstance(exc, DemoError) and exc.kind in (
                     "permission",
                     "authentication",
@@ -2136,7 +2242,23 @@ class DemoSession:
                     "redirect",
                 ):
                     raise
-                self._fault(exc, "protect", pending=bool(self._state["pending"]))
+                if isinstance(exc, DemoError):
+                    exc.market_symbol = symbol
+                    if (
+                        not exc.unknown
+                        and exc.kind in fault.TRANSIENT | {"not_found"}
+                        and leg.get("holding")
+                        and not leg.get("pending")
+                        and not leg.get("issue")
+                        and portfolio.scoped(account, symbol).flat()
+                    ):
+                        # 仅实仓已消失时查询原保护单。保留账本敞口，实仓集不一致期间禁止新增。
+                        self._fault(exc, "protect")
+                        self._view["experimentStatus"] = (
+                            symbol + " · 正在核对原保护单及成交，暂缓新增。"
+                        )
+                        continue
+                self._fault(exc, "protect", pending=bool(leg.get("pending")))
                 # 局部未知时保留预占，不能据此推定空仓或重复执行。
                 self._leg_issue(symbol, "本币回执、余仓或保护待核实，禁止重发。")
 
@@ -2181,6 +2303,7 @@ class DemoSession:
             self._state.get("book", {}),
             self._now(),
             limit=self._capacity,
+            cash=self._state.get("fullBudget") is True,
             proofs=self._proofs,
         )
         return self.snapshot()
@@ -2195,7 +2318,15 @@ class DemoSession:
             exposure = portfolio.validate(
                 account, risk_book, self._now(), limit=self._capacity, reconciling=True
             )
-            portfolio.budget(account.balance, exposure, portfolio.Exposure())
+            cash = self._state.get("fullBudget") is True
+            portfolio.budget(
+                account.balance,
+                exposure,
+                portfolio.Exposure(),
+                slots=self._capacity,
+                cash=cash,
+                settled=portfolio.settled_margin(account, book) if cash else 0,
+            )
         except portfolio.PortfolioCheck as exc:
             problem = exc.code
         except Rejected:
@@ -2524,7 +2655,7 @@ class DemoSession:
                         retry
                         and (self._flat_before() or self._state.get("finishing"))
                         and self._stage in ("account", "recheck")
-                        and row["faultKind"] in fault.TRANSIENT
+                        and self._retryable_read(exc)
                         and (not row["faultPending"] or self._state.get("finishing"))
                         and row["faultEndpoint"]
                         in ("TIME", "CONFIG", "BALANCE", "POSITIONS", "ORDERS", "ALGOS")

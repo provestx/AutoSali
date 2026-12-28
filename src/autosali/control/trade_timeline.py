@@ -60,9 +60,11 @@ def scan(row):
     ]
     excluded = "未知"
     if None not in values and values[0] >= sum(values[1:]):
-        excluded = str(values[0] - sum(values[1:]))
+        excluded = str(
+            values[0] - sum(values[1:]) - (research.order_count(row.get("scanPublicExcluded")) or 0)
+        )
     line = (
-        f"发现 {n('scanTotal')} · 规格排除 {excluded} · 报价排除 {n('scanQuoteExcluded')}"
+        f"发现 {n('scanTotal')} · 规格排除 {excluded} · 公开规格筛除 {n('scanPublicExcluded')} · 报价排除 {n('scanQuoteExcluded')}"
         f" · 可扫 {n('scanEligible')} · 已扫 {n('scanVisited')} · 待扫 {n('scanRemaining')}"
         f" · 有效预测 {n('scanPredicted')} · 风控未通过 {n('scanRefused')} · 同窗复用 {n('scanReused')}"
     )
@@ -200,7 +202,7 @@ def groups(conn, sid, rows):
             names = [row.get("instId")]
         else:
             code = row.get("scanStatus")
-            if code not in ("spec", "pending", "quote", "reused"):
+            if code not in ("spec", "pending", "quote", "reused", *research.market.PUBLIC_FILTERS):
                 continue
             label = research.market.STATUSES[code]
             names = row.get("scanSymbols", [])

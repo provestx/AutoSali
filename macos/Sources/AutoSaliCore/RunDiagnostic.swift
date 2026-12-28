@@ -49,7 +49,20 @@ public struct RunDiagnostic: Decodable, Sendable, Equatable {
     "keychain": "钥匙串不可用",
     "missing": "配置缺失",
   ]
+  public let instId: String?
+  public let faultRttMs, faultOffsetMs, faultSampleAgeMs: Int?
   private static let checks = [
+    "clock_rtt": "校时往返超过两秒，暂不使用此样本",
+    "clock_expired": "校时样本已过期，需重新校时",
+    "clock_window": "交易所时间超出签名窗口",
+    "clock_offset": "服务器与本机时差超过一秒",
+    "clock_invalid": "校时响应时间戳无效",
+    "clock_jump": "本机时钟发生跳变",
+    "clock_auth": "交易所拒绝请求时间戳",
+    "public_catalog": "公开合约清单无效",
+    "public_expired": "公开合约清单时效未通过",
+    "bar_format": "分钟线或响应结构无效",
+    "bar_sequence": "分钟线时间戳缺失或重复",
     "receipt_total": "逐笔成交量合计与 accFillSz 尚未对齐",
     "receipt_missing_stamp": "委托 uTime 尚未返回",
     "receipt_stamp": "委托 uTime 晚于本次核验时钟",
@@ -184,6 +197,10 @@ public struct RunDiagnostic: Decodable, Sendable, Equatable {
     let issue = faultCheck.flatMap { Self.checks[$0] } ?? Self.issues[faultKind] ?? "未知原因"
     let endpoint = Self.endpoints[faultEndpoint] ?? "未知接口"
     var parts = [stage, issue, endpoint]
+    if let instId, instId.range(of: #"\A[A-Z0-9]{1,40}-USDT-SWAP\z"#, options: .regularExpression) != nil { parts.insert(instId, at: 0) }
+    if let ms = faultRttMs { parts.append("往返 \(ms) ms") }
+    if let ms = faultOffsetMs { parts.append("偏差 \(ms) ms") }
+    if let ms = faultSampleAgeMs { parts.append("样本年龄 \(ms) ms") }
     if let status = faultHTTP { parts.append("HTTP \(status)") }
     if let code = faultCode { parts.append("OKX " + code) }
     if faultStage == "bills", let check = faultCheck { parts.append(check) }

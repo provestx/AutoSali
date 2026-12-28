@@ -121,6 +121,7 @@ def score(model, anchor, closes, volumes):
 
 
 GAPS = {
+    "public_expired": "公开合约清单已过期，需重新核实。",
     "spec": "公开市场无相符的 USDT 线性永续面值，未预测。",
     "zero_volume": "31 分钟历史窗口含零成交量分钟。",
     "incomplete": "31 分钟输入不足或尚未收盘确认。",
@@ -142,7 +143,7 @@ def diagnose(rows, t, exc):
     if isinstance(exc, DemoError) and str(exc) == MISMATCH:
         return "spec"
     check = getattr(exc, "diagnostic", None)
-    if check in ("bar_anchor", "bar_skew", "bar_rollover"):
+    if check in ("bar_anchor", "bar_skew", "bar_rollover", "public_expired"):
         return check
     kind = getattr(exc, "kind", None)
     if kind in ("network", "timeout"):
@@ -152,6 +153,8 @@ def diagnose(rows, t, exc):
     if isinstance(exc, DemoError) and str(exc) in ("分钟行情时钟或合约不符", "分钟行情已过期"):
         return "clock"
     if not isinstance(rows, list):
+        return "invalid"
+    if len(rows) > COUNT or any(not isinstance(r, list) or len(r) != 9 for r in rows):
         return "invalid"
     if len(rows) != COUNT:
         return "incomplete"
@@ -175,6 +178,19 @@ def diagnose(rows, t, exc):
     except (Rejected, TypeError, ArithmeticError):
         pass
     return "invalid"
+
+
+def report_gap(rows, t, exc, symbol, on_fault):
+    gap = diagnose(rows, t, exc)
+    # 正常筛除、可见的输入不足和跨分钟重排仍计入覆盖，不能登记为接口故障。
+    normal = {"spec", "zero_volume", "unconfirmed", "incomplete", "bar_rollover", "bar_anchor"}
+    if on_fault and gap not in normal:
+        error = exc if isinstance(exc, DemoError) else DemoError("validation", "分钟线校验失败")
+        error.market_symbol = check_symbol(symbol)
+        if not error.diagnostic and error.kind in ("validation", "protocol"):
+            error.diagnostic = "bar_sequence" if gap == "discontinuous" else "bar_format"
+        on_fault(error, "market")
+    return gap
 
 
 def window(rows, t):
@@ -246,9 +262,7 @@ def assess(api, model, symbol, at, prior, fixture, *, due=(), extrapolate=False,
             "protocol",
         }:
             raise
-        if on_fault and isinstance(exc, DemoError):
-            on_fault(exc, "market")
-        gap = diagnose(rows, t, exc)
+        gap = report_gap(rows, t, exc, symbol, on_fault)
         row.update(predictionKind="three_minute_gap", gapReason=gap, reason=GAPS[gap])
         if gap == "zero_volume":
             zeros = [timestamp(r[0]) for r in rows if not number(r[5])]
@@ -335,13 +349,28 @@ def closing_labels(api, journal, at, *, pending=None, on_fault=None, deadline=No
             break
         reads += 1
         pending.pop(symbol)
+        rows = None
         try:
             rows, received = api.research_minutes(symbol, t)
             c, _ = window(rows, t)
             require(t <= at <= received <= now_ms() < t + BAR)
         except (Rejected, OSError, ValueError, TypeError, ArithmeticError) as exc:
-            if on_fault:
-                on_fault(exc, "market")
+            if (
+                isinstance(exc, DemoError)
+                and exc.kind
+                in (
+                    "clock",
+                    "environment",
+                    "account",
+                    "permission",
+                    "ip",
+                    "authentication",
+                    "redirect",
+                )
+                and on_fault
+            ):
+                raise
+            report_gap(rows, t, exc, symbol, on_fault)
             continue
         base = dict(
             kind="risk",

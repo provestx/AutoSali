@@ -70,7 +70,9 @@ def _failure(code: str, status: int) -> DemoError:
     if code == "50101":
         return DemoError("environment", "凭证与模拟环境不匹配，禁止切换环境", code=code)
     if code in ("50102", "50112", "50036"):
-        return DemoError("clock", "请核对系统时间后重新校时", code=code)
+        error = DemoError("clock", "请核对系统时间后重新校时", code=code)
+        error.diagnostic = "clock_auth"
+        return error
     if code in ("50110", "50121"):
         return DemoError("ip", "请核对模拟盘 API 的 IP 白名单与网络", code=code)
     if code in ("50030", "50120", "50123") or status == 403:
@@ -123,6 +125,23 @@ def _rows(response: httpx.Response, client_id: str = "") -> list[dict]:
     return objects(rows)
 
 
+def sample_retry(exc):
+    return (
+        isinstance(exc, DemoError)
+        and not exc.unknown
+        and not exc.code
+        and exc.kind == "clock"
+        and exc.diagnostic in ("clock_rtt", "clock_expired")
+    )
+
+
+def clock_error(check, *, rtt=None, offset=None, age=None):
+    error = DemoError("clock", "校时样本未通过核验")
+    error.diagnostic = check
+    error.clock_values = {"faultRttMs": rtt, "faultOffsetMs": offset, "faultSampleAgeMs": age}
+    return error
+
+
 class _Reader(Reader):
     # OKX 对每个接口分别限速。按会话保守计数，不跨合约并发突发。
     _limits: ClassVar = {
@@ -147,6 +166,12 @@ class _Reader(Reader):
         super().__init__(client, keys)
         self._calls = defaultdict(deque)
         self._until = {}
+
+    def server_ms(self):
+        age = int((time.monotonic() - self._synced_at) * 1000)
+        if self._offset is not None and age > 60000:
+            raise clock_error("clock_expired", age=age, offset=self._offset)
+        return super().server_ms()
 
     def throttle(self, route):
         # 本地窗口满时只等首次请求的名额。不重放服务端限频的请求。
@@ -242,7 +267,11 @@ def _operation(method):
                     raise DemoError("paused", "模拟盘会话已关闭")
                 return method(self, *args, **kwargs)
             except DemoError as exc:
-                if exc.kind in {
+                if sample_retry(exc):
+                    # 原授权只用于复核。丢弃失效样本，下次私有请求必须重新校时、验身份。
+                    self._verified = False
+                    self._reader._offset = None
+                elif exc.kind in {
                     "environment",
                     "permission",
                     "authentication",
@@ -408,19 +437,33 @@ class DemoAPI:
     def account_clock(self):
         at = self._reader.server_ms()
         if abs(at - now_ms()) > 1000:
-            raise DemoError("clock", "服务器时差超限")
+            raise clock_error(
+                "clock_offset",
+                offset=self._reader._offset,
+                age=int((time.monotonic() - self._reader._synced_at) * 1000),
+            )
         return at
 
     def _sync_clock(self):
         before = now_ms()
+        start = time.monotonic()
         try:
             sample = self._reader.sync()
         except DemoError:
             raise
-        except Rejected:
-            raise DemoError("clock", "欧易服务器时间与本机时间无法核对") from None
-        if not 0 <= now_ms() - before <= 2000:
-            raise DemoError("clock", "校时往返超限")
+        except Rejected as exc:
+            code = "clock_window" if "签名窗口" in str(exc) else "clock_invalid"
+            raise clock_error(code, rtt=int((time.monotonic() - start) * 1000)) from None
+        wall = now_ms() - before
+        elapsed = int((time.monotonic() - start) * 1000)
+        rtt = max(wall, elapsed)
+        offset = self._reader._offset
+        if wall < 0 or elapsed < 0:
+            raise clock_error("clock_jump", rtt=rtt, offset=offset)
+        if rtt > 2000:
+            raise clock_error("clock_rtt", rtt=rtt, offset=offset, age=0)
+        if offset is None or abs(offset) > 1000:
+            raise clock_error("clock_offset", rtt=rtt, offset=offset, age=0)
         return min(sample, self.account_clock())
 
     def _identity(self):
@@ -474,10 +517,10 @@ class DemoAPI:
 
         if type(public_input) is not bool:
             raise Rejected("行情来源异常")
-        from ..demo_experiment_risk import TARGETS
+        from ..demo_experiment_risk import FULL, TARGETS
 
-        if type(target_percent) is not int or target_percent not in TARGETS:
-            raise Rejected("名义预算未核实")
+        if type(target_percent) is not int or target_percent not in (*TARGETS, FULL):
+            raise Rejected("资金预算未核实")
         from ..strategies.contract import FrozenStrategy
 
         if strategy is not None and type(strategy) is not FrozenStrategy:
@@ -886,9 +929,13 @@ class DemoAPI:
                 other = portfolio.validate(fresh, held, self._reader.server_ms(), limit=limit)
                 if symbol in held or len(held) >= limit:
                     raise Rejected(portfolio.NO_CAPACITY)
-                if self._target_percent:
-                    from ..demo_experiment_risk import max_size
+                from ..demo_experiment_risk import FULL, max_size
 
+                cash = self._target_percent == FULL
+                if cash:
+                    if size > max_size(single(raw_public), single(raw_account)):
+                        raise Rejected(portfolio.NO_CAPACITY)
+                elif self._target_percent:
                     target = fresh.balance.equity * self._target_percent / 100
                     if (
                         size > max_size(single(raw_public), single(raw_account))
@@ -896,7 +943,14 @@ class DemoAPI:
                         or other.notional + extra.notional > target
                     ):
                         raise Rejected(portfolio.NO_CAPACITY)
-                portfolio.budget(fresh.balance, other, extra, slots=self._risk_slots())
+                portfolio.budget(
+                    fresh.balance,
+                    other,
+                    extra,
+                    slots=limit if cash else self._risk_slots(),
+                    cash=cash,
+                    settled=portfolio.settled_margin(fresh, held) if cash else Decimal(0),
+                )
                 return
             symbol = None  # Daily 仍只允许全账户空仓。
         if net_positions(self.positions(symbol)) or self.open_orders(symbol) or self.stops(symbol):
@@ -980,7 +1034,8 @@ class DemoAPI:
         except DemoError as exc:
             if exc.kind == "rate_limit":
                 self._reader.limited(target, response)
-            if exc.kind in {
+            # 发送后的本地样本过期不能证明交易所拒单，按未知结果保留原编号。
+            if not sample_retry(exc) and exc.kind in {
                 "authentication",
                 "permission",
                 "ip",
@@ -999,6 +1054,9 @@ class DemoAPI:
             error.kind, f"{error}，委托结果待核对，禁止重发", code=error.code, unknown=True
         )
         unknown.demo_trace = self._reader.trace
+        if sample_retry(error):
+            unknown.diagnostic = error.diagnostic
+            unknown.clock_values = error.clock_values
         if error.kind != "redirect":
             unknown.evidence = self._collect(symbol, client_id)
             if not cancel and error.kind in ("timeout", "network") and unknown.evidence.order:
@@ -1035,7 +1093,10 @@ class DemoAPI:
         products, universe, unsupported = discover(self._reader)
         if self.features:
             self.features.match(products, self.account_clock())
-        prices = quotes(self._reader, products)
+        eligible = {
+            s: p for s, p in products.items() if not self.features or s in self.features.specs
+        }
+        prices = quotes(self._reader, eligible) if eligible else {}
         self._scan_products = {s: products[s] for s in prices}
         return products, universe, unsupported, prices
 
@@ -1155,7 +1216,7 @@ class DemoAPI:
         from ..demo_scan import domain
         from ..demo_session_orders import QUOTE_MS
         from ..demo_three import BAR, COST, IDENTITY, PUBLIC, PUBLIC_SOURCE, STEP
-        from ..demo_three_strategy import CONTRACT, SIZING
+        from ..demo_three_strategy import CONTRACT, FULL, sizing_fields
         from ..demo_three_strategy import direction as classify
 
         self._ready()
@@ -1195,8 +1256,11 @@ class DemoAPI:
             or self._exits_only
             or self._write_hold
             or forecast.get("experimentSha256") != contract
-            or forecast.get("notionalPercent", 0) != self._target_percent
-            or forecast.get("sizingSha256") != (SIZING if self._target_percent else None)
+            or forecast.get("notionalPercent", 0)
+            != sizing_fields(self._target_percent)["notionalPercent"]
+            or forecast.get("fullBudget", False) is not (self._target_percent == FULL)
+            or forecast.get("sizingSha256")
+            != sizing_fields(self._target_percent).get("sizingSha256")
             or any(forecast.get(k) != v for k, v in IDENTITY.items())
             or forecast.get("modelExecutionEnabled") is not False
             or forecast.get("reused")
@@ -1221,6 +1285,8 @@ class DemoAPI:
         self.sizing = {}
         funds = account.balance
         other = portfolio.validate(account, book, at, limit=limit)
+        cash = self._target_percent == FULL
+        settled = portfolio.settled_margin(account, book) if cash else Decimal(0)
         side = "buy" if direction == "long" else "sell"
         order, quote = proposal(
             self._reader,
@@ -1233,8 +1299,16 @@ class DemoAPI:
             target_percent=self._target_percent,
             slots=limit,
             sizing=self.sizing,
+            settled=settled,
         )
-        portfolio.budget(funds, other, order.reservation, slots=self._risk_slots())
+        portfolio.budget(
+            funds,
+            other,
+            order.reservation,
+            slots=limit if cash else self._risk_slots(),
+            cash=cash,
+            settled=settled,
+        )
         if order.signal.instrument != self._scan_products[symbol]:
             raise Rejected("扫描后合约规格已变化")
         self._approved_entry = (

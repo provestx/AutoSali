@@ -85,16 +85,16 @@ public enum DemoResearch {
 
   /// 即使本机后台意外带上额外的私有列，也不能将未经审查的字段原封不动写入文件。
   private static let fields: Set<String> = [
-    "faultKind","faultStage","faultEndpoint","faultFirst","faultLast","faultCount","faultRecovered","faultRequestId",
+    "faultRttMs","faultOffsetMs","faultSampleAgeMs","faultKind","faultStage","faultEndpoint","faultFirst","faultLast","faultCount","faultRecovered","faultRequestId",
     "tradeAction","submittedAt","positionDecision","faultRetryAt","faultBillType","faultBillSubType","faultCode","faultHTTP","faultCheck","faultPending",
     "strategyId","strategyVersion","strategySha256","strategyLong","strategyShort","strategyLongProbBps","strategyShortProbBps","strategyLimit","strategyFloor","strategyMin","strategyMax",
     "sizeCaps","featureSha256","featureTick","featureLot","demoTick","demoLot","faceValue","requestedLimit",
     "reviewSha256","reviewCode","reviewId","extensions","firstOpenedAt","reviewedAt","previousExitAt",
     "nextReviewAt","holdQuoteAt","holdFeeBps","holdSpreadBps","holdSlippageBps",
-    "sizingSha256","notionalPercent","targetQty","plannedQty","sizeReason","zeroMinutes","lastZeroAt","volumeField","marketEnvironment",
+    "cashPool","cashPerSeat","cashRemaining","cashReserve","exitReserve","usedMargin","fullBudget","sizingSha256","notionalPercent","targetQty","plannedQty","sizeReason","zeroMinutes","lastZeroAt","volumeField","marketEnvironment",
     "unifiedBuild", "unifiedSha256", "gapReason", "portfolioItems", "portfolioVerified", "riskNormal", "riskBackup", "gross",
     "reservedMargin", "grossLimit", "normalLimit", "backupLimit",
-    "scanAt", "scanDone", "scanStatus", "scanSymbols", "scanEligible", "scanVisited", "scanRemaining",
+    "scanPublicExcluded","scanAt", "scanDone", "scanStatus", "scanSymbols", "scanEligible", "scanVisited", "scanRemaining",
     "scanTotal", "scanUnsupported", "scanPredicted", "scanQuoteExcluded", "scanRefused", "scanReused",
     "modelDomain", "quoteAt", "spreadBps", "estimatedCostBps", "shadowLongBps", "shadowShortBps",
     "shadowFlatBps", "marketReturnBps", "matureLongBps", "matureShortBps", "matureFlatBps",
@@ -136,6 +136,10 @@ public enum DemoResearch {
         "manual","unknown_order","pending_order","position_set","open_orders","protection_count","seat_cap","leg_issue","position_size","entry_price","protection","risk_cap","gross_cap","margin_cap","available","risk_data"]
       guard kind == "risk", event["reviewSha256"] != nil, codes.contains(code as? String ?? ""),
         let count = event["extensions"] as? Int, (0...9).contains(count) else { return false }
+    }
+    if event["fullBudget"] != nil || event["sizingSha256"] as? String == DemoSessionStatus.cashContract {
+      guard event["fullBudget"] as? Bool == true, event["notionalPercent"] as? Int == 0,
+        event["sizingSha256"] as? String == DemoSessionStatus.cashContract else { return false }
     }
     if let value = event["notionalPercent"] {
       guard let percent = value as? Int, DemoSessionStatus.percentages.contains(percent),
@@ -185,7 +189,13 @@ public enum DemoResearch {
         let allowed: Set<String> = ["instId","direction","covered","reducing","report","quantity","filled",
           "normalPx","backupPx","exitAt","reservedMargin","riskNormal","riskBackup","gross","margin","notional"]
         guard kind == "account", let legs = value as? [[String: Any]], legs.count <= (event["strategyLimit"] as? Int ?? 3) else { return false }
-        return legs.allSatisfy { allowed == Set($0.keys) && $0.values.allSatisfy(scalar) }
+        let planned = allowed.union(["plannedMargin", "plannedNotional", "leverage"])
+        return legs.allSatisfy { leg in
+          guard leg.values.allSatisfy(scalar) else { return false }
+          if Set(leg.keys) == allowed { return true }
+          return event["fullBudget"] as? Bool == true && Set(leg.keys) == planned
+            && (1...10).contains(leg["leverage"] as? Int ?? 0)
+        }
       }
       if key == "scanSymbols" {
         guard kind == "risk", event["predictionKind"] as? String == "three_scan",

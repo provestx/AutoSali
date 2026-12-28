@@ -25,7 +25,7 @@ public final class OperationsAudit: @unchecked Sendable {
   private struct Incident: Codable, Sendable {
     let stage, kind, endpoint: String
     let check, code: String?
-    let http, recovered, retryAt: Int?
+    let http, recovered, retryAt, rttMs, offsetMs, sampleAgeMs: Int?
     let first, last, count: Int
     let pending: Bool
 
@@ -37,6 +37,9 @@ public final class OperationsAudit: @unchecked Sendable {
       check = d.faultCheck
       code = d.faultCode
       http = d.faultHTTP
+      rttMs = d.faultRttMs
+      offsetMs = d.faultOffsetMs
+      sampleAgeMs = d.faultSampleAgeMs
       recovered = d.faultRecovered
       retryAt = d.faultRetryAt
       first = d.faultFirst

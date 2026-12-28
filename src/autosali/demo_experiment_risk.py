@@ -5,13 +5,14 @@ from uuid import uuid4
 
 from .demo_experiment import SYMBOL
 from .demo_session_orders import QUOTE_MS
+from .demo_three_strategy import FULL
 from .ledger.types import Entry, Order
 from .models import Side
 from .okx.notices import banned_at
 from .okx.products import catalog, intersection
 from .okx.reviews import quarantined
 from .okx.wire import Endpoint, Rejected, number, objects, single, timestamp
-from .risk.portfolio import Exposure, StudyLimits, Terms, allocate
+from .risk.portfolio import DEMO_ENTRY_FEE, DEMO_EXIT_COST, Exposure, StudyLimits, Terms, allocate
 from .risk.sizing import floor_lot, per_contract, risk_units
 
 TARGETS = (0, 5, 10, 15, 20, 25)
@@ -196,10 +197,11 @@ def proposal(
     target_percent=0,
     slots=1,
     sizing=None,
+    settled=0,
 ):
     if (
         type(target_percent) is not int
-        or target_percent not in TARGETS
+        or target_percent not in (*TARGETS, FULL)
         or type(slots) is not int
         or not 1 <= slots <= 5
         or (target_percent and reference is None)
@@ -232,7 +234,7 @@ def proposal(
     normal = rounded(mark * (1 - direction * D(".01")), direction == Side.LONG)
     backup = rounded(mark * (1 - direction * D(".02")), direction == Side.LONG)
     # 首档逐仓 USDT 线性合约估算，开仓及强平成本均向不利方向留出余量。
-    risk_fee = max(fee, D(".001"))
+    risk_fee = max(fee, DEMO_ENTRY_FEE)
     liquidation = (
         price * (1 - direction * (D(1) / leverage - risk_fee)) / (1 - direction * (mmr + risk_fee))
     )
@@ -248,14 +250,30 @@ def proposal(
         {leverage: liquidation},
     )
     requested = product.minimum
+    committed = D(0)
     if target_percent:
-        from .demo_portfolio import GROSS
+        from .demo_portfolio import GROSS, cash_plan
 
         held = other or Exposure()
-        target_usdt = funds.equity * target_percent / 100
         unit = max(mark, price) * product.contract_value
         margin = unit * (D(1) / leverage + risk_fee)
-        desired = target_usdt / slots / unit
+        if target_percent == FULL:
+            _, seat, left = cash_plan(funds, held, slots, settled)
+            cash_unit = margin + unit * DEMO_EXIT_COST
+            # 可用余额已扣实仓。本席只可使用其等份和扣除其他最坏预占后的剩余资金中较小的一项。
+            committed = max(D(0), funds.available - min(left, seat))
+            desired = seat / cash_unit
+            exposure_cap = (
+                min(funds.equity * GROSS, funds.equity / slots, funds.equity - held.notional) / unit
+            )
+            margin_cap = left / cash_unit
+        else:
+            target_usdt = funds.equity * target_percent / 100
+            desired = target_usdt / slots / unit
+            exposure_cap = (target_usdt - held.notional) / unit
+            margin_cap = (
+                min(funds.equity * GROSS / slots, funds.equity * GROSS - held.margin) / margin
+            )
         # 两套风险预算与 allocate 使用同一公式；最终仍由 allocate 复核。
         risk = risk_units(
             funds.equity,
@@ -270,11 +288,15 @@ def proposal(
         )
         caps.update(
             budget=desired,
-            exposure=(target_usdt - held.notional) / unit,
+            exposure=exposure_cap,
             **depths,
             risk=risk,
-            available=(funds.available - funds.equity * LIMITS.reserve_rate) / margin,
-            margin=min(funds.equity * GROSS / slots, funds.equity * GROSS - held.margin) / margin,
+            available=(
+                funds.available / cash_unit
+                if target_percent == FULL
+                else (funds.available - funds.equity * LIMITS.reserve_rate) / margin
+            ),
+            margin=margin_cap,
         )
         reason = min(caps, key=caps.get)
         requested = floor_lot(caps[reason], product.lot)
@@ -300,8 +322,9 @@ def proposal(
         LIMITS,
         other or Exposure(),
         Exposure(),
-        D(0),
+        committed,
         requested,
+        demo_cash=target_percent == FULL,
     )
     if target_percent and sizing is not None:
         sizing["plannedQty"] = format(plan.quantity, "f")

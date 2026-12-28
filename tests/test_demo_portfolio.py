@@ -821,6 +821,23 @@ async def test_finder_multi_plan(
             ),
             **identity,
         }
+        cash = limit == 5 and preset == 2
+        if cash:
+            cmd.pop("notionalPercent")
+            cmd.update(fullBudget=True, sizingSha256=strategy.CASH)
+            for error in (
+                {"fullBudget": 1},
+                {"fullBudget": False},
+                {"sizingSha256": strategy.SIZING},
+                {
+                    "sizingSha256": "ad3ad2a8d1e3d5aa0b6977a9424889e1fc4671add51b545bf0c7f4c7c794bd69"
+                },
+                {"notionalPercent": 25},
+            ):
+                assert not (await request(**{**cmd, **error}))["ok"]
+            forged = dict(cmd, notionalPercent=-1)
+            forged.pop("fullBudget")
+            assert not (await request(**forged))["ok"]
         for bad in [True, 0, maximum + 1, 1.5, "2", None]:
             assert not (await request(**{**cmd, "strategyLimit": bad}))["ok"]
         assert not (await request(**{**cmd, "contract": strategy.CATALOG}))["ok"]
@@ -849,7 +866,10 @@ async def test_finder_multi_plan(
         assert all(i["covered"] for i in live["portfolio"]["items"])
         if limit == 5:
             assert len(live["threePoints"]) == 5
-            assert live["notionalPercent"] == (25 if combined else 15) and all(
+            if cash:
+                assert live["fullBudget"] and live["sizingSha256"] == strategy.CASH
+                assert D(live["portfolio"]["usedMargin"]) == 5
+            assert live["notionalPercent"] == (0 if cash else 25 if combined else 15) and all(
                 o["sz"] == "10" for _, o in venues.posts
             )
         assert D(live["portfolio"]["gross"]) <= D(live["portfolio"]["grossLimit"])
@@ -891,6 +911,15 @@ async def test_finder_multi_plan(
         assert predictions and all(
             e["experimentSha256"] == contract and e["labelStatus"] == "mature" for e in predictions
         )
+        if cash:
+            assert all(e["fullBudget"] and e["sizingSha256"] == strategy.CASH for e in predictions)
+            assert any("cashRemaining" in e for e in events if e["kind"] == "account")
+            assert any(
+                l["leverage"] == 2 and D(l["plannedMargin"]) * 2 == D(l["plannedNotional"])
+                for e in events
+                if e.get("fullBudget")
+                for l in e.get("portfolioItems", [])
+            )
         if preset > 0:
             assert all(e["comparisonSide"] == "flat" for e in predictions)
         assert len([e for e in events if e["kind"] == "fill"]) == limit * 2
@@ -1529,6 +1558,16 @@ def test_public_feature_isolation(pg_db, venues, clock, tmp_path, monkeypatch, c
         session.connect()
         view = session.three_minute(Event(), target_percent=10, rolling=True, public_input=True)
         assert view["featureSha256"] == three.PUBLIC
+        if case in ("mismatch", "zero", "missing", "clock"):
+            assert not view.get("fault") and not [
+                r for r in records(pg_db[0]) if r["kind"] == "error"
+            ]
+        if case == "mismatch":
+            assert not calls and view["threeScan"]["scanEligible"] == 0
+            assert view["threeScan"]["scanPublicExcluded"] == 1
+            assert view["publicFilters"] == {BTC: "public_face"}
+        if case in ("redirect", "refusal"):
+            assert view["fault"]["instId"] == BTC and view["fault"]["faultEndpoint"] == "CANDLES"
         if case not in ("valid", "retry"):
             assert not venues.posts
             assert view["threeScan"]["scanPredicted"] == int(case == "price"), view.get("fault")
@@ -1723,3 +1762,359 @@ def test_minute_retry_scope(pg_db, venues, clock, tmp_path, monkeypatch, case):
             assert len(attempts) == (1 if case == "edge" else 2)
             assert attempts[-1] == clock[0] // three.BAR * three.BAR
             assert v["threeScan"]["scanPredicted"] == len(venues.posts) == 1
+
+
+def test_cash_plan_and_reserved_costs():
+    funds = Funds(D(5000), D(3500), 100)
+    held = Exposure(margin=D(900), notional=D(1500))
+    pool, seat, left = portfolio.cash_plan(funds, held, 5)
+    assert (pool, seat, left) == (3500, 700, D("2595.5"))
+    assert portfolio.cash_plan(funds, held, 5, D(1200)) == (4400, 880, D("3495.5"))
+    assert portfolio.cash_plan(Funds(D(5000), D(1400), 100), held, 5) == (1400, 280, D("495.5"))
+    for extra in (
+        Exposure(notional=D(1001), margin=D(100)),
+        Exposure(notional=D(500), margin=D(699)),
+    ):
+        with pytest.raises(Rejected):
+            portfolio.budget(funds, held, extra, slots=5, cash=True)
+    with pytest.raises(Rejected):
+        portfolio.budget(
+            funds,
+            Exposure(margin=D(3400), notional=D(3500)),
+            Exposure(margin=D(95), notional=D(100)),
+            slots=5,
+            cash=True,
+        )
+    portfolio.budget(funds, held, Exposure(notional=D(500), margin=D(698)), slots=5, cash=True)
+    with pytest.raises(Rejected):
+        portfolio.budget(funds, held, Exposure(), slots=5)
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize("five", [True])
+@pytest.mark.parametrize(
+    "case",
+    ["recover", "pause", "offset", "auth", "restart", "window", "timeout", "protection", "stale"],
+)
+def test_cash_and_clock_proof(pg_db, venues, clock, tmp_path, multi_catalog, five, case):
+    identity = multi_catalog(3, 5)
+    old = venues.transport.handler
+
+    def deep(req):
+        if req.url.path.endswith("/market/books"):
+            return response(
+                [
+                    {
+                        "asks": [["100.01", "5000", "0", "1"]],
+                        "bids": [["99.99", "5000", "0", "1"]],
+                        "ts": str(clock[0]),
+                    }
+                ]
+            )
+        return old(req)
+
+    venues.transport.handler = deep
+    with closing(DemoSession(pg_db[0], KEYS, home=tmp_path)) as s:
+        s.connect()
+        v = s.three_minute(Event(), identity=identity, target_percent=strategy.FULL, rolling=True)
+        for _ in range(5):
+            v = s.tick()
+        book = v["portfolio"]
+        assert len(venues.positions) == len(venues.protection) == 5, (
+            v.get("fault"),
+            v.get("experimentStatus"),
+            v["threePoints"][:1],
+        )
+        assert D(book["grossLimit"]) / 4 < D(book["gross"]) <= D(book["grossLimit"])
+        assert D(book["reservedMargin"]) + D(book["exitReserve"]) <= D(book["cashPool"])
+        assert all(
+            D(i["reservedMargin"]) + D(i["gross"]) * D(".003") <= D(book["cashPerSeat"])
+            for i in book["items"]
+        )
+        api = s._binding.api
+        if case == "restart":
+            s.close()
+            with closing(DemoSession(pg_db[0], KEYS, home=tmp_path)) as other:
+                restored = other.connect()
+                assert (
+                    restored["resumeExits"]
+                    and restored["fullBudget"]
+                    and restored["sizingSha256"] == strategy.CASH
+                )
+                other.tick()
+                assert not other._active.is_set() and len(venues.posts) == 5
+            return
+
+        def slow(_):
+            clock[0] += 2200
+            return response([{"ts": str(clock[0] - 1100)}])
+
+        api._reader._synced_at -= 55
+        venues.data["public/time"] = slow
+        if case in ("window", "offset"):
+            venues.data["public/time"] = [
+                {"ts": str(clock[0] + (30001 if case == "window" else 1200))}
+            ]
+        if case == "timeout":
+
+            def slow_timeout(_):
+                raise httpx.ReadTimeout("redacted")
+
+            venues.data["public/time"] = slow_timeout
+        v = s.tick()
+        error = v["fault"]
+        assert error["faultEndpoint"] == "TIME"
+        if case in ("offset", "window"):
+            assert error["faultCheck"] == "clock_" + case and not api._running
+            return
+        if case == "timeout":
+            assert error["faultKind"] == "timeout"
+        else:
+            assert (
+                error["faultHTTP"] == 200
+                and error["faultCheck"] == "clock_rtt"
+                and error["faultRttMs"] == 2200
+                and error["faultOffsetMs"] == 0
+            )
+        assert api._write_hold and api._running and v["recoveryChecks"] == 0
+        venues.data["public/time"] = lambda _: response([{"ts": str(clock[0])}])
+        assert s.tick()["recoveryChecks"] == 1 and api._write_hold
+        if case == "pause":
+            s.pause()
+        if case == "auth":
+            venues.data["account/config"] = [{}]
+        if case == "protection":
+            venues.protection.pop(ETH)
+        if case == "stale":
+            clock[0] += 91000
+        v = s.tick()
+        assert len(venues.posts) == 5
+        if case in ("recover", "timeout"):
+            assert (
+                v["state"] == "running"
+                and v["verified"]
+                and v["fault"]["faultRecovered"]
+                and not api._write_hold
+            )
+            clock[0] += three.STEP
+            v = s.tick()
+            assert len(venues.posts) == 5 and all(
+                i["extensions"] == 1 for i in v["portfolio"]["items"]
+            )
+        else:
+            assert not api._running and not s._active.is_set()
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize(
+    "case", ["before_exit", "after_dispatch", "lookup", "protect", "expired_read"]
+)
+def test_clock_write_boundary(pg_db, venues, clock, tmp_path, case, monkeypatch):
+    venues.products = venues.products[:1]
+    with closing(DemoSession(pg_db[0], KEYS, home=tmp_path)) as s:
+        s.connect()
+        api = s._binding.api
+        transport = venues.transport.handler
+
+        def send(req):
+            res = transport(req)
+            if req.method == "POST":
+                api._reader._synced_at -= 61
+            return res
+
+        if case == "after_dispatch":
+            venues.transport.handler = send
+        v = s.three_minute(Event())
+        assert len(venues.posts) == 1
+        if case == "after_dispatch":
+            assert v["pending"] and api._unknown and v["reviewRequired"]
+            assert v["fault"]["faultPending"] and v["fault"]["faultEndpoint"] == "PLACE"
+            s.tick()
+            assert len(venues.posts) == 1 and s.snapshot()["reviewRequired"]
+            return
+
+        def once(_):
+            clock[0] += 2100
+            venues.data["public/time"] = lambda _: response([{"ts": str(clock[0])}])
+            return response([{"ts": str(clock[0] - 1050)}])
+
+        if case == "lookup":
+            api._reader._synced_at -= 55
+            venues.data["public/time"] = once
+            v = s.tick()
+            assert v["pending"] and not v["reviewRequired"]
+        v = s.tick()
+        assert not v["pending"] and not v["reviewRequired"] and len(venues.posts) == 1
+        if case == "lookup":
+            return
+        if case == "protect":
+            venues.positions.clear()
+            venues.protection.clear()
+
+            def failed(_):
+                raise httpx.ReadTimeout("sample")
+
+            venues.data["trade/order-algo"] = failed
+            v = s.tick()
+            assert (
+                not v["reviewRequired"]
+                and v["fault"]["faultStage"] == "protect"
+                and not v["portfolio"]["verified"]
+            )
+            assert s._state["book"] and len(venues.posts) == 1
+            return
+        if case == "expired_read":
+
+            def expire(req):
+                res = transport(req)
+                if req.url.path.endswith("account/balance"):
+                    api._reader._synced_at -= 61
+                return res
+
+            venues.transport.handler = expire
+        else:
+            clock[0] += three.STEP
+            venues.data["public/time"] = once
+        v = s.tick()
+        assert not v["pending"] and v["recoveryChecks"] == 0 and api._write_hold, v.get("fault")
+        venues.transport.handler = transport
+        assert s.tick()["recoveryChecks"] == 1 and len(venues.posts) == 1
+        v = s.tick()
+        assert not api._write_hold and v["verified"]
+        if case == "before_exit":
+            monkeypatch.setattr(three, "score", lambda *_: (0.5, 0))
+            assert len(venues.posts) == 2 and venues.posts[-1][1]["reduceOnly"]
+            s.tick()
+            assert not venues.positions and len(venues.posts) == 2
+        else:
+            assert len(venues.posts) == 1 and v["fault"]["faultSampleAgeMs"] >= 60000
+
+
+@pytest.mark.parametrize("case", ["spec", "zero", "unconfirmed", "clock", "bad_format"])
+def test_label_gap_classification(clock, case, monkeypatch):
+    monkeypatch.setattr(three, "now_ms", lambda: clock[0])
+    from types import SimpleNamespace
+
+    from autosali.okx.features import MISMATCH
+
+    t = clock[0] // three.BAR * three.BAR
+    errors = []
+
+    def read(symbol, at):
+        if case == "spec":
+            raise adapter.DemoError("validation", MISMATCH)
+        if case == "clock":
+            raise adapter.bar_error("bar_skew")
+        rows = previous.minutes(t)
+        if case == "zero":
+            rows[4][5] = "0"
+        if case == "unconfirmed":
+            rows[4][8] = "0"
+        if case == "bad_format":
+            rows[4] = []
+        return rows, clock[0]
+
+    journal = SimpleNamespace(fixture=True)
+    assert not list(
+        three.closing_labels(
+            SimpleNamespace(research_minutes=read),
+            journal,
+            clock[0],
+            pending={BTC: [{"targetEnd": t}]},
+            on_fault=lambda exc, stage: errors.append((exc.diagnostic, exc.market_symbol)),
+        )
+    )
+    assert errors == (
+        [("bar_skew", BTC)]
+        if case == "clock"
+        else [("bar_format", BTC)]
+        if case == "bad_format"
+        else []
+    )
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize("five", [True])
+@pytest.mark.parametrize("leverage,free", [(1, 5000), (3, 5000), (3, 1200)])
+def test_cash_dynamic_five_slots(
+    pg_db, venues, clock, tmp_path, multi_catalog, five, leverage, free
+):
+    # 直接走模拟传输，逐笔扣减可用资金、返回实际逐仓占用。按标记价 100 和面值 0.01 计。
+    old = venues.transport.handler
+
+    def send(req):
+        if req.url.path.endswith("/market/books"):
+            return response(
+                [
+                    {
+                        "asks": [["100.01", "5000", "0", "1"]],
+                        "bids": [["99.99", "5000", "0", "1"]],
+                        "ts": str(clock[0]),
+                    }
+                ]
+            )
+        if req.url.path.endswith("/account/leverage-info"):
+            return response(
+                [
+                    {
+                        "instId": req.url.params["instId"],
+                        "mgnMode": "isolated",
+                        "posSide": "net",
+                        "lever": str(leverage),
+                    }
+                ]
+            )
+        if req.url.path.endswith("/account/balance"):
+            used = sum(D(row["margin"]) for row in venues.positions.values())
+            return response(
+                [
+                    {
+                        "details": [
+                            dict(
+                                DETAIL,
+                                eq="5000",
+                                availBal=format(free - used, "f"),
+                                uTime=str(clock[0]),
+                            )
+                        ]
+                    }
+                ]
+            )
+        result = old(req)
+        if req.method == "POST":
+            for pos in venues.positions.values():
+                pos["margin"] = format(abs(D(pos["pos"])) / leverage, "f")
+        return result
+
+    venues.transport.handler = send
+    with closing(DemoSession(pg_db[0], KEYS, home=tmp_path)) as s:
+        s.connect()
+        v = s.three_minute(
+            Event(), identity=multi_catalog(3, 5), target_percent=strategy.FULL, rolling=True
+        )
+        for _ in range(5):
+            v = s.tick()
+            b = v["portfolio"]
+            assert D(b["cashRemaining"]) >= 0
+            assert D(b["reservedMargin"]) + D(b["exitReserve"]) <= D(free)
+        assert len(venues.posts) == len(venues.positions) == len(venues.protection) == 5, (
+            v.get("fault"),
+            v.get("experimentStatus"),
+            v["threePoints"][:1],
+        )
+        assert {body["side"] for _, body in venues.posts} == {"buy", "sell"}
+        assert D(b["cashPool"]) == free
+        assert D(b["cashReserve"]) == D(b["gross"]) * D(".004")
+        assert D(b["gross"]) <= 5000
+        for leg in b["items"]:
+            planned = D(leg["plannedNotional"])
+            assert planned <= 1000 and leg["leverage"] == leverage
+            assert D(leg["plannedMargin"]) + planned * D(".004") <= D(free) / 5
+            if leverage == 3 and free == 5000:
+                assert leg["sizeReason"] == "exposure"
+        if leverage == 3 and free == 5000:
+            assert 1660 < D(b["usedMargin"]) <= D(5000) / 3
+        else:
+            assert D(free) * D(".98") < D(b["usedMargin"]) < D(free)
+        s.tick()
+        assert len(venues.posts) == 5 and not v["pending"]

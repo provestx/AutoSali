@@ -12,7 +12,27 @@ from .okx.bills import BILL_CHECKS, SUBTYPES, TYPES
 from .okx.demo import DemoError
 from .okx.wire import Endpoint, Rejected
 
-CHECKS = ACCOUNT_CHECKS | BILL_CHECKS | RECEIPT_CHECKS
+CLOCK_FIELDS = ("faultRttMs", "faultOffsetMs", "faultSampleAgeMs")
+CHECKS = (
+    {
+        "clock_rtt": "校时往返超过两秒，暂不使用此样本",
+        "clock_expired": "校时样本已过期，需重新校时",
+        "clock_window": "交易所时间超出签名窗口",
+        "clock_offset": "服务器与本机时差超过一秒",
+        "clock_invalid": "校时响应时间戳无效",
+        "clock_jump": "本机时钟发生跳变",
+        "clock_auth": "交易所拒绝请求时间戳",
+    }
+    | ACCOUNT_CHECKS
+    | BILL_CHECKS
+    | RECEIPT_CHECKS
+    | {
+        "public_catalog": "公开合约清单无效",
+        "public_expired": "公开合约清单时效未通过",
+        "bar_format": "分钟线或响应结构无效",
+        "bar_sequence": "分钟线时间戳缺失或重复",
+    }
+)
 BILL_ENUMS = {"faultBillType": (*TYPES, "unknown"), "faultBillSubType": (*SUBTYPES, "unknown")}
 STAGES = {
     "connect": "连接核验",
@@ -101,6 +121,9 @@ def details(exc, stage, at, previous=None, *, pending=False):
         and not previous.get("faultRecovered")
         and all(previous.get(k) == v for k, v in row.items())
     )
+    for k, v in getattr(exc, "clock_values", {}).items():
+        if k in CLOCK_FIELDS and type(v) is int and abs(v) <= 86400000:
+            row[k] = v
     return dict(
         row,
         faultRequestId=request
@@ -136,6 +159,9 @@ def export(row):
     out = {k: row[k] for k in allowed}
     for k in ("faultFirst", "faultLast", "faultCount", "faultRecovered", "faultRetryAt"):
         if type(row.get(k)) is int and 0 < row[k] < 253402300800000:
+            out[k] = row[k]
+    for k in CLOCK_FIELDS:
+        if type(row.get(k)) is int and abs(row[k]) <= 86400000:
             out[k] = row[k]
     if type(row.get("faultHTTP")) is int and 100 <= row["faultHTTP"] <= 599:
         out["faultHTTP"] = row["faultHTTP"]

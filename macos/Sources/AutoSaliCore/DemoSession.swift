@@ -85,11 +85,24 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
   public let sizingSha256: String?
   public let recoveryChecks, notionalPercent: Int?
   public static let percentages = [0, 5, 10, 15, 20, 25]
+  public let fullBudget: Bool?
+  public static let cashContract = "2a05ff257a1139dbd8cc32ea0ea37339f8552cb4169a0ebd441c09b78557e9fe"
+  public static let fullBudgetChoice = -1
+  public static let choices = percentages + [fullBudgetChoice]
+  public var budgetChoice: Int { fullBudget == true ? Self.fullBudgetChoice : (notionalPercent ?? 0) }
+  public static let fullLimits = "按可用 USDT 均分，按名义额预留入场 10 和退出 30 基点。总名义限权益 100%，单币限 25%，多空不抵扣。3 倍杠杆时保证金最多约为权益的三分之一"
   public static func targetLabel(_ percent: Int) -> String {
-    percent == 0 ? "每币最小张数" : "目标总名义仓位为 USDT 权益的 \(percent)%"
+    if percent == fullBudgetChoice { return "满仓探索 · 可用 USDT 保证金预算" }
+    return percent == 0 ? "每币最小张数" : "目标总名义仓位为 USDT 权益的 \(percent)%"
   }
   public func targetSummary(_ percent: Int, slots: Int) -> String {
     let label = Self.targetLabel(percent)
+    if percent == Self.fullBudgetChoice, slots > 0, let account,
+      let equity = Double(account.equity), let free = Double(account.available) {
+      let pool = portfolio?.cashPool.flatMap { Double($0) } ?? max(0, min(equity, free))
+      let nominal = min(equity * 0.25, equity / Double(slots))
+      return label + String(format: " · 本席含费用预算 %.2f · 单币名义上限 %.2f USDT", pool / Double(slots), nominal)
+    }
     guard percent > 0, slots > 0, let account, let equity = Double(account.equity), equity > 0 else { return label }
     let total = equity * Double(percent) / 100
     return label + String(format: " · 此刻 %.2f USDT · 每币最多 %.2f", total, total / Double(slots))
@@ -131,14 +144,28 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
     public let items: [Leg]
     public let limit: Int
     public let verified: Bool
+    public let cashPool, cashPerSeat, cashRemaining, cashReserve, exitReserve, usedMargin: String?
+    public var cashDetail: String? {
+      guard let cashRemaining, let cashReserve, let exitReserve else { return nil }
+      func money(_ raw: String?) -> String {
+        guard let raw, let value = Double(raw), value.isFinite else { return "待核实" }
+        if value > 0 && value < 0.0001 { return "<0.0001" }
+        return String(format: value < 1 ? "%.4f" : "%.2f", value)
+      }
+      let costs = " · 费用与滑点预留 " + money(cashReserve) + "（含退出 " + money(exitReserve) + "）"
+      return "已占保证金 " + money(usedMargin) + costs + " · 未分配预算 " + money(cashRemaining) + " USDT"
+    }
     public let checkingReceipt, independentReview: Bool?
     public let riskNormal, riskBackup, reservedMargin, gross, grossLimit, normalLimit, backupLimit: String
     fileprivate var valid: Bool {
       guard (1...5).contains(limit), items.count <= limit, Set(items.map(\.instId)).count == items.count,
+        [cashPool, cashPerSeat, cashRemaining, cashReserve, exitReserve, usedMargin].compactMap({ $0 }).allSatisfy(Self.amount),
         [riskNormal, riskBackup, reservedMargin, gross, grossLimit, normalLimit, backupLimit].allSatisfy(Self.amount)
       else { return false }
       return items.allSatisfy { item in
         item.instId.range(of: #"\A[A-Z0-9]{1,40}-USDT-SWAP\z"#, options: .regularExpression) != nil
+          && (item.leverage.map { (1...10).contains($0) } ?? true)
+          && [item.plannedMargin, item.plannedNotional].compactMap({ $0 }).allSatisfy(Self.amount)
           && ["long","short"].contains(item.direction) && item.receipt != nil
           && item.exitAt > 0 && item.exitAt < 253_402_300_800_000
           && [item.normalPx, item.backupPx, item.reservedMargin, item.riskNormal, item.riskBackup,
@@ -172,9 +199,16 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
         }.joined(separator: " · ")
       }
       public let targetQty, plannedQty, sizeReason: String?
+      public let plannedMargin, plannedNotional: String?
+      public let leverage: Int?
       public var sizing: String? {
         guard let targetQty, let plannedQty, let sizeReason,
           let cause = DemoSessionStatus.sizeReasons[sizeReason] else { return nil }
+        if let leverage, let plannedMargin, let plannedNotional,
+          let margin = Double(plannedMargin), let value = Double(plannedNotional) {
+          let plan = String(format: " · 计划名义 %.2f · 保证金 %.2f USDT", value, margin)
+          return "\(leverage) 倍 · 目标 \(targetQty) 张 · 计划 \(plannedQty) 张" + plan + " · " + cause
+        }
         return "开仓目标 \(targetQty) 张 · 计划 \(plannedQty) 张 · \(cause)"
       }
       public let margin, notional: String?
@@ -191,15 +225,24 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
       }
     }
   }
-  static let sizeReasons = ["budget":"目标预算","exposure":"原有敞口","depth":"入场限价内深度","exitDepth":"退出侧深度","tier":"风险档位",
+  static let sizeReasons = ["budget":"目标预算","exposure":"单币或组合名义上限","depth":"入场限价内深度","exitDepth":"退出侧深度","tier":"风险档位",
     "exchange":"交易所上限","available":"可用资金与预留","margin":"保证金限额","risk":"止损与风险预算","lot":"按步长取整"]
   public let threeScan: MarketScan?
+  public let publicFilters: [String:String]?
+  public var publicDetails: [String] {
+    let labels = ["public_face":"面值不符", "public_missing":"无同名合资格永续", "public_history":"上市未满 31 分钟"]
+    guard let filters = publicFilters else { return [] }
+    return labels.keys.sorted().compactMap { code in
+      let names = filters.filter { $0.value == code }.keys.sorted().map { $0.replacingOccurrences(of:"-USDT-SWAP",with:"") }
+      return names.isEmpty ? nil : (labels[code] ?? "") + " · " + names.joined(separator:"、")
+    }
+  }
   public struct MarketScan: Decodable, Equatable, Sendable {
     public let scanAt, scanTotal, scanUnsupported, scanEligible, scanVisited: Int
     public let scanPredicted, scanRemaining, scanRefused, scanQuoteExcluded, scanReused: Int
-    public let scanDone: Int?
+    public let scanDone, scanPublicExcluded: Int?
     public let scanGaps: [String: Int]?
-    private static let categories = ["spec":"两端合约规格不符","zero_volume":"31 分钟窗口含零量分钟", "incomplete":"31 分钟输入不足或未确认",
+    private static let categories = ["public_expired":"公开清单过期","spec":"两端合约规格不符","zero_volume":"31 分钟窗口含零量分钟", "incomplete":"31 分钟输入不足或未确认",
       "bar_anchor":"分钟锚点不符", "bar_rollover":"跨分钟过期", "bar_skew":"时差超限", "unconfirmed":"分钟线未确认",
       "discontinuous":"时间缺口", "clock":"时钟或迟到", "transport":"连接中断",
       "rate_limit":"限频", "invalid":"输入异常"]
@@ -209,18 +252,18 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
         .joined(separator: " · ")
     }
     public var gaps: Int { scanVisited - scanPredicted - scanReused }
-    public var excluded: Int { scanTotal - scanEligible - scanQuoteExcluded }
+    public var excluded: Int { scanTotal - scanEligible - scanQuoteExcluded - (scanPublicExcluded ?? 0) }
     public var progress: String {
       let suffix = scanDone == nil ? "待扫描" : "未覆盖"
       return "已扫描 \(scanVisited)/\(scanEligible)  ·  有效预测 \(scanPredicted)  ·  \(suffix) \(scanRemaining)"
     }
     public var summary: String {
-      "发现 \(scanTotal)  ·  规格或资格排除 \(excluded)  ·  报价或深度排除 \(scanQuoteExcluded)  ·  缺数 \(gaps)  ·  去重 \(scanReused)  ·  复核未过 \(scanRefused)"
+      "发现 \(scanTotal)  ·  规格或资格排除 \(excluded)  ·  公开规格筛除 \(scanPublicExcluded ?? 0)  ·  报价或深度排除 \(scanQuoteExcluded)  ·  缺数 \(gaps)  ·  去重 \(scanReused)  ·  复核未过 \(scanRefused)"
     }
     fileprivate var valid: Bool {
       guard scanAt > 0, scanAt < 253_402_300_800_000,
         [scanTotal, scanUnsupported, scanEligible, scanVisited, scanPredicted, scanRemaining,
-         scanRefused, scanQuoteExcluded, scanReused].allSatisfy({ (0...100_000).contains($0) })
+         scanRefused, scanQuoteExcluded, scanReused, scanPublicExcluded ?? 0].allSatisfy({ (0...100_000).contains($0) })
       else { return false }
       if let scanGaps {
         guard Set(Self.categories.keys).isSuperset(of: scanGaps.keys),
@@ -522,6 +565,8 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
         portfolio?.items.allSatisfy({ (0...9).contains($0.extensions ?? 0) }) != false
       else { throw ClientError.mismatch }
     }
+    if fullBudget == true && (threeMinute != true || notionalPercent != 0 || sizingSha256 != Self.cashContract) { throw ClientError.mismatch }
+    if fullBudget != true && sizingSha256 == Self.cashContract { throw ClientError.mismatch }
     if let notionalPercent, !Self.percentages.contains(notionalPercent) { throw ClientError.mismatch }
     if (notionalPercent ?? 0) > 0 && (threeMinute != true || sizingSha256 != Self.sizingContract) { throw ClientError.mismatch }
     if let recoveryChecks, (threeMinute != true || verified || !(0...1).contains(recoveryChecks)) { throw ClientError.mismatch }
@@ -741,6 +786,7 @@ public enum DemoSessionRequest: Sendable {
       var strategyId, strategyVersion, strategySha256: String?
       var sizingSha256, reviewSha256, featureSha256: String?
       var strategyLimit, notionalPercent: Int?
+      var fullBudget: Bool?
     }
     var body: Body
     var request = self
@@ -748,13 +794,13 @@ public enum DemoSessionRequest: Sendable {
     var renew = false
     var usePublic = false
     if case .configuredThree(let strategy, let percent, let hold, let market) = self {
-      guard DemoSessionStatus.percentages.contains(percent) else { throw ClientError.mismatch }
+      guard DemoSessionStatus.choices.contains(percent) else { throw ClientError.mismatch }
       renew = hold
       usePublic = market
-      if percent > 0 { target = percent }
+      if percent != 0 { target = percent }
       request = strategy.map { .catalog($0) } ?? .three
     } else if case .sized(let strategy, let percent) = self {
-      guard percent > 0, DemoSessionStatus.percentages.contains(percent) else { throw ClientError.mismatch }
+      guard percent != 0, DemoSessionStatus.choices.contains(percent) else { throw ClientError.mismatch }
       target = percent
       request = strategy.map { .catalog($0) } ?? .three
     }
@@ -790,7 +836,11 @@ public enum DemoSessionRequest: Sendable {
     case .pause: body = Body(op: "demoPause")
     case .end: body = Body(op: "demoEnd", confirmed: true)
     }
-    if target != nil { body.sizingSha256 = DemoSessionStatus.sizingContract }
+    if target == DemoSessionStatus.fullBudgetChoice {
+      body.fullBudget = true
+      body.sizingSha256 = DemoSessionStatus.cashContract
+      target = nil
+    } else if target != nil { body.sizingSha256 = DemoSessionStatus.sizingContract }
     if usePublic { body.featureSha256 = DemoSessionStatus.publicContract }
     if renew { body.reviewSha256 = DemoSessionStatus.reviewContract }
     body.notionalPercent = target
@@ -948,7 +998,7 @@ public struct DemoSessionControls: Sendable {
       return
     }
     let pick = status.startedAt != nil ? status.strategy : (useCatalog ? selectedPlan : nil)
-    let target = status.startedAt == nil ? notionalPercent : (status.notionalPercent ?? 0)
+    let target = status.startedAt == nil ? notionalPercent : status.budgetChoice
     confirming = Confirmation(action: action, at: now, status: status,
       strategy: action == .three && status.resumeExits != true ? pick : nil,
       publicInput: status.startedAt == nil ? publicInput : status.featureSha256 != nil,
@@ -967,7 +1017,7 @@ public struct DemoSessionControls: Sendable {
       status.revision == proposal.status.revision, status.resumeExits == proposal.status.resumeExits,
       status.featureSha256 == proposal.status.featureSha256,
       status.reviewSha256 == proposal.status.reviewSha256,
-      status.strategy == proposal.status.strategy, status.notionalPercent == proposal.status.notionalPercent,
+      status.strategy == proposal.status.strategy, status.budgetChoice == proposal.status.budgetChoice,
       status.source == proposal.status.source, status.verifiedAt == proposal.status.verifiedAt,
       allows(proposal.action, at: now, modelReady: modelReady)
     else { return nil }
@@ -978,7 +1028,7 @@ public struct DemoSessionControls: Sendable {
       if (proposal.rolling || proposal.publicInput) && !proposal.exitsOnly {
         return .configuredThree(proposal.strategy, proposal.notionalPercent, proposal.rolling, proposal.publicInput)
       }
-      if proposal.notionalPercent > 0 && !proposal.exitsOnly { return .sized(proposal.strategy, proposal.notionalPercent) }
+      if proposal.notionalPercent != 0 && !proposal.exitsOnly { return .sized(proposal.strategy, proposal.notionalPercent) }
       if let pick = proposal.strategy { return .catalog(pick) }
       return .three
     case .experiment:

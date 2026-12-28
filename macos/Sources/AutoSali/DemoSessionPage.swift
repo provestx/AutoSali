@@ -119,15 +119,19 @@
 
     private var budgetPicker: some View {
       VStack(alignment: .leading, spacing: 4) {
-        Picker("目标名义仓位", selection: $model.demo.notionalPercent) {
+        Picker("资金预算", selection: $model.demo.notionalPercent) {
           ForEach(DemoSessionStatus.percentages, id: \.self) { value in
             Text(value == 0 ? "最小张数" : "\(value)%").tag(value)
           }
-        }.pickerStyle(.segmented).frame(maxWidth: 510).accessibilityIdentifier("demo.notionalPercent")
+          Text("满仓探索").tag(DemoSessionStatus.fullBudgetChoice)
+        }.pickerStyle(.segmented).frame(maxWidth: 650).accessibilityIdentifier("demo.notionalPercent")
         let slots = model.demo.useCatalog ? model.demo.positionLimit : 3
         if let status {
           Text(status.targetSummary(model.demo.notionalPercent, slots: slots))
             .font(.callout.monospacedDigit())
+        }
+        if model.demo.notionalPercent == DemoSessionStatus.fullBudgetChoice {
+          Text(DemoSessionStatus.fullLimits).font(.callout).foregroundStyle(Style.amber)
         }
         Text("按最大币种数均分，不补空位。受盘口、可用 USDT 和风控限制。")
           .font(.caption).foregroundStyle(.secondary)
@@ -290,7 +294,7 @@
                   }.pickerStyle(.segmented).frame(maxWidth: 360)
                     .accessibilityIdentifier("strategy.limit")
                   Text("确认后本场最多 \(model.demo.positionLimit) 币 · 切换策略后请核对各自上限").bold()
-                  Text("逐币核验，名义总额和保证金各限 USDT 权益 25%。未证明优势，可保持空仓。")
+                  Text("逐币核验，按确认的预算执行。未证明优势，可保持空仓。")
                     .font(.callout).foregroundStyle(.secondary)
                 } else {
                   Text("旧版限 1 币。在策略中心检查新策略，安装并选择 3.0.0 后可选 1–5 币。")
@@ -581,13 +585,15 @@
         let review = proposal.rolling
           ? "每 180 秒按原策略复评，同向且风险、费用、盘口与保护合格才续持，最多十个窗口。反向、缺数或超时只减仓退出，核实平仓后再等新信号。"
           : "目标到期只减仓退出。"
-        title = "确认启动三分钟模拟探索？"
+        let full = proposal.notionalPercent == DemoSessionStatus.fullBudgetChoice
+        let limits = full ? DemoSessionStatus.fullLimits : "名义总额与保证金预占各限权益的 25%，多空不抵扣"
+        title = full ? "确认启动满仓探索？仅限模拟资金" : "确认启动三分钟模拟探索？"
         detail = """
           仅限本人 OKX 官方模拟盘虚拟资金。ProvMO 0.1 的 180 秒实验头仅提供预测，本次授权以下规则。
           立即读取 31 根完整分钟线，每 180 秒评估一次。目标从最近收盘整分钟起算 180 秒，中途启动时剩余时间更短。
           \(feed) 按模拟盘口最多 100 档、入场限价 5 基点和退出侧 20 基点核对深度。
           分批扫描合格 USDT 永续。BTC、ETH 为原域，其他币种未经验证，同意用外推结果尝试模拟交易。10 bp 费用对照，预计收益可能低于成本，尚未证明优势。
-          \(rule)。名义总额与保证金预占各限权益的 25%，多空不抵扣。\(proposal.budget)。逐仓 IOC，沿用 1–10 倍杠杆，不加仓。约 1% 本机止损和约 2% 模拟盘兜底。\(review)暂停或断网须自行核对余仓。
+          \(rule)。\(limits)。\(proposal.budget)。逐仓 IOC，沿用 1–10 倍杠杆，不加仓。约 1% 本机止损和约 2% 模拟盘兜底。\(review)暂停或断网须自行核对余仓。
           我确认本人非商业使用，所在地区和数据用途获准，同意独立记录研究反馈，不自动上传。
           """
         button = "确认含外推的全市场探索"
