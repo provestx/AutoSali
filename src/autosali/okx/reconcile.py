@@ -9,7 +9,9 @@ from .wire import Endpoint, Reader, Rejected, number, objects, single
 from .ws import login, socket, subscribed, subscriptions
 
 
-def all_pages(reader: Reader, endpoint: Endpoint, id_field: str, **query: str) -> list[dict]:
+def all_pages(
+    reader: Reader, endpoint: Endpoint, id_field: str, *, max_pages: int | None = None, **query: str
+) -> list[dict]:
     found = {}
     seen = set()
     while True:
@@ -23,6 +25,8 @@ def all_pages(reader: Reader, endpoint: Endpoint, id_field: str, **query: str) -
             found[oid] = row
         if len(page) < 100:
             return list(found.values())
+        if max_pages is not None and len(seen) + 1 >= max_pages:
+            raise Rejected("历史记录超过本次核对范围，不能视为完整")
         cursor = page[-1][id_field]
         if cursor in seen:
             raise Rejected("分页游标重复")

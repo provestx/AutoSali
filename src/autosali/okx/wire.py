@@ -44,6 +44,7 @@ class Endpoint(Enum):
     POSITIONS = "account/positions"
     ORDER = "trade/order"
     ORDERS = "trade/orders-pending"
+    HISTORY = "trade/orders-history"
     ALGOS = "trade/orders-algo-pending"
     ALGO = "trade/order-algo"
     FILLS = "trade/fills"

@@ -175,6 +175,7 @@ class _Reader(Reader):
         Endpoint.BOOK: 20,
         Endpoint.LEVERAGE: 20,
         Endpoint.ALGOS: 20,
+        Endpoint.HISTORY: 40,
     }
 
     def __init__(self, client, keys):
@@ -721,7 +722,9 @@ class DemoAPI:
         matches = self._reader.get(Endpoint.ORDER, **query)
         if matches == []:
             raise DemoError("not_found", "原委托暂未返回，须按原号复核")
-        row = single(matches)
+        return self._checked_order(single(matches), symbol, client_id, exchange_id)
+
+    def _checked_order(self, row, symbol, client_id, exchange_id):
         _instrument(row, symbol)
         oid = _exchange_id(row.get("ordId"))
         if (
@@ -758,12 +761,70 @@ class DemoAPI:
         return result
 
     @_operation
-    def fills(self, symbol: str, order_id: str | None = None) -> list[dict]:
+    def closed_orders(self, symbol, begin):
+        """模拟盘七日历史，按 cTime 和原合约筛选。缺行不能证明从未提交。"""
+        self._ready()
+        end = self.account_clock()
+        if type(begin) is not int or not 0 <= end - begin < 7 * 86_400_000:
+            raise Rejected("超出近期委托覆盖范围")
+        rows = all_pages(
+            self._reader,
+            Endpoint.HISTORY,
+            "ordId",
+            max_pages=10,
+            instType="SWAP",
+            instId=check_symbol(symbol),
+            begin=str(begin),
+            end=str(end),
+        )
+        result = []
+        for row in rows:
+            _instrument(row, symbol)
+            _exchange_id(row.get("ordId"))
+            if not (
+                row.get("state") in ("filled", "canceled", "mmp_canceled")
+                and begin
+                <= timestamp(row.get("cTime"))
+                <= timestamp(row.get("uTime"))
+                <= self.account_clock()
+            ):
+                raise Rejected("历史委托终态或时间不符")
+            record = self._project(row, fields.ORDER)
+            record["ordinary"] = row.get("category") == "normal" and not any(
+                row.get(k) for k in ("algoId", "algoClOrdId", "attachAlgoClOrdId")
+            )
+            result.append(record)
+        return result
+
+    @_operation
+    def historical_order(self, symbol, client_id, begin, exchange_id=None):
+        rows = self.closed_orders(symbol, begin)
+        matches = [
+            r
+            for r in rows
+            if r.get("clOrdId") == client_id or (exchange_id and r["ordId"] == exchange_id)
+        ]
+        if not matches:
+            return None
+        return self._checked_order(single(matches), symbol, client_id, exchange_id)
+
+    @_operation
+    def fills(self, symbol: str, order_id: str | None = None, *, since=None) -> list[dict]:
         query = {"instId": check_symbol(symbol), "instType": "SWAP"}
         if order_id is not None:
             query["ordId"] = _exchange_id(order_id)
         self._ready()
-        rows = all_pages(self._reader, Endpoint.FILLS, "billId", **query)
+        if since is not None:
+            if type(since) is not int or not 0 <= self.account_clock() - since < 3 * 86_400_000:
+                raise Rejected("超出近期成交覆盖范围")
+            query["begin"] = str(since)
+        rows = all_pages(
+            self._reader,
+            Endpoint.FILLS,
+            "billId",
+            max_pages=10 if since is not None else None,
+            **query,
+        )
         found = {}
         known = {oid: key for key, oid in self._ids.items()}
         for row in rows:
@@ -789,6 +850,9 @@ class DemoAPI:
                 raise DemoError("protocol", "同一合约的成交编号存在冲突")
         ordered = sorted(found.values(), key=lambda r: (int(r["fillTime"]), int(r["tradeId"])))
         result = [self._project(row, fields.FILL) for row in ordered]
+        if since is not None:
+            for item, row in zip(result, ordered, strict=True):
+                item["closeType"] = row.get("subType") if row.get("subType") in ("5", "6") else None
         recorder = getattr(self, "_research_record", None)
         if recorder is not None:
             for row in ordered:

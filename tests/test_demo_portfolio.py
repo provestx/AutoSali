@@ -3443,3 +3443,95 @@ def test_finish_unknown_while_algo_down(pg_db, venues, clock, tmp_path):
             view = s.tick()
             assert view["finishing"] and view["finishIsolated"] == [ETH]
         assert not venues.positions and len(venues.posts) == 3
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize("case", ["closed", "incomplete", "original", "duplicate", "other"])
+def test_external_close_after_lost_exit(pg_db, venues, clock, tmp_path, monkeypatch, case):
+    """模拟只减仓超时，原号 51603，用户独立平仓后重启。"""
+    venues.products = venues.products[:1]
+    monkeypatch.setattr(three, "score", lambda *_: (0.375, -45.0))
+    venues.data["trade/orders-history"] = []
+    with closing(DemoSession(pg_db[0], KEYS, home=tmp_path)) as s:
+        s.connect()
+        s.three_minute(Event())
+        s.tick()
+        symbol = next(iter(venues.positions))
+        venues.hide.add(symbol)
+
+        def timeout(req):
+            assert json.loads(req.content)["reduceOnly"] is True
+            raise httpx.ReadTimeout("fixture")
+
+        venues.post = timeout
+        clock[0] += 500
+        s.finish(immediate=True)
+        s.pause()
+        intent = s._state["book"][symbol]["pending"]
+        clock[0] += 3_900_000
+        assert not s.tick().get("canRetire")
+        venues.positions.clear()
+        venues.protection.clear()
+    posted = len(venues.posts)
+    body = intent["body"]
+    manual = dict(
+        body,
+        clOrdId="",
+        instType="SWAP",
+        ordId="701",
+        state="filled",
+        category="normal",
+        reduceOnly="true",
+        accFillSz=body["sz"],
+        cTime=str(clock[0] - 2000),
+        uTime=str(clock[0] - 1000),
+    )
+    trade = dict(
+        instId=symbol,
+        instType="SWAP",
+        posSide="net",
+        ordId="701",
+        tradeId="901",
+        billId="801",
+        clOrdId="",
+        subType="6",
+        side="buy",
+        fillSz=body["sz"],
+        fillPx="99",
+        fee="-0.001",
+        feeCcy="USDT",
+        fillTime=manual["uTime"],
+    )
+    venues.data["trade/orders-history"] = [manual]
+    venues.data["trade/fills"] = [trade]
+    if case == "incomplete":
+        venues.data["trade/fills"] = []
+    if case == "duplicate":
+        venues.data["trade/orders-history"].append(dict(manual, ordId="702"))
+    if case == "other":
+        trade["subType"] = "3"
+    if case == "original":
+        trade["clOrdId"] = manual["clOrdId"] = body["clOrdId"]
+        venues.hide.clear()
+        venues.orders[body["clOrdId"]] = manual
+        venues.data["trade/order"] = [manual]
+    with closing(DemoSession(pg_db[0], KEYS, home=tmp_path)) as s:
+        view = s.connect()
+        if case == "original":
+            assert view["state"] == "ended" and not view.get("canRetire")
+        else:
+            assert view["canRetire"]
+            with pytest.raises(Rejected):
+                s.retire()
+            result = s.retire(confirmed=True)
+            assert (result["state"] == "ended") == (case == "closed")
+            assert not any(
+                e["kind"] == "fill" and e.get("ordId") == "701" for e in records(pg_db[0])
+            )
+            if case == "closed":
+                assert s._state["externalClose"]["original"] == body["clOrdId"]
+                with pytest.raises(Rejected):
+                    s.retire(confirmed=True)
+            else:
+                assert result["retireIssue"] and result["pending"]
+    assert len(venues.posts) == posted
