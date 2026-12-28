@@ -231,7 +231,7 @@ def venues(market, exchange, clock, monkeypatch, tmp_path, request):
 
 
 @pytest.mark.postgres
-@pytest.mark.parametrize("policy", [strategy.REVIEW, strategy.COST_REVIEW])
+@pytest.mark.parametrize("policy", strategy.REVIEWS)
 async def test_finder_portfolio(pg_db, venues, clock, monkeypatch, tmp_path, keychain, policy):
     if policy == strategy.COST_REVIEW:
         monkeypatch.setattr(
@@ -346,6 +346,9 @@ async def test_finder_portfolio(pg_db, venues, clock, monkeypatch, tmp_path, key
                 if t["netRealized"]
             )
 
+        if policy == strategy.TRIAL_REVIEW:
+            trials = [e for e in events if "探索信号" in (e.get("reason") or "")]
+            assert len(trials) == 2 and all(D(e["edgeAfterCostBps"]) < 0 for e in trials)
         for e in reviews:
             assert e["reviewSha256"] == policy and e["extensions"] == 1
             assert e["nextReviewAt"] == e["previousExitAt"] + three.STEP
@@ -2227,3 +2230,137 @@ def test_cost_portfolio(pg_db, venues, clock, tmp_path, multi_catalog, monkeypat
             )
         rows = [r for r in records(pg_db[0]) if r.get("weakWindows")]
         assert len(rows) == 2 * count and all(r["reviewCode"] == "renew" for r in rows)
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize("five", [True])
+@pytest.mark.parametrize("mode", ["strict", "trial", "stop", "unknown", "legacy", "inconsistent"])
+def test_trial_portfolio(pg_db, venues, clock, tmp_path, multi_catalog, monkeypatch, five, mode):
+    identity = multi_catalog(3, 5)
+    score = [0.55, 0.05]
+    monkeypatch.setattr(
+        three,
+        "score",
+        lambda m, t, c, v: (round(1 - score[0], 4), -score[1]) if c[0] == "99.5" else tuple(score),
+    )
+    if mode == "unknown":
+        venues.unknown = BTC
+    with closing(DemoSession(pg_db[0], KEYS, home=tmp_path)) as s:
+        s.connect()
+        trial = mode not in ("strict", "legacy")
+        live = s.three_minute(
+            Event(),
+            identity=identity,
+            target_percent=10,
+            rolling=True,
+            cost_aware=mode != "legacy",
+            trial=trial,
+        )
+        if mode == "legacy":
+            assert live["reviewSha256"] == strategy.REVIEW
+        else:
+            assert live["reviewSha256"] == (
+                strategy.TRIAL_REVIEW if trial else strategy.COST_REVIEW
+            )
+
+        def ticks():
+            for _ in range(9):
+                live = s.tick()
+            return live
+
+        live = ticks()
+        if mode == "unknown":
+            assert len(venues.posts) == 1 and not venues.positions
+            return
+        tape = [(0.499, -0.04), (0.5, 0), (0.55, 0.05), (0.46, -0.05)]
+        if mode == "strict":
+            assert not venues.posts and live["account"]["costSkipped"] == 5
+            for signal in tape:
+                score[:] = signal
+                clock[0] += three.STEP
+                assert ticks()["state"] == "running"
+            assert not venues.posts and not venues.executions
+            return
+        assert len(venues.posts) == len(venues.protection) == 5
+        assert live["account"]["costSkipped"] == 0
+        assert {o["side"] for _, o in venues.posts} == {"buy", "sell"}
+        alerts = [r for r in records(pg_db[0]) if "探索信号" in r.get("reason", "")]
+        assert len(alerts) == (5 if trial else 0) and all(
+            D(r["edgeAfterCostBps"]) < 0 for r in alerts
+        )
+        original = dict(venues.protection)
+        if mode == "stop":
+            venues.positions[BTC]["markPx"] = "98"
+            ticks()
+            assert len(venues.posts) == 6 and venues.posts[-1][1]["reduceOnly"]
+            assert BTC not in venues.positions and len(venues.protection) == 4
+            return
+        if mode == "inconsistent":
+            venues.positions[BTC]["pos"] = "390"
+            ticks()
+            assert len(venues.posts) == 5 and s.snapshot()["reviewRequired"]
+            return
+        for signal in tape[:-1]:
+            score[:] = signal
+            clock[0] += three.STEP
+            ticks()
+            if trial:
+                assert venues.protection == original and len(venues.posts) == 5
+        score[:] = tape[-1]
+        clock[0] += three.STEP
+        ticks()
+        assert not venues.positions
+        assert sum(D(o["fillPnl"]) for o in venues.executions.values()) == 0
+        if not trial:
+            assert len(venues.posts) == 20
+            assert sum(D(o["fee"]) for o in venues.executions.values()) == D("-.020")
+            return
+        assert all(o["reduceOnly"] for _, o in venues.posts[5:])
+        assert len(s._state["closedSeats"]) == 5
+        clock[0] += three.STEP
+        ticks()
+        assert len(venues.posts) == 10
+        assert sum(D(o["fee"]) for o in venues.executions.values()) == D("-.010")
+        assert any("冷却六分钟" in r.get("reason", "") for r in records(pg_db[0]))
+        clock[0] += 2 * three.STEP
+        ticks()
+        assert len(venues.posts) == 15 and len(venues.protection) == 5
+        assert not s._state["closedSeats"]
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize("five", [True])
+@pytest.mark.parametrize("trial", [True, False])
+def test_trial_restart_does_not_change_mode(
+    pg_db, venues, clock, tmp_path, multi_catalog, monkeypatch, five, trial
+):
+    identity = multi_catalog(3, 1)
+    venues.products = venues.products[:1]
+    score = [0.55, 35.0]
+    monkeypatch.setattr(three, "score", lambda *args: tuple(score))
+    with closing(DemoSession(pg_db[0], KEYS, home=tmp_path)) as s:
+        s.connect()
+        run = s.three_minute(Event(), identity=identity, rolling=True, cost_aware=True, trial=trial)
+        s.tick()
+        score[:] = [0.44, -35.0]
+        clock[0] += three.STEP
+        s.tick()
+        s.tick()
+        assert len(venues.posts) == 2 and not venues.positions
+        s.pause()
+    clock[0] += three.STEP
+    with closing(DemoSession(pg_db[0], KEYS, home=tmp_path)) as other:
+        view = other.connect()
+        assert view["state"] == "paused" and view["reviewSha256"] == run["reviewSha256"]
+        assert len(venues.posts) == 2
+        with pytest.raises(Rejected):
+            other.three_minute(
+                Event(), identity=identity, rolling=True, cost_aware=True, trial=not trial
+            )
+        if trial:
+            assert other._state["restUntil"][BTC] > clock[0]
+            other.three_minute(
+                Event(), identity=identity, rolling=True, cost_aware=True, trial=True
+            )
+            other.tick()
+            assert len(venues.posts) == 2

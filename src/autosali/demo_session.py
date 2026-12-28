@@ -259,6 +259,10 @@ class DemoSession:
         if leg is not None:
             cooldown = changes.pop("cooldown", None)
             changes = portfolio.change(self._state, leg, changes)
+            if self._state.get("reviewSha256") == exploration.TRIAL_REVIEW:
+                changes.update(
+                    review.turnover(self._state, leg, changes["book"], self._capacity, now_ms())
+                )
             if cooldown:
                 changes["cooldowns"] = {
                     **{k: v for k, v in self._state.get("cooldowns", {}).items() if v > now_ms()},
@@ -601,6 +605,7 @@ class DemoSession:
         rolling=False,
         public_input=False,
         cost_aware=False,
+        trial=False,
     ):
         with self._lock:
             binding = self._binding
@@ -617,11 +622,19 @@ class DemoSession:
             ):
                 raise Rejected("原场次行情来源不可更换")
             policy = (
-                exploration.COST_REVIEW if cost_aware else exploration.REVIEW if rolling else None
+                exploration.TRIAL_REVIEW
+                if trial
+                else exploration.COST_REVIEW
+                if cost_aware
+                else exploration.REVIEW
+                if rolling
+                else None
             )
             if (
                 type(rolling) is not bool
                 or type(cost_aware) is not bool
+                or type(trial) is not bool
+                or (trial and not cost_aware)
                 or (cost_aware and not rolling)
                 or (resume and rolling)
                 or (
@@ -886,8 +899,13 @@ class DemoSession:
                     row.update(reason="本币已有仓位或在途委托，不加仓。")
                 elif len(self._state.get("book", {})) >= self._capacity:
                     row.update(reason=portfolio.NO_CAPACITY)
-                    if self._state.get("reviewSha256") == exploration.COST_REVIEW:
+                    if self._state.get("reviewSha256") in exploration.COST_POLICIES:
                         review.compare_seat(row, self._state["book"])
+                elif self._state.get("reviewSha256") == exploration.TRIAL_REVIEW and row[
+                    "targetStart"
+                ] < self._state.get("restUntil", {}).get(symbol, 0):
+                    scan.rest_reason = review.WAIT_SYMBOL
+                    row.update(reason=review.WAIT_SYMBOL)
                 elif stamp < max(
                     self._state.get("threeCooldown", 0),
                     self._state.get("cooldowns", {}).get(symbol, 0),
@@ -967,14 +985,17 @@ class DemoSession:
                 wait = wait or scan.entered != before
                 row.update(self._binding.api.sizing)
                 if scan.entered == before:
-                    scan.refused += 1
-                    scan.cost_skips += int(reason == review.SKIP)
+                    if reason in (review.WAIT_SEAT, review.WAIT_SYMBOL):
+                        scan.rest_reason = reason
+                    else:
+                        scan.refused += 1
+                    scan.cost_skips += int(reason in (review.SKIP, review.WAIT_COST))
             row["reason"] = reason
             self._save(
                 {
                     "kind": "risk",
                     "reason": reason,
-                    **({"costSkipped": True} if reason == review.SKIP else {}),
+                    **({"costSkipped": True} if reason in (review.SKIP, review.WAIT_COST) else {}),
                     **{
                         k: row[k]
                         for k in (
@@ -1007,13 +1028,17 @@ class DemoSession:
                 if not scan.prices
                 else "正在分批扫描，暂未建立初始仓位。"
                 if not scan.done
-                else review.SKIP
+                else (
+                    review.WAIT_COST
+                    if self._state.get("reviewSha256") == exploration.TRIAL_REVIEW
+                    else review.SKIP
+                )
                 if scan.refused and scan.cost_skips == scan.refused
                 else "部分信号未覆盖交易成本，其他候选未通过复核，维持空仓。"
                 if scan.cost_skips
                 else "本轮风控复核未通过，维持空仓。"
                 if scan.refused
-                else "本轮没有可提交的信号，维持空仓。"
+                else scan.rest_reason or "本轮没有可提交的信号，维持空仓。"
             )
 
     def _interrupt_scan(self):
@@ -1062,7 +1087,8 @@ class DemoSession:
                 return "可执行张数未达最小值，详见盘口与预算上限。"
             self._fault(exc, "risk")
             return "合约、杠杆、保护或风险预算复核失败。"
-        if self._state.get("reviewSha256") == exploration.COST_REVIEW:
+        note = "已登记优先意图，请核对委托回执。"
+        if self._state.get("reviewSha256") in exploration.COST_POLICIES:
             metrics = self._binding.api.sizing
             expected = number(entry["expectedReturnBps"], signed=True)
             entry.update(
@@ -1074,9 +1100,18 @@ class DemoSession:
                     ),
                 )
             )
-            if Decimal(entry["edgeAfterCostBps"]) <= 0:
+            covered = Decimal(entry["edgeAfterCostBps"]) > 0
+            if self._state["reviewSha256"] == exploration.TRIAL_REVIEW:
+                refusal = review.trial_gate(
+                    self._state, self._capacity, entry["instId"], t, covered
+                )
+            else:
+                refusal = None if covered else review.SKIP
+            if refusal:
                 self._binding.api.discard_entry()
-                return review.SKIP
+                return refusal
+            if not covered:
+                note = review.TRIAL
         previous = self._view.get("fault")
         if (
             previous
@@ -1115,7 +1150,7 @@ class DemoSession:
             filled="0",
             report="intent",
         )
-        return "已登记优先意图，请核对委托回执。"
+        return note
 
     def request_finish(self):
         self._closing.set()
@@ -2440,7 +2475,7 @@ class DemoSession:
                     due.get(symbol, ()),
                     self._binding.fixture,
                     self._fault,
-                    cost_aware=self._state.get("reviewSha256") == exploration.COST_REVIEW,
+                    cost_aware=self._state.get("reviewSha256") in exploration.COST_POLICIES,
                 )
             if not self._active.is_set():
                 return

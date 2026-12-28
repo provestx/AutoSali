@@ -61,6 +61,48 @@ KEEP = "同向信号仍合格，保持原仓和保护，不加仓。"
 SKIP = "预测收益未覆盖双边手续费、价差、滑点和缓冲，不开仓。"
 
 
+TRIAL = "探索信号，预期未覆盖费用。已登记模拟意图，请核对回执。"
+WAIT_SYMBOL = "本币已核清退出，冷却六分钟后再等新预测，不直接反手。"
+WAIT_SEAT = "刚退出的席位等待新窗口，不用旧信号换仓。"
+WAIT_COST = "席位冷却中，换币预期未覆盖费用与缓冲，暂不补仓。"
+REST = 2 * three.STEP
+
+
+def turnover(state, symbol, book, capacity, at):
+    """只在成交核实后随账本原子更新。未成交不消耗空席，原保护退出也计冷却。"""
+    if state.get("reviewSha256") != strategy.TRIAL_REVIEW:
+        return {}
+    before = bool(state.get("book", {}).get(symbol, {}).get("holding"))
+    after = bool(book.get(symbol, {}).get("holding"))
+    if before == after:
+        return {}
+    # 保留上一分钟仍可能在评估的窗口，不能因同轮其他币核清而提前解禁。
+    cutoff = at // three.BAR * three.BAR
+    seats = [t for t in state.get("closedSeats", []) if t + REST > cutoff]
+    symbols = {k: v for k, v in state.get("restUntil", {}).items() if v > cutoff}
+    if before:
+        seats.append(at)
+        symbols[symbol] = at + REST
+    free = capacity - sum(bool(item.get("holding")) for item in book.values())
+    # 已核实的新成交优先用闲席，其次用最早退出的席位。未知单独由组合全额预占。
+    return {"closedSeats": sorted(seats)[-free:] if free > 0 else [], "restUntil": symbols}
+
+
+def trial_gate(state, capacity, symbol, target, covered):
+    # 按预测起点检查，排队信号不能靠等待变成新信号。原仓的费用已发生，不重复收费。
+    if target < state.get("restUntil", {}).get(symbol, 0):
+        return WAIT_SYMBOL
+    seats = sorted(t for t in state.get("closedSeats", []) if t + REST > target)
+    # 尚未确认的开仓也预占席位，不能让两笔意图共用同一退出窗口。
+    reserved = len(state.get("book", {})) + len(seats) - capacity
+    if reserved >= 0:
+        if reserved >= len(seats) or seats[reserved] >= target:
+            return WAIT_SEAT
+        if not covered:
+            return WAIT_COST
+    return None
+
+
 def compare(gain, fees, spreads, impact):
     cost = fees + spreads + impact + BUFFER
     return {

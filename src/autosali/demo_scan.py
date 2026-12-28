@@ -143,6 +143,7 @@ class Scan:
     retried: set = field(default_factory=set)
     refused: int = 0
     cost_skips: int = 0
+    rest_reason: str | None = None
     reused: int = 0
     done: int | None = None
     quoted_out: int = 0

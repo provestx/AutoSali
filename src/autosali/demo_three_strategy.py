@@ -61,7 +61,11 @@ REVIEW = sha(
 COST_REVIEW = sha(
     b"autosali.3m.review.v2/okx-demo/v1-safety/fee-book/entry-roundtrip/impact1bp-side/buffer2bp/hold48pct-minus2bp-max2/strong52pct/keep-seat"
 )
-REVIEWS = (REVIEW, COST_REVIEW)
+TRIAL_REVIEW = sha(
+    b"autosali.3m.review.v3/okx-demo/v2-hold/empty-seat-direction/closed-slot360s-other-new-window-net-positive/same360s"
+)
+COST_POLICIES = (COST_REVIEW, TRIAL_REVIEW)
+REVIEWS = (REVIEW, *COST_POLICIES)
 
 
 def direction(p, r, *, comparison=False):
