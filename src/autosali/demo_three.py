@@ -1,0 +1,244 @@
+"""本机 180 秒研究观察。仅接受固定纯数据包和公开成交线，没有账户或委托接口。"""
+
+import io
+import json
+import math
+from datetime import datetime
+from itertools import pairwise
+from zipfile import ZipFile
+
+from .okx.demo import DemoError
+from .okx.wire import Rejected, now_ms, number, timestamp
+from .updates.payload import decode, read, require, sha, trusted
+
+MODEL = "ProvMO-3M 0.1.0"
+SYMBOLS = ("BTC-USDT-SWAP", "ETH-USDT-SWAP")
+PIN = "926ae6835bdaf674254652be923dca7e311c66d9e3c4c039ad637580f5f265cf"
+MANIFEST = "5b050a52eb486dab3b0267e255d0633043ee7903a342f14b5d1708fd8b6e5f09"
+WEIGHTS = "f9777aed19428b9b57f817f8bbcc43cd18a81b15a624009f9888a2b3b0b6790a"
+FILE = "ProvMO-3M-0.1.0.zip"
+BAR = 60_000
+STEP = 180_000
+COUNT = 31
+COST = 10
+IDENTITY = {"model": MODEL, "modelDigest": PIN, "modelSha256": WEIGHTS, "manifestSha256": MANIFEST}
+
+
+def load(home):
+    require(home.is_absolute() and not home.is_symlink())
+    raw = read(home / FILE, 63982)
+    trusted(raw, PIN)
+    with ZipFile(io.BytesIO(raw)) as archive:
+        names = {"model.json", "evaluation.json", "targets.json", "inputs.json"}
+        require(
+            len(archive.namelist()) == 5 and set(archive.namelist()) == names | {"manifest.json"}
+        )
+        doc = archive.read("manifest.json")
+        trusted(doc, MANIFEST)
+        meta = decode(doc)
+        require(
+            meta["execution_enabled"] is False
+            and meta["horizon_seconds"] == 180
+            and meta["interval_seconds"] == 180
+            and meta["reader"] == "provmo.3m.offline.v1"
+            and meta["status"] == "research_candidate"
+            and set(meta["members"]) == names
+        )
+        files = {}
+        for name in names:
+            spec = meta["members"][name]
+            data = archive.read(name)
+            require(len(data) == spec["bytes"])
+            trusted(data, spec["sha256"])
+            files[name] = data
+    trusted(files["model.json"], WEIGHTS)
+    model = decode(files["model.json"])
+    require(
+        model["family"] + " " + model["version"] == MODEL and tuple(model["symbols"]) == SYMBOLS
+    )
+    # 两份冻结向量只用于本机一致性核验，标签不进入评分器。
+    for symbol in SYMBOLS:
+        sample = decode(files["inputs.json"])["examples"][symbol]
+        expected = decode(files["targets.json"])["examples"][symbol]
+        anchor = sample["as_of_ms"] // BAR * BAR
+        require(sample["symbol"] == symbol and anchor + STEP == expected["target_end_ms"])
+        bars = sample["candles"]
+        require(
+            all(
+                b["confirmed"] is True and b["open_ms"] == anchor - (COUNT - i) * BAR
+                for i, b in enumerate(bars)
+            )
+        )
+        p, r = score(model, anchor, [b["close"] for b in bars], [b["volume"] for b in bars])
+        require(
+            abs(p - expected["probability_up"]) < 1e-10
+            and abs(r - expected["expected_return_bps"]) < 1e-10
+        )
+    return model
+
+
+def score(model, anchor, closes, volumes):
+    require(
+        anchor % BAR == 0
+        and anchor >= datetime.fromisoformat(model["calibration_utc"][1]).timestamp() * 1000
+    )
+    require(len(closes) == len(volumes) == COUNT)
+    c, v = list(map(float, closes)), list(map(float, volumes))
+    require(all(math.isfinite(x) and x > 0 for x in c + v))
+    returns = [y / x - 1 for x, y in pairwise(c)]
+    lo, hi = min(c[1:]), max(c[1:])
+    features = [c[-1] / c[-k - 1] - 1 for k in (1, 3, 10, 30)]
+    for span in (10, 30):
+        features.append(math.sqrt(math.fsum(x * x for x in returns[-span:]) / span))
+    features.extend(
+        [(c[-1] - lo) / (hi - lo) if hi > lo else 0.5, 10 * math.fsum(v[-3:]) / math.fsum(v[1:])]
+    )
+    vector = [1.0]
+    for feature, center, scale in zip(features, model["mean"], model["std"], strict=True):
+        z = (feature - center) / scale
+        require(math.isfinite(z))
+        vector.append(max(-6.0, min(6.0, z)))
+
+    def linear(key):
+        return math.fsum(a * b for a, b in zip(model[key], vector, strict=True))
+
+    return 1 / (1 + math.exp(-linear("logit"))), linear("return_bps")
+
+
+def window(rows, t):
+    require(isinstance(rows, list) and len(rows) == COUNT)
+    prices, volumes = [], []
+    for i, row in enumerate(reversed(rows)):
+        require(
+            isinstance(row, list)
+            and len(row) == 9
+            and row[8] == "1"
+            and timestamp(row[0]) == t - (COUNT - i) * BAR
+        )
+        o, h, l, c, _, _, _ = [number(x, positive=True) for x in row[1:8]]
+        require(l <= min(o, c) <= max(o, c) <= h)
+        prices.append(row[4])
+        volumes.append(row[5])  # OKX vol，合约张数
+    return prices, volumes
+
+
+def window_digest(symbol, anchor, c, v):
+    return sha(json.dumps([symbol, anchor, c, v], separators=(",", ":")).encode())
+
+
+def assess(api, model, symbol, at, prior, fixture, *, due=()):
+    """上一轮结果只用于去重和补记到期观察，不将缺失时段当成新预测。"""
+    require(symbol in SYMBOLS)
+    t = at // BAR * BAR
+    key = sha(f"{PIN}/{symbol}/{t}".encode())
+    base = dict(
+        kind="risk",
+        instId=symbol,
+        **IDENTITY,
+        barMs=BAR,
+        horizonMs=STEP,
+        cadenceMs=STEP,
+        dataSource="fixture" if fixture else "okx_public_history_candles_1m",
+        trainingEligible=False,
+        modelExecutionEnabled=False,
+        costBps=COST,
+    )
+    row = dict(
+        base, assessedAt=at, nextAt=at + STEP, predictionKind="three_minute", forecastKeySha256=key
+    )
+    if prior and prior["targetStart"] == t:
+        require(prior["forecastKeySha256"] == key and prior["generatedAt"] <= at)
+        return dict(prior, assessedAt=at, nextAt=at + STEP, reused=True), []
+    try:
+        require(not prior or prior["targetStart"] < t)
+        rows, received = api.research_minutes(symbol, t)
+        c, v = window(rows, t)
+        p, r = score(model, t, c, v)
+        generated = now_ms()
+        require(t <= at <= received <= generated < t + BAR)
+    except (Rejected, ValueError, TypeError, ArithmeticError, KeyError, OSError) as exc:
+        if isinstance(exc, DemoError) and exc.kind not in {
+            "network",
+            "timeout",
+            "rate_limit",
+            "validation",
+            "protocol",
+        }:
+            raise
+        row.update(
+            predictionKind="three_minute_gap", reason="本轮完整分钟行情或时钟未核实，跳过预测。"
+        )
+        return row, [row]
+    row.update(
+        receivedAt=received,
+        generatedAt=generated,
+        inputStart=t - COUNT * BAR,
+        inputEndExclusive=t,
+        inputCloses=c,
+        inputVolumes=v,
+        inputSha256=window_digest(symbol, t, c, v),
+        targetStart=t,
+        targetEnd=t + STEP,
+        referencePx=c[-1],
+        probabilityUp=f"{p:.16f}",
+        expectedReturnBps=f"{r:.16f}",
+        reason="已记录三分钟模型预测。",
+    )
+    events = [row]
+    events.extend(labels(base, t, c, received, due))
+    return row, events
+
+
+def labels(base, t, c, received, due):
+    events = []
+    for prior in due:
+        end = prior["targetEnd"]
+        lag = (t - end) // BAR
+        label = dict(
+            base,
+            predictionKind="three_minute_label",
+            forecastKeySha256=prior["forecastKeySha256"],
+            targetStart=prior["targetStart"],
+            targetEnd=end,
+            receivedAt=received,
+            reason="到期收盘价缺失。",
+        )
+        if 0 <= lag < COUNT:
+            price = c[-lag - 1]
+            ref = number(prior["referencePx"], positive=True)
+            label.update(
+                targetClose=price,
+                referencePx=prior["referencePx"],
+                labelUp=number(price) > ref,
+                reason="到期分钟收盘价已确认，仅供研究。",
+            )
+        events.append(label)
+    return events
+
+
+def closing_labels(api, journal, at):
+    """收尾优先核实仓位。只在空仓后处理本会话已到期的标签，不再发报。"""
+    t = at // BAR * BAR
+    for symbol in SYMBOLS:
+        due = journal.due_three(symbol, PIN, t)
+        if not due:
+            continue
+        try:
+            rows, received = api.research_minutes(symbol, t)
+            c, _ = window(rows, t)
+            require(t <= at <= received <= now_ms() < t + BAR)
+        except (Rejected, OSError, ValueError, TypeError, ArithmeticError):
+            continue
+        base = dict(
+            kind="risk",
+            instId=symbol,
+            **IDENTITY,
+            barMs=BAR,
+            horizonMs=STEP,
+            cadenceMs=STEP,
+            dataSource="fixture" if journal.fixture else "okx_public_history_candles_1m",
+            trainingEligible=False,
+            modelExecutionEnabled=False,
+            costBps=COST,
+        )
+        yield from labels(base, t, c, received, due)

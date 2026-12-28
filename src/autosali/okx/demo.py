@@ -869,6 +869,23 @@ class DemoAPI:
         return stamp, format(number(row.get("markPx"), positive=True), "f")
 
     @_operation
+    def research_minutes(self, symbol, anchor):
+        from ..demo_three import BAR, COUNT, SYMBOLS
+
+        self._ready()
+        at = self._reader.server_ms()
+        if symbol not in SYMBOLS or anchor != at // BAR * BAR or abs(now_ms() - at) > 1000:
+            raise Rejected("分钟行情时钟或合约不符")
+        rows = self._reader.get(
+            Endpoint.CANDLES, instId=symbol, bar="1m", after=str(anchor), limit=str(COUNT)
+        )
+        received = now_ms()
+        server = self._reader.server_ms()
+        if not anchor <= server < anchor + BAR or abs(received - server) > 1000:
+            raise Rejected("分钟行情已过期")
+        return rows, received
+
+    @_operation
     def experiment_hours(self, target, *, shadow=False):
         from ..demo_experiment import SYMBOL
         from ..market import DAY, HOUR
@@ -915,6 +932,55 @@ class DemoAPI:
             order.leverage,
             funds,
             min(quote + QUOTE_MS, target + ENTRY_MS),
+        )
+        return order, quote
+
+    @_operation
+    def short_horizon_order(self, funds, forecast):
+        from ..demo_experiment import SYMBOL
+        from ..demo_experiment_risk import proposal
+        from ..demo_session_orders import QUOTE_MS
+        from ..demo_three import BAR, COST, IDENTITY, STEP
+        from ..demo_three_strategy import CONTRACT
+        from ..demo_three_strategy import direction as classify
+
+        self._ready()
+        self._approved_entry = None
+        t = forecast["targetStart"]
+        p = number(forecast["probabilityUp"])
+        r = number(forecast["expectedReturnBps"], signed=True)
+        direction = classify(p, r)
+        at = self._reader.server_ms()
+        if (
+            not self._running
+            or self._exits_only
+            or forecast.get("experimentSha256") != CONTRACT
+            or any(forecast.get(k) != v for k, v in IDENTITY.items())
+            or forecast.get("modelExecutionEnabled") is not False
+            or forecast.get("reused")
+            or forecast.get("predictionKind") != "three_minute"
+            or forecast.get("instId") != SYMBOL
+            or forecast["costBps"] != COST
+            or p > 1
+            or not direction in ("long", "short")
+            or direction != forecast["side"]
+            or t % BAR
+            or forecast["targetEnd"] != t + STEP
+            or abs(now_ms() - at) > 1000
+            or not t <= forecast["receivedAt"] <= forecast["generatedAt"] <= now_ms() < t + BAR
+            or not t <= at < t + BAR
+        ):
+            raise Rejected("三分钟实验信号、费用或时效不符")
+        side = "buy" if direction == "long" else "sell"
+        order, quote = proposal(
+            self._reader, funds, side, t, reference=number(forecast["referencePx"], positive=True)
+        )
+        self._approved_entry = (
+            order_shape(order),
+            order.signal.instrument,
+            order.leverage,
+            funds,
+            min(quote + QUOTE_MS, t + BAR),
         )
         return order, quote
 

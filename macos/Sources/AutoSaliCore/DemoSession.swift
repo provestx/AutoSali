@@ -72,6 +72,39 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
   public let canExperiment, experiment: Bool?
   public let nextTargetAt: Int?
   public let assessment: Assessment?
+  public static let threeName = "ProvMO-3M 0.1.0"
+  public static let exploreContract =
+    "47871e2cb1b72b2e8651b728a51c51e5005fdabbe5b44379d98f0c81e6afae51"
+  public let threeContract: String?
+  public let canThree, threeMinute: Bool?
+  public let threePoints: [ThreePoint]?
+  public let nextThreeAt: Int?
+  public struct ThreePoint: Decodable, Equatable, Sendable, Identifiable {
+    public let instId: String
+    public let assessedAt, nextAt: Int
+    public let generatedAt, receivedAt, targetStart, targetEnd: Int?
+    public let side, probabilityUp, expectedReturnBps: String?
+    public let reused: Bool?
+    public var id: String { instId }
+    public var signal: String {
+      guard let probabilityUp, let p = Double(probabilityUp), let expectedReturnBps,
+        let b = Double(expectedReturnBps) else { return "分钟线未齐或时钟异常 · 本轮跳过" }
+      let goal = side == "long" ? "做多" : side == "short" ? "做空" : "空仓"
+      let use = reused == true ? "同窗不重发" : instId == "ETH-USDT-SWAP" ? "仅观察" : "探索目标"
+      return String(format: "上涨 %.2f%% · 预计 %+.3f bp · ", p * 100, b) + use + " " + goal
+    }
+  }
+
+  func permitsThree(at now: Int) -> Bool {
+    guard threeContract == Self.exploreContract, canThree == true, verified, configured == true,
+      source == .official, environment == "demo", orderAccess == false, state == .paused,
+      revision != nil, sessionId != nil, finishing != true, experiment != true,
+      startedAt == nil || threeMinute == true, pending == false, hasPosition == false,
+      account?.source == .official, account?.positions?.isEmpty == true, account?.openOrders == 0,
+      account?.stops == 0, let stamp = lastAccountAt, stamp > 0, stamp <= now, now - stamp < 20_000
+    else { return false }
+    return problem == nil
+  }
 
   public static func beijingTime(_ ms: Int) -> String {
     guard ms > 0, ms < 253_402_300_800_000 else { return "时间待核实" }
@@ -219,6 +252,7 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
   }
 
   public var title: String {
+    if threeMinute == true && state == .running { return verified ? "运行中 · 3M 模拟探索" : "3M 状态待核实" }
     if experiment == true && state == .running {
       return matchesExperiment && verified ? "运行中 · 官方模拟实验" : "实验状态待核实"
     }
@@ -261,6 +295,29 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
     func amount(_ value: String) -> Bool {
       value.range(of: #"\A-?[0-9]{1,70}(?:\.[0-9]{1,32})?\z"#, options: .regularExpression) != nil
     }
+    if threeMinute == true {
+      guard threeContract == Self.exploreContract, model == Self.threeName, experiment != true,
+        assessment == nil, canExperiment != true, environment == "demo", source != .local,
+        orderAccess == false else { throw ClientError.mismatch }
+      if let points = threePoints, !points.isEmpty {
+        guard points.map(\.instId) == ["BTC-USDT-SWAP", "ETH-USDT-SWAP"] else { throw ClientError.mismatch }
+        for item in points {
+          guard item.assessedAt > 0, item.assessedAt < 253_402_300_800_000,
+            item.nextAt == item.assessedAt + 180_000, item.nextAt == nextThreeAt
+          else { throw ClientError.mismatch }
+          if let value = item.probabilityUp {
+            guard amount(value), (0...1).contains(Double(value) ?? -1),
+              let expected = item.expectedReturnBps, amount(expected),
+              let side = item.side, ["long", "short", "flat"].contains(side),
+              let t = item.targetStart, t > 0, t < 253_402_300_800_000, t % 60_000 == 0,
+              item.targetEnd == t + 180_000, let received = item.receivedAt, let generated = item.generatedAt,
+              t <= item.assessedAt, item.assessedAt < t + 60_000,
+              t <= received, received <= generated, generated < t + 60_000
+            else { throw ClientError.mismatch }
+          } else if item.side != nil || item.generatedAt != nil { throw ClientError.mismatch }
+        }
+      }
+    } else if threePoints != nil || nextThreeAt != nil { throw ClientError.mismatch }
     if let point = assessment {
       guard experiment == true, point.model == Self.modelName,
         point.cadenceMs == 180_000, point.horizonMs == 86_400_000,
@@ -325,7 +382,7 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
       sessionId.map({
         $0.range(of: #"\A[a-zA-Z0-9_-]{1,64}\z"#, options: .regularExpression) != nil
       }) ?? true,
-      model == nil || model == Self.modelName || (source == .fixture && model == "测试夹具")
+      model == nil || model == Self.modelName || (threeMinute == true && model == Self.threeName) || (source == .fixture && model == "测试夹具")
     else { throw ClientError.mismatch }
     return self
   }
@@ -333,7 +390,7 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
 
 /// 错误仅取已知类别或欧易代码，不回显后台正文、请求头、账户标识或系统路径。
 public enum DemoSessionFault: Error, Sendable, Equatable {
-  case environment, clock, passphrase, network, permissions, identity, auth, keychain, model
+  case environment, clock, passphrase, network, permissions, identity, auth, keychain, model, threeModel
   case conflict, unknown, missing, limited, timeout, balanceData
   case accountUID, accountType, accountMode, positionMode, autoLoan, copyRole
   case assetCurrency, assetTime, assetDebt, assetBusy, assetUnverified
@@ -376,6 +433,7 @@ public enum DemoSessionFault: Error, Sendable, Equatable {
       case "missing": self = .missing
       case "rate_limit": self = .limited
       case "timeout": self = .timeout
+      case "three_model": self = .threeModel
       case "model": self = .model
       case "conflict": self = .conflict
       default: self = .unknown
@@ -411,6 +469,7 @@ public enum DemoSessionFault: Error, Sendable, Equatable {
     case .usdtAvailable: return "USDT 可用余额缺失或异常。请在模拟交易账户核对 USDT 可用金额后重新验证。"
     case .auth: return "认证未通过。请将同一组模拟 API 的三项凭据重新填入，并核对有效期。"
     case .keychain: return "无法访问本机钥匙串。请解锁登录钥匙串，并核对 AutoSali 的访问权限。"
+    case .threeModel: return "3M 研究包未核实。请导入原版 0.1.0 ZIP 并重新验证连接。"
     case .model: return "模型尚未核实。请在 ProvMO 页面检查本机版本与完整性。"
     case .conflict: return "会话状态已变化。请刷新并核对现有会话、委托和持仓。"
     case .unknown: return "结果待核实。请刷新会话并在「模拟盘观察」核对委托和持仓，勿重复提交。"
@@ -420,7 +479,7 @@ public enum DemoSessionFault: Error, Sendable, Equatable {
 
 public enum DemoSessionRequest: Sendable {
   case configure(DemoSessionInput)
-  case verify, delete, start, monitor, experiment, pause, end
+  case verify, delete, start, monitor, experiment, three, pause, end
 
   func encode(revision: String? = nil) throws -> Data {
     struct Body: Encodable {
@@ -440,6 +499,11 @@ public enum DemoSessionRequest: Sendable {
     case .delete: body = Body(op: "demoDelete", confirmed: true)
     case .start: body = Body(op: "demoStart", model: DemoSessionStatus.modelName, confirmed: true)
     case .monitor: body = Body(op: "demoMonitor", confirmed: true)
+    case .three:
+      guard let revision, revision.range(of: #"\A[a-f0-9]{32}\z"#, options: .regularExpression) != nil
+      else { throw ClientError.mismatch }
+      body = Body(op: "demoThree", model: DemoSessionStatus.threeName, confirmed: true,
+        contract: DemoSessionStatus.exploreContract)
     case .experiment:
       guard let revision,
         revision.range(of: #"\A[a-f0-9]{32}\z"#, options: .regularExpression) != nil
@@ -476,7 +540,7 @@ public enum DemoSessionRequest: Sendable {
 /// 只在本轮本机快照有效且用户主动选择冻结模型时开放启动。后台仍须再次核验。
 public struct DemoSessionControls: Sendable {
   public enum Action: String, Identifiable, Sendable {
-    case start, monitor, experiment, end, delete
+    case start, monitor, experiment, three, end, delete
     public var id: Self { self }
   }
 
@@ -491,12 +555,14 @@ public struct DemoSessionControls: Sendable {
     case monitor = "仅观察专户"
     case history = "ProvMO 0.1 · 历史复算"
     case experiment = "ProvMO 0.1 · 官方模拟实验"
+    case three = "ProvMO-3M · 180 秒模拟探索"
 
     public var action: Action {
       switch self {
       case .monitor: return .monitor
       case .history: return .start
       case .experiment: return .experiment
+      case .three: return .three
       }
     }
   }
@@ -527,9 +593,10 @@ public struct DemoSessionControls: Sendable {
       cancel()
       configuring = false
     }
-    if value == nil || (mode == .experiment && status?.sessionId != value?.sessionId) {
+    if value == nil || ((mode == .experiment || mode == .three) && status?.sessionId != value?.sessionId) {
       mode = .monitor
     }
+    if confirming?.action == .three && value?.permitsThree(at: ms) != true { cancel() }
     if confirming?.action == .experiment && value?.permitsExperiment(at: ms) != true { cancel() }
     status = value
     snapshotAt = ms
@@ -543,6 +610,8 @@ public struct DemoSessionControls: Sendable {
   public func allows(_ action: Action, at now: Int, modelReady: Bool) -> Bool {
     guard let status = current(at: now) else { return false }
     switch action {
+    case .three:
+      return mode == .three && status.permitsThree(at: now) && submittedRevision != status.revision && fault == nil
     case .experiment:
       return mode == .experiment && modelReady && status.permitsExperiment(at: now)
         && submittedRevision != status.revision && fault == nil
@@ -587,6 +656,9 @@ public struct DemoSessionControls: Sendable {
     else { return nil }
     switch proposal.action {
     case .monitor: return .monitor
+    case .three:
+      submittedRevision = status.revision
+      return .three
     case .experiment:
       submittedRevision = status.revision
       return .experiment

@@ -103,7 +103,7 @@ def _quote(reader, product, direction):
     return mark, ask if direction == Side.LONG else bid, first
 
 
-def proposal(reader, funds, side, target):
+def proposal(reader, funds, side, target, *, reference=None):
     symbol = SYMBOL
     if side not in SIDES:
         raise Rejected(UNSAFE)
@@ -118,6 +118,11 @@ def proposal(reader, funds, side, target):
 
     # 买卖双方仅容忍一档小偏差。价格向有利方向取整，保护向靠近当前标记价取整。
     price = rounded(edge * (1 + direction * D(".0005")), direction == Side.SHORT)
+    # 探索仍限制双边费率和相对预测基准的价格漂移。10 基点另作冻结对照。
+    if reference is not None and (
+        fee > D(".0005") or abs(mark - reference) > reference * D(".002")
+    ):
+        raise Rejected(UNSAFE)
     normal = rounded(mark * (1 - direction * D(".01")), direction == Side.LONG)
     backup = rounded(mark * (1 - direction * D(".02")), direction == Side.LONG)
     # 首档逐仓 USDT 线性合约估算，开仓及强平成本均向不利方向留出余量。

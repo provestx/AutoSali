@@ -28,7 +28,20 @@
             if let at = status.bills?.through {
               Text("模拟交易账单截至 " + DemoSessionStatus.eventTime(at) + "，支出为负。")
             }
-            if status.experiment == true, status.matchesExperiment, status.state == .running {
+            if status.threeMinute == true {
+              Text("北京时间 · ProvMO-3M 0.1.0 · 31 根完整分钟线")
+              if let next = status.nextThreeAt, status.state == .running {
+                Text("下次评估 " + DemoSessionStatus.beijingTime(next))
+              }
+              ForEach(status.threePoints ?? []) { point in
+                Text(point.instId + " · " + point.signal)
+                  .fontWeight(.medium).foregroundStyle(.primary)
+                if let t = point.targetStart, let end = point.targetEnd, let at = point.generatedAt {
+                  Text("预测生成 " + DemoSessionStatus.beijingTime(at))
+                  Text("目标 " + DemoSessionStatus.beijingTime(t) + " 至 " + DemoSessionStatus.beijingTime(end))
+                }
+              }
+            } else if status.experiment == true, status.matchesExperiment, status.state == .running {
               Text("北京时间 · 每 3 分钟评估 · ProvMO 0.1 预测 24 小时")
               if let point = status.assessment {
                 Text("本轮 " + DemoSessionStatus.beijingTime(point.assessedAt)
@@ -120,7 +133,7 @@
             }
             Text(
               status.protection?.verified == true
-                ? "已核对保护" : (status.experiment == true ? "请核对保护和退出回执" : "保护和退出条件待核实 · 不会自动平仓")
+                ? "已核对保护" : ((status.experiment == true || status.threeMinute == true) ? "请核对保护和退出回执" : "保护和退出条件待核实 · 不会自动平仓")
             )
             .font(.callout).foregroundStyle(.secondary)
           }
