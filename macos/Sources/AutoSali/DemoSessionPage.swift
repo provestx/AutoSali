@@ -591,8 +591,7 @@
         let feed = proposal.publicInput
           ? "预测和标签使用匿名公开成交线。只读，不连真实账户。模拟标记价偏离参考价超过 20 基点时不新增。"
           : "预测和标签使用官方模拟行情。"
-        let prior = proposal.status.reviewSha256 == DemoSessionStatus.trialReview
-        let trialTerms = prior ? DemoSessionStatus.trialTerms : DemoSessionStatus.dynamicTerms
+        let trialTerms = proposal.usesPreviousTrial ? DemoSessionStatus.trialTerms : DemoSessionStatus.dynamicTerms
         let terms = proposal.strictCost ? DemoSessionStatus.costTerms : trialTerms
         let review = proposal.rolling && proposal.costAware ? terms : proposal.rolling
           ? "每 180 秒按原策略复评，同向且风险、费用、盘口与保护合格才续持，最多十个窗口。反向、缺数或超时只减仓退出，核实平仓后再等新信号。"

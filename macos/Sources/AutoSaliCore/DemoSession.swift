@@ -911,6 +911,7 @@ public struct DemoSessionControls: Sendable {
     public let rolling: Bool
     public let notionalPercent: Int
     public var budget: String { status.targetSummary(notionalPercent, slots: strategy?.capacity ?? 3) }
+    public var usesPreviousTrial: Bool { status.reviewSha256 == DemoSessionStatus.trialReview }
     public var exitsOnly: Bool { status.resumeExits == true }
     public var exitStrategy: RunStrategy? { exitsOnly ? status.strategy : nil }
   }
@@ -1057,7 +1058,7 @@ public struct DemoSessionControls: Sendable {
     case .three:
       submittedRevision = status.revision
       if (proposal.rolling || proposal.publicInput) && !proposal.exitsOnly {
-        return .configuredThree(proposal.strategy, proposal.notionalPercent, proposal.rolling, proposal.publicInput, proposal.costAware, proposal.strictCost, previousTrial: proposal.status.reviewSha256 == DemoSessionStatus.trialReview)
+        return .configuredThree(proposal.strategy, proposal.notionalPercent, proposal.rolling, proposal.publicInput, proposal.costAware, proposal.strictCost, previousTrial: proposal.usesPreviousTrial)
       }
       if proposal.notionalPercent != 0 && !proposal.exitsOnly { return .sized(proposal.strategy, proposal.notionalPercent) }
       if let pick = proposal.strategy { return .catalog(pick) }
