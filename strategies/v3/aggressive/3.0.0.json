@@ -1,0 +1,1 @@
+{"comparisonBps":10,"engine":"autosali.direction.3m.v3","floorBps":0,"horizonSeconds":180,"id":"aggressive","longProbBps":5050,"maxAppExclusive":"0.6.0","maxPositions":5,"minApp":"0.5.16","schema":"autosali.strategy.v3","shortProbBps":4950,"version":"3.0.0"}
