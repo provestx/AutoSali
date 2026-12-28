@@ -342,6 +342,14 @@ extension DemoSessionTests {
       "sessionId": "demo", "revision": rev, "pending": false, "hasPosition": false,
       "orderAccess": false, "environment": "demo", "account": funds, "lastAccountAt": time,
     ]
+    for offset in [4276, -4276] {
+      let adjusted = try status(values.merging([
+        "serverOffsetMs": offset, "clockUncertaintyMs": 375, "lastAccountAt": time + offset
+      ]) { _, value in value })
+      XCTAssertTrue(adjusted.permitsThree(at: time))
+      XCTAssertFalse(adjusted.permitsThree(at: time - 1))
+      XCTAssertFalse(adjusted.permitsThree(at: time + 20_000))
+    }
     var controls = DemoSessionControls()
     controls.receive(try status(values), at: time)
     XCTAssertFalse(controls.allows(.three, at: time, modelReady: true))

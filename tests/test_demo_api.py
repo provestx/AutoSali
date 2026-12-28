@@ -142,7 +142,7 @@ def test_default_pause_verify_and_manual_start(exchange):
         assert not exchange.paths
         summary = api.verify()
         assert summary["environment"] == "demo" and summary["trade_permission"] is True
-        assert exchange.paths == ["public/time", "account/config", "account/balance"]
+        assert exchange.paths == ["public/time"] * 3 + ["account/config", "account/balance"]
         assert all(item not in str(summary) for item in (KEYS.key, KEYS.secret, KEYS.passphrase))
         with pytest.raises(DemoError, match="启动"):
             api.place(ENTRY)
@@ -243,7 +243,7 @@ def test_error_translation_and_no_fallback(exchange, code, status, kind):
         api.start()
     assert (error.value.kind, error.value.code, error.value.unknown) == (kind, code, False)
     assert KEYS.secret not in repr(error.value)
-    assert exchange.paths == ["public/time", "account/config"]
+    assert exchange.paths == ["public/time"] * 3 + ["account/config"]
 
 
 @pytest.mark.parametrize("field", ["uid", "key", "secret", "passphrase"])
@@ -266,7 +266,7 @@ def test_clock_and_redirect(exchange):
     with exchange.api() as api, pytest.raises(DemoError) as error:
         api.start()
     assert error.value.kind == "redirect"
-    assert exchange.paths == ["public/time", "public/time", "account/config"]
+    assert exchange.paths == ["public/time"] * 4 + ["account/config"]
 
 
 @pytest.mark.parametrize(
@@ -545,9 +545,9 @@ def test_lookup_is_read_only_then_bind_and_reverify_before_saving(exchange, keyc
         DemoAPI(LOOKUP, transport=exchange.transport)
     summary = demo_vault.save(LOOKUP)
     assert exchange.paths == [
-        "public/time",
+        *(["public/time"] * 3),
         "account/config",
-        "public/time",
+        *(["public/time"] * 3),
         "account/config",
         "account/balance",
     ]
@@ -577,7 +577,7 @@ def test_lookup_never_binds_unverified_or_subaccount_identity(exchange, keychain
     with pytest.raises(DemoError):
         demo_vault.save(LOOKUP)
     assert not keychain[1].set_password.called and not exchange.posts
-    assert exchange.paths == ["public/time", "account/config"]
+    assert exchange.paths == ["public/time"] * 3 + ["account/config"]
 
 
 def test_lookup_rejects_conflicting_environment_and_identity_change(exchange, keychain):

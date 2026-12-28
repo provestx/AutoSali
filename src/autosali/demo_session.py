@@ -81,13 +81,15 @@ class _Binding:
         return "fixture" if self.fixture else "okx_demo"
 
     def validate(self, proof):
+        trusted = type(self.api) is DemoAPI
+        instant = self.api.account_clock() if trusted else now_ms()
         if (
             proof.get("environment") != "demo"
             or proof.get("source") != self.source
             or proof.get("verified") is not True
             or proof.get("trade_permission") is not True
             or type(proof.get("at_ms")) is not int
-            or abs(proof["at_ms"] - now_ms()) >= 30_000
+            or abs(proof["at_ms"] - instant) >= (1000 if trusted else 30_000)
         ):
             raise Rejected("模拟盘来源、身份、时钟或权限不符")
 
@@ -145,7 +147,7 @@ class DemoSession:
         self._journal = None
         self._view = _empty()
         self._state = {}
-        self._offset = 0
+        self._fixture_offset = 0
         self._labels_after = 0
         self._bill_fault = None
         self._bill_retry = self._bill_failures = 0
@@ -170,6 +172,10 @@ class DemoSession:
 
     def snapshot(self) -> dict:
         view = deepcopy(self._view)
+        if self._binding and type(self._binding.api) is DemoAPI:
+            a = self._binding.api._reader.clock.anchor
+            if a:
+                view.update(serverOffsetMs=a.offset, clockUncertaintyMs=a.uncertainty)
         if self._rechecks is not None:
             view["readOnlyChecks"] = self._rechecks
         if self._recovery:
@@ -206,7 +212,7 @@ class DemoSession:
                 view["finishRemaining"] = sorted(book)
                 view["finishCount"] = self._state.get("finishCount", len(book))
                 view["finishElapsedMs"] = max(
-                    0, now_ms() - self._state.get("finishStartedAt", now_ms())
+                    0, self.timeline_ms() - self._state.get("finishStartedAt", self.timeline_ms())
                 )
                 view["finishImmediate"] = self._fast_finish and self._active.is_set()
                 view["finishIsolated"] = [
@@ -276,8 +282,16 @@ class DemoSession:
             view["canStart"] = view["canObserve"] = False
         return view
 
+    def timeline_ms(self):
+        binding = self._binding
+        if binding and type(binding.api) is DemoAPI:
+            return binding.api.timeline_ms()
+        return now_ms()
+
     def _now(self):
-        return now_ms() + self._offset
+        if self._binding and type(self._binding.api) is DemoAPI:
+            return self._binding.api.account_clock()
+        return now_ms() + self._fixture_offset
 
     def _save(self, *events: dict, leg=None, **changes):
         if leg is not None:
@@ -285,17 +299,25 @@ class DemoSession:
             changes = portfolio.change(self._state, leg, changes)
             if self._state.get("reviewSha256") == exploration.TRIAL_REVIEW:
                 changes.update(
-                    review.turnover(self._state, leg, changes["book"], self._capacity, now_ms())
+                    review.turnover(
+                        self._state, leg, changes["book"], self._capacity, self.timeline_ms()
+                    )
                 )
             elif self._state.get("reviewSha256") == exploration.DYNAMIC_REVIEW:
-                changes.update(review.settled_exit(self._state, leg, changes["book"], now_ms()))
+                changes.update(
+                    review.settled_exit(self._state, leg, changes["book"], self.timeline_ms())
+                )
             if cooldown:
                 changes["cooldowns"] = {
-                    **{k: v for k, v in self._state.get("cooldowns", {}).items() if v > now_ms()},
+                    **{
+                        k: v
+                        for k, v in self._state.get("cooldowns", {}).items()
+                        if v > self.timeline_ms()
+                    },
                     leg: cooldown,
                 }
         checkpoint = {**self._state, **changes}
-        at = now_ms()
+        at = self.timeline_ms()
         records = []
         for data in events:
             item = dict(data)
@@ -401,7 +423,7 @@ class DemoSession:
         previous = self._view.get("fault")
         if previous and previous.get("instId") != getattr(exc, "market_symbol", None):
             previous = None
-        row = fault.details(exc, stage, now_ms(), previous, pending=pending)
+        row = fault.details(exc, stage, self.timeline_ms(), previous, pending=pending)
         if (
             row["faultPending"]
             and self._view.get("threeMinute")
@@ -456,8 +478,10 @@ class DemoSession:
             self._stage = "recheck"
             proof = self._binding.api.verify()
             self._binding.validate(proof)
-            self._offset = proof["at_ms"] - now_ms()
-            if abs(self._offset) > 1000:
+            self._fixture_offset = (
+                0 if type(self._binding.api) is DemoAPI else proof["at_ms"] - now_ms()
+            )
+            if abs(self._fixture_offset) > 1000:
                 raise DemoError("clock", "校时失败")
         self._stage = "account"
         account = Account.read(self._binding.api, self._now, self._binding.source)
@@ -488,7 +512,7 @@ class DemoSession:
                         self._closing.clear()
                     events = []
                     if self._view.get("fault"):
-                        row = dict(self._view["fault"], faultRecovered=now_ms())
+                        row = dict(self._view["fault"], faultRecovered=self.timeline_ms())
                         self._view["fault"] = row
                         events.append(
                             {"kind": "error", "reason": "只读核验已恢复，未恢复执行授权。", **row}
@@ -498,8 +522,6 @@ class DemoSession:
                         "连续两次只读核验通过，执行仍暂停。",
                         *events,
                     )
-        if type(self._binding.api) is DemoAPI:
-            self._offset = self._binding.api.account_clock() - now_ms()
         self._stage = "receipt"
         return account
 
@@ -520,7 +542,7 @@ class DemoSession:
         if self._view.get("threeMinute"):
             # 标签读取没有执行权，绝不等待不受控的网络请求。
             try:
-                late = three.final_labels(self._binding.api, self._journal, now_ms())
+                late = three.final_labels(self._binding.api, self._journal, self.timeline_ms())
             except LostControl:
                 raise
             except (*INVALID_DATA, RuntimeError) as exc:
@@ -558,12 +580,14 @@ class DemoSession:
             self._journal.check()
             proof = binding.api.verify()
             binding.validate(proof)
-            self._offset = proof["at_ms"] - now_ms()
+            self._fixture_offset = (
+                0 if type(self._binding.api) is DemoAPI else proof["at_ms"] - now_ms()
+            )
             self._active.set()
             if cancelled.is_set():
                 return self.pause()
             if not self._view["startedAt"]:
-                self._view.update(startedAt=now_ms(), series=[])
+                self._view.update(startedAt=self.timeline_ms(), series=[])
             self._view.update(model=MODEL if include_model else None, verifiedAt=proof["at_ms"])
             self._status("observing", "运行中，仅观察模拟专户。等待适用的模型和信号。")
             if include_model and self._view["decisions"]:
@@ -596,25 +620,21 @@ class DemoSession:
                 return self.snapshot()
             proof = binding.api.start()
             binding.validate(proof)
-            self._offset = proof["at_ms"] - now_ms()
-            if abs(self._offset) > 1000:
-                binding.api.pause()
-                raise DemoError("clock", "模拟实验时钟未核实")
             self._binding = replace(binding, executor=binding.api, experiment=True)
             self._active.set()
             if cancelled.is_set():
                 return self.pause()
             if not self._view["startedAt"]:
-                self._view.update(startedAt=now_ms(), series=[], decisions=[])
+                self._view.update(startedAt=self.timeline_ms(), series=[], decisions=[])
             self._assess_at = 0
-            self._labels_after = now_ms() + 60_000
+            self._labels_after = self.timeline_ms() + 60_000
             self._view.update(
                 model=MODEL,
                 verifiedAt=proof["at_ms"],
                 experiment=True,
                 experimentStatus="正在回读已确认行情，启动不强制成交。",
                 assessment=None,
-                nextTargetAt=xp.target(now_ms()),
+                nextTargetAt=xp.target(self.timeline_ms()),
             )
             self._status("running", "已确认仅使用模拟虚拟资金。立即评估，未满足日频条件不下单。")
             return self.tick()
@@ -727,16 +747,12 @@ class DemoSession:
                 else binding.api.start(strategy=frozen)
             )
             binding.validate(proof)
-            self._offset = proof["at_ms"] - now_ms()
-            if abs(self._offset) > 1000:
-                binding.api.pause()
-                raise DemoError("clock", "模拟实验时钟未核实")
             self._binding = replace(binding, executor=binding.api, experiment=True)
             self._active.set()
             if cancelled.is_set() or self._closing.is_set():
                 return self.pause()
             if not self._view["startedAt"]:
-                self._view.update(startedAt=now_ms(), series=[], decisions=[])
+                self._view.update(startedAt=self.timeline_ms(), series=[], decisions=[])
             self._strategy = frozen
             if not resume:
                 self._journal.feature = feature
@@ -775,7 +791,7 @@ class DemoSession:
 
     def _three_step(self, account):
         self._stage = "market"
-        at = now_ms()
+        at = self.timeline_ms()
 
         def active():
             return self._active.is_set() and not self._closing.is_set()
@@ -853,7 +869,7 @@ class DemoSession:
         )
         self._view["publicFilters"] = scan.public_skips
         rows, events, qualified = [], [], []
-        started = now_ms()
+        started = self.timeline_ms()
         batch = market.BATCH
         anchor = started // three.BAR * three.BAR
         # 同一批次用同一个已闭合分钟锚点。接近边界时仅推迟扫描，不阻塞保护/收尾。
@@ -881,7 +897,7 @@ class DemoSession:
         # 已核实上笔终态后先检查同轮候选，避免后续行情请求耗尽有效入场窗口。
         while not scan.waiting and not scan.done and scan.queue and active() and len(rows) < batch:
             stamp = started
-            current = now_ms()
+            current = self.timeline_ms()
             if (
                 current - scan.at >= market.WINDOW_MS
                 or current >= anchor + three.BAR
@@ -909,7 +925,7 @@ class DemoSession:
             if (
                 retry
                 and symbol not in scan.retried
-                and now_ms() - scan.at + 3000 < market.WINDOW_MS
+                and self.timeline_ms() - scan.at + 3000 < market.WINDOW_MS
             ):
                 # 每个币每轮至多重新排队一次。丢弃旧窗口，不复用旧时刻、不补未来数据。
                 scan.retried.add(symbol)
@@ -1001,7 +1017,7 @@ class DemoSession:
                 for x in rows
             )
         ):
-            recovered = dict(current_fault, faultRecovered=now_ms())
+            recovered = dict(current_fault, faultRecovered=self.timeline_ms())
             self._view["fault"] = recovered
             events.append({"kind": "error", "reason": "对应行情读取已恢复。", **recovered})
         events.extend(scan.progress(rows))
@@ -1028,7 +1044,7 @@ class DemoSession:
                 reason = "已暂停或收尾，不再入场。"
             elif self._review:
                 reason = "原回执或余仓出现异常，仅管理已有仓位。请复核后重新确认。"
-            elif now_ms() >= row["targetStart"] + three.BAR:
+            elif self.timeline_ms() >= row["targetStart"] + three.BAR:
                 reason = "入场时间窗已过，未提交。"
             elif symbol in self._state.get("book", {}):
                 reason = "本币已有仓位或在途委托，不加仓。"
@@ -1085,8 +1101,8 @@ class DemoSession:
                     "scanAt": scan.at,
                 }
             )
-        if not scan.done and (not scan.queue or now_ms() - scan.at >= market.WINDOW_MS):
-            scan.done = now_ms()
+        if not scan.done and (not scan.queue or self.timeline_ms() - scan.at >= market.WINDOW_MS):
+            scan.done = self.timeline_ms()
             if scan.queue:
                 self._save(*scan.groups("pending", scan.queue))
         if candidates or scan.done:
@@ -1202,13 +1218,13 @@ class DemoSession:
             and previous["faultEndpoint"]
             in ("BOOK", "MARK", "LEVERAGE", "TIERS", "FEES", "PUBLIC", "PRODUCTS")
         ):
-            recovered = dict(previous, faultRecovered=now_ms())
+            recovered = dict(previous, faultRecovered=self.timeline_ms())
             self._view["fault"] = recovered
             self._save({"kind": "error", "reason": "原合约盘口与风险复核已通过。", **recovered})
         if (
             not self._active.is_set()
             or self._closing.is_set()
-            or max(now_ms(), self._now()) >= t + three.BAR
+            or max(self.timeline_ms(), self._now()) >= t + three.BAR
         ):
             return "已暂停或信号过期，不提交。"
         pending = intent(
@@ -1222,7 +1238,7 @@ class DemoSession:
             **self._binding.api.sizing,
             quote_ms=quote,
             exitBlocked=False,
-            cooldown=now_ms() + three.STEP,
+            cooldown=self.timeline_ms() + three.STEP,
             leverage=order.leverage,
             face=amount(order.signal.instrument.contract_value),
             reserve=pending["reserve"],
@@ -1242,7 +1258,7 @@ class DemoSession:
             self.request_pause()
 
     def _assess(self, account):
-        at = now_ms()
+        at = self.timeline_ms()
 
         def active():
             return self._active.is_set() and not self._closing.is_set()
@@ -1260,7 +1276,6 @@ class DemoSession:
             holding=self._state["holding"],
             plan=self._plan,
             active=active,
-            offset=self._offset,
             on_fault=self._fault,
         )
         if not active():
@@ -1277,7 +1292,7 @@ class DemoSession:
 
     def _experiment_step(self, account):
         self._stage = "model"
-        at = now_ms()
+        at = self.timeline_ms()
         if self._closing.is_set() or not self._active.is_set():
             return
         plan = self._plan
@@ -1338,7 +1353,7 @@ class DemoSession:
         self._retry_at = at + 60_000
         try:
             rows, received = self._binding.api.experiment_hours(t)
-            signal, extra = xp.predict(self._home or data_home(), rows, received)
+            signal, extra = xp.predict(self._home or data_home(), rows, received, clock=self._now)
         except DemoError:
             raise
         except INVALID_DATA as exc:
@@ -1348,7 +1363,7 @@ class DemoSession:
         if (
             signal.at_ms != t
             or extra["forecastKeySha256"] != key
-            or not received <= extra["generatedAt"] <= now_ms() < t
+            or not received <= extra["generatedAt"] <= self.timeline_ms() < t
             or self._now() >= t
             or not self._active.is_set()
             or self._closing.is_set()
@@ -1383,7 +1398,7 @@ class DemoSession:
         self._save(event)
         # 只有零点前已经同步提交的本次会话记录可触发下一阶段，不从检查点重建意图。
         if (
-            max(now_ms(), self._now()) >= t
+            max(self.timeline_ms(), self._now()) >= t
             or self._view["decisions"][0]["predictionKind"] != "prospective"
             or not self._active.is_set()
             or self._closing.is_set()
@@ -1417,7 +1432,7 @@ class DemoSession:
                 and self._binding.experiment
                 and self._active.is_set()
             )
-            self._state.setdefault("finishStartedAt", now_ms())
+            self._state.setdefault("finishStartedAt", self.timeline_ms())
             self._state.setdefault("finishCount", len(self._state.get("book", {})))
             self._state["finishing"] = True
             if self._recovery and not self._state.get("book"):
@@ -1506,7 +1521,7 @@ class DemoSession:
                     restored = self._journal.resume_flat(
                         (exploration.CONTRACT, *exploration.CATALOGS),
                         three.MODEL,
-                        now_ms(),
+                        self.timeline_ms(),
                         portfolio=True,
                     )
                     if not restored:
@@ -1515,10 +1530,10 @@ class DemoSession:
                 elif previous and previous.get("finishing"):
                     if model is not None:
                         raise Rejected("原场次正在收尾，只可验证连接。")
-                    restored = self._journal.resume_closing(now_ms())
+                    restored = self._journal.resume_closing(self.timeline_ms())
                     if previous.get("strategyRecord"):
                         restored = self._journal.resume_flat(
-                            exploration.CATALOGS, three.MODEL, now_ms(), portfolio=True
+                            exploration.CATALOGS, three.MODEL, self.timeline_ms(), portfolio=True
                         )
                         if not restored:
                             raise Rejected("原组合收尾记录未核实")
@@ -1543,12 +1558,14 @@ class DemoSession:
                         )
                     )
                 ):
-                    restored = self._journal.resume_flat(xp.CONTRACT, MODEL, now_ms())
+                    restored = self._journal.resume_flat(xp.CONTRACT, MODEL, self.timeline_ms())
                     if restored:
-                        restored["nextTargetAt"] = xp.target(now_ms())
+                        restored["nextTargetAt"] = xp.target(self.timeline_ms())
                     else:
                         restored = self._journal.resume_flat(
-                            (exploration.CONTRACT, *exploration.CATALOGS), three.MODEL, now_ms()
+                            (exploration.CONTRACT, *exploration.CATALOGS),
+                            three.MODEL,
+                            self.timeline_ms(),
                         )
                         if restored:
                             restored.update(experiment=False, threeMinute=True)
@@ -1625,7 +1642,9 @@ class DemoSession:
                     binding.validate(proof)
                 if not self._active.is_set():
                     return self.pause()
-                self._offset = proof["at_ms"] - now_ms()
+                self._fixture_offset = (
+                    0 if type(self._binding.api) is DemoAPI else proof["at_ms"] - now_ms()
+                )
                 self._view = {
                     **self._view,
                     "source": binding.source,
@@ -1646,7 +1665,7 @@ class DemoSession:
                 raise
             except Exception as exc:  # noqa: BLE001  只输出分类，启动失败须释放资源。
                 row = getattr(exc, "session_fault", None) or fault.details(
-                    exc, self._stage, now_ms()
+                    exc, self._stage, self.timeline_ms()
                 )
                 self._view = {
                     **self._view,
@@ -1739,7 +1758,7 @@ class DemoSession:
             return
         view["bills"] = bills
         if self._bill_fault:
-            row = dict(self._bill_fault, faultRecovered=now_ms())
+            row = dict(self._bill_fault, faultRecovered=self.timeline_ms())
             row.pop("faultRetryAt", None)
             if view.get("fault") == self._bill_fault:
                 view["fault"] = row
@@ -1792,7 +1811,7 @@ class DemoSession:
             protection = None
         self._view = {**self._view, "protection": protection}
         if not self._binding.executor or self._binding.experiment:
-            sampled = now_ms()
+            sampled = self.timeline_ms()
             self._track(current, sampled)
             bills = self._view.get("bills") or {}
             change = self._view.get("change") or {}
@@ -2110,7 +2129,7 @@ class DemoSession:
                 and not previous.get("faultRecovered")
                 and previous["faultKind"] in fault.TRANSIENT | {"not_found"}
             ):
-                recovered = dict(previous, faultRecovered=now_ms())
+                recovered = dict(previous, faultRecovered=self.timeline_ms())
                 self._view["fault"] = recovered
                 events.append(
                     {"kind": "error", "reason": "原保护单及逐笔成交已核清。", **recovered}
@@ -2310,7 +2329,7 @@ class DemoSession:
                 )
             ):
                 raise Rejected("原会话状态有变，不能恢复执行")
-            retry.update(manual=False, failures=0, checks=0, started=now_ms())
+            retry.update(manual=False, failures=0, checks=0, started=self.timeline_ms())
             self._active.set()
             self._status("recovering", "已确认重新复核，连续两次核实前禁止提交。")
             return self.tick()
@@ -2342,7 +2361,7 @@ class DemoSession:
                 "generation": generation,
                 "binding": self._binding,
                 "session": self._journal.session_id,
-                "started": now_ms(),
+                "started": self.timeline_ms(),
                 "failures": 0,
                 "checks": 0,
             }
@@ -2352,7 +2371,7 @@ class DemoSession:
         retry = self._recovery
         retry["checks"] = 0
         retry["failures"] += 1
-        expired = retry["failures"] > 12 or not 0 <= now_ms() - retry["started"] <= 90000
+        expired = retry["failures"] > 12 or not 0 <= self.timeline_ms() - retry["started"] <= 90000
         self._view.update(
             verified=False,
             account=None,
@@ -2421,7 +2440,7 @@ class DemoSession:
         self._stage = "recheck"
         retry = self._recovery
         self._journal.check()
-        if not 0 <= now_ms() - retry["started"] <= 90000:
+        if not 0 <= self.timeline_ms() - retry["started"] <= 90000:
             self._await_confirmation()
         if (
             (not self._active.is_set() and not retry.get("manual"))
@@ -2495,7 +2514,7 @@ class DemoSession:
         if not self._binding.api.release_writes(retry["generation"], self._strategy, closing):
             lock("recheck_auth")
         self._recovery = None
-        row = dict(self._view["fault"], faultRecovered=now_ms())
+        row = dict(self._view["fault"], faultRecovered=self.timeline_ms())
         self._view.update(verified=True, fault=row)
         reason = (
             "连续两次对账通过，仅继续收尾。"
@@ -2537,7 +2556,7 @@ class DemoSession:
                 self._proofs[key] = exc.reserved_qty
             # 每个原号独立记账，避免一次核验成功消除别的未决或硬锁。
             previous = self._receipt_faults.get(key)
-            row = fault.details(exc, "receipt", now_ms(), previous, pending=True)
+            row = fault.details(exc, "receipt", self.timeline_ms(), previous, pending=True)
             self._receipt_faults[key] = row
             if row["faultCount"] in (1, 3) or row["faultCount"] % 10 == 0:
                 self._save({"kind": "error", "instId": symbol, "reason": fault.message(row), **row})
@@ -2561,7 +2580,7 @@ class DemoSession:
                 prior = self._receipt_faults.get(pending["body"]["clOrdId"])
                 if self._fast_finish and prior and not self._recovery:
                     wait = min(8000, 500 * 2 ** min(4, prior["faultCount"] - 1))
-                    if 0 <= now_ms() - prior["faultLast"] < wait:
+                    if 0 <= self.timeline_ms() - prior["faultLast"] < wait:
                         continue
                 due[symbol] = pending
         batch = self._fast_finish and due and self._closing.is_set()
@@ -2653,7 +2672,9 @@ class DemoSession:
             held = current.get("holding")
             if not (scope.covered(held, self._now()) if held else scope.flat()):
                 continue
-            row = dict(self._receipt_faults.pop(p["body"]["clOrdId"]), faultRecovered=now_ms())
+            row = dict(
+                self._receipt_faults.pop(p["body"]["clOrdId"]), faultRecovered=self.timeline_ms()
+            )
             self._save(
                 {
                     "kind": "error",
@@ -2738,7 +2759,7 @@ class DemoSession:
                 model = three.load(self._home or data_home())
             except INVALID_DATA as exc:
                 self._fault(exc, "model")
-        recent, due = self._journal.three_history(now_ms())
+        recent, due = self._journal.three_history(self.timeline_ms())
         for symbol in symbols:
             if not self._active.is_set():
                 return
@@ -2776,7 +2797,7 @@ class DemoSession:
             ):
                 code = "stale"
             next_at = held["exitAt"] + three.STEP if code == "renew" else None
-            stamp = now_ms()
+            stamp = self.timeline_ms()
             count = leg.get("extensions", 0) + int(code == "renew")
             event = dict(
                 kind="risk",
@@ -3062,7 +3083,7 @@ class DemoSession:
             },
             exitBlocked=True,
             **(
-                {"cooldown": now_ms() + three.BAR}
+                {"cooldown": self.timeline_ms() + three.BAR}
                 if self._state.get("reviewSha256") not in (None, exploration.DYNAMIC_REVIEW)
                 else {}
             ),
@@ -3112,9 +3133,9 @@ class DemoSession:
                             return self.snapshot()
                         if not self._view["decisions"]:
                             self._decide(account)
-                        elif not self._binding.fixture and now_ms() >= self._labels_after:
+                        elif not self._binding.fixture and self.timeline_ms() >= self._labels_after:
                             # 只在无执行权限、无在途任务时回补公开标签，避免延误保护核验。
-                            self._labels_after = now_ms() + 300_000
+                            self._labels_after = self.timeline_ms() + 300_000
                             mature_labels(self._conn)
                     elif not account.flat():
                         self._block("模拟专户存在未认领的持仓、挂单或策略单，已暂停新增")
@@ -3129,7 +3150,9 @@ class DemoSession:
                 if self._binding and self._binding.experiment:
                     self._assess(account)
             except (psycopg.Error, LostControl) as exc:
-                row = fault.details(exc, self._stage, now_ms(), pending=self._view["pending"])
+                row = fault.details(
+                    exc, self._stage, self.timeline_ms(), pending=self._view["pending"]
+                )
                 self._deferred_fault = (self._journal.session_id, row)
                 self.request_pause()
                 self._view = {
@@ -3233,7 +3256,7 @@ class DemoSession:
                     raise Rejected("尚有待核实委托或余仓，已暂停新增，不能结案")
                 message = "模拟会话已结束"
                 if self._fast_finish:
-                    elapsed = max(0, now_ms() - self._state["finishStartedAt"])
+                    elapsed = max(0, self.timeline_ms() - self._state["finishStartedAt"])
                     message += f" · 收尾用时 {elapsed} 毫秒，空仓与委托已核清。"
                 self._status("ended", message)
                 self._release()
@@ -3250,7 +3273,7 @@ class DemoSession:
         self._scan = None
         self._last_scan.clear()
         self._binding = self._journal = None
-        self._offset = 0
+        self._fixture_offset = 0
         self._stack.close()
         self._model_locked = False
 

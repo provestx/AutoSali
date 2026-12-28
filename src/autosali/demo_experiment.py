@@ -1,9 +1,11 @@
 """ProvMO 同权重虚拟实验。固定用途与独立本机推理器，不装载外部代码或历史目标。"""
 
 import json
+import os
 import re
 import subprocess
 import sys
+import time
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -138,24 +140,37 @@ def _window(req, start, t, schema):
 
 
 def _infer(home, req):
-    start = now_ms()
+    # 子进程与父进程共用同一台机器的单调轴。时钟不进入模型输入或外部控制协议。
+    base = os.environ.get("AUTOSALI_WORKER_UTC")
+
+    def instant():
+        if base is None:
+            return now_ms()
+        at = int(base) + time.monotonic_ns() // 1_000_000
+        require(abs(at - now_ms()) < 30000)
+        return at
+
+    start = instant()
     shadow = req.get("schema") == SHADOW["schema"]
     t, closes, digest = (_shadow_inputs if shadow else _inputs)(req, start)
     key = shadow_key(t) if shadow else forecast_key(t)
     p = probability(_weights(home), [float(x) for x in closes])
-    end = now_ms()
+    end = instant()
     require(start <= end < t and type(p) is float and 0 <= p <= 1)
     return {"generated": end, "t": t, "key": key, "request": digest, "p": p}
 
 
-def _run(home, req):
+def _run(home, req, clock=None):
     try:
         raw = encoded(req)
         require(len(raw) <= 32768)
+        env = {"AUTOSALI_ENV": "demo"}
+        if clock is not None:
+            env["AUTOSALI_WORKER_UTC"] = str(clock() - time.monotonic_ns() // 1_000_000)
         result = subprocess.run(
             [sys.executable, "-I", "-B", "-m", "autosali.demo_experiment", str(home)],
             cwd=home,
-            env={"AUTOSALI_ENV": "demo"},
+            env=env,
             input=raw,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
@@ -172,15 +187,16 @@ def check_model(home):
     require(_run(home, None) == {"contract": CONTRACT, "model": WEIGHTS, "release": PIN})
 
 
-def shadow_prediction(home, rows, received, *, fixture):
+def shadow_prediction(home, rows, received, *, fixture, clock=None):
     """仅生成隔离的风险观察记录，不构造可执行 Forecast 或正式预测记录。"""
     req = {**SHADOW, "candles": rows, "received_utc_ms": received}
-    start = now_ms()
+    clock = clock or now_ms
+    start = clock()
     t, closes, digest = _shadow_inputs(req, start)
-    output = _run(home, req)
+    output = _run(home, req, clock)
     p, generated = output["p"], output["generated"]
     require(output["t"] == t and output["key"] == shadow_key(t) and output["request"] == digest)
-    require(type(generated) is int and start <= generated <= now_ms() < t)
+    require(type(generated) is int and start <= generated <= clock() < t)
     require(type(p) is float and 0 <= p <= 1)
     return {
         "kind": "risk",
@@ -211,17 +227,18 @@ def shadow_prediction(home, rows, received, *, fixture):
     }
 
 
-def predict(home, rows, received):
+def predict(home, rows, received, *, clock=None):
     # 调用方只传适配器刚收到的成交 K 线，命令行与控制协议不接收任何行情或时钟。
     req = {**FIXED, "candles": rows, "received_utc_ms": received}
-    start = now_ms()
+    clock = clock or now_ms
+    start = clock()
     t, closes, digest = _inputs(req, start)
-    output = _run(home, req)
+    output = _run(home, req, clock)
     p, generated = output["p"], output["generated"]
     require(output["t"] == t and output["key"] == forecast_key(t) and output["request"] == digest)
     require(
         type(generated) is int
-        and start <= generated <= now_ms() < t
+        and start <= generated <= clock() < t
         and type(p) is float
         and 0 <= p <= 1
     )

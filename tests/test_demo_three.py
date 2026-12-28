@@ -305,7 +305,12 @@ def test_three_rejection_and_no_retry(pg_db, clock, signals, exchange, monkeypat
     elif failure == "short":
         monkeypatch.setattr(three, "score", lambda *a: (0.39, -0.5))
     else:
-        monkeypatch.setattr(three, "now_ms", lambda: clock[0] + 60000)
+
+        def late(*_):
+            clock[0] += 60000
+            return 0.62, 1.5
+
+        monkeypatch.setattr(three, "score", late)
     with closing(runtime.DemoSession(pg_db[0], KEYS)) as s:
         s.connect()
         view = s.three_minute(Event())

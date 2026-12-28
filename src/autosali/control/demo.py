@@ -143,7 +143,7 @@ class DemoController:
             view.get("recoveryChecks") is None
             and stamp
             and view["state"] != "ended"
-            and not 0 <= now_ms() - stamp < STALE
+            and not 0 <= self.session.timeline_ms() - stamp < STALE
         ):
             view.update(
                 verified=False,
@@ -503,10 +503,17 @@ class DemoController:
                             and self.view["state"] == "running"
                         ):
                             delay = min(
-                                delay, max(0.1, (self.view["nextThreeAt"] - now_ms()) / 1000)
+                                delay,
+                                max(
+                                    0.1,
+                                    (self.view["nextThreeAt"] - self.session.timeline_ms()) / 1000,
+                                ),
                             )
                         if delay and point and self.view["state"] == "running":
-                            delay = min(delay, max(0.1, (point["nextAt"] - now_ms()) / 1000))
+                            delay = min(
+                                delay,
+                                max(0.1, (point["nextAt"] - self.session.timeline_ms()) / 1000),
+                            )
                         checks = self.view.get("recoveryChecks", self.view.get("readOnlyChecks"))
                         if delay and checks is not None:
                             count = (self.view.get("fault") or {}).get("faultCount", 1)

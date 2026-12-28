@@ -253,7 +253,7 @@ def assess(api, model, symbol, at, prior, fixture, *, due=(), extrapolate=False,
         c, v = window(rows, t)
         ready = time.time_ns(), time.monotonic_ns()
         p, r = score(model, t, c, v)
-        generated = now_ms()
+        generated = getattr(api, "account_clock", now_ms)()
         require(t <= at <= received <= generated < t + BAR)
     except (Rejected, ValueError, TypeError, ArithmeticError, KeyError, OSError) as exc:
         if isinstance(exc, DemoError) and exc.kind not in {
@@ -356,11 +356,12 @@ def closing_labels(api, journal, at, *, pending=None, on_fault=None, deadline=No
         return
     if pending is None:
         _, pending = journal.three_history(at)
+    instant = getattr(api, "account_clock", now_ms)
     reads = 0
     for symbol, due in list(pending.items()):
         if not any(p["targetEnd"] <= t for p in due):
             continue
-        if now_ms() - at > 2000 or reads >= 8 or (deadline and monotonic() >= deadline):
+        if instant() - at > 2000 or reads >= 8 or (deadline and monotonic() >= deadline):
             break
         reads += 1
         pending.pop(symbol)
@@ -368,7 +369,7 @@ def closing_labels(api, journal, at, *, pending=None, on_fault=None, deadline=No
         try:
             rows, received = api.research_minutes(symbol, t)
             c, _ = window(rows, t)
-            require(t <= at <= received <= now_ms() < t + BAR)
+            require(t <= at <= received <= instant() < t + BAR)
         except (Rejected, OSError, ValueError, TypeError, ArithmeticError) as exc:
             if (
                 isinstance(exc, DemoError)

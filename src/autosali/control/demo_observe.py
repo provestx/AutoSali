@@ -646,7 +646,7 @@ def _export(conn, sid, cursor, at):
     return research.export_page(conn, rows, through, cutoff, more)
 
 
-def observe(conn, req: dict) -> dict:
+def observe(conn, req: dict, *, clock=None) -> dict:
     """只响应 demoObserve。筛选只作用于时间线，概览和资金图始终来自选中会话。"""
     timeline = req.get("timeline", False)
     sid, kind, trace = req.get("sessionId"), req.get("kind"), req.get("decisionId")
@@ -680,7 +680,7 @@ def observe(conn, req: dict) -> dict:
     with conn.transaction():
         conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         conn.execute("SET LOCAL statement_timeout='1500ms'")
-        at = now_ms()
+        at = (clock or now_ms)()
         sessions = [] if daily else _sessions(conn, at)
         result = {
             "schema": 1,
