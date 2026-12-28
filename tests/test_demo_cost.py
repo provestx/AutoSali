@@ -221,3 +221,26 @@ def test_session_symbols(problem):
     assert D(fill["fillNet"]) == D("-.4") and D(fill["actualFeeBps"]) == 10
     assert "本笔净额" in demo_observe._event(1, start + 12, fill)["detail"]
     assert D(fill_metrics(fills[-2], "1")["actualFeeBps"]) == -1
+
+
+def test_cooling_is_local_and_requires_new_signal():
+    state = {"reviewSha256": strategy.TRIAL_REVIEW, "book": {BTC: {"holding": {"net": "-1"}}}}
+    t = 1000000
+    assert not policy.turnover(state, BTC, state["book"], 1, t)
+    state.update(policy.turnover(state, BTC, {}, 1, t))
+    state.update(book={})
+    assert state["restUntil"] == {BTC: t + policy.REST}
+    assert policy.trial_gate(state, 1, BTC, t + 180000, True) == policy.WAIT_SYMBOL
+    assert policy.trial_gate(state, 1, ETH, t, True) == policy.WAIT_SEAT
+    assert policy.trial_gate(state, 1, ETH, t + 180000, False) == policy.WAIT_COST
+    assert policy.trial_gate(state, 1, ETH, t + 180000, True) is None
+    assert policy.trial_gate(state, 2, ETH, t + 180000, False) is None
+    assert policy.trial_gate(state, 1, BTC, t + 360000, False) is None
+    assert policy.turnover(state, ETH, {ETH: {"holding": {"net": "1"}}}, 1, t + 180000) == {
+        "closedSeats": [],
+        "restUntil": state["restUntil"],
+    }
+    assert not policy.turnover(state, ETH, {ETH: {"pending": True}}, 1, t + 180000)
+    pending = {"closedSeats": [t, t + 180000], "book": {BTC: {"pending": True}}}
+    assert policy.trial_gate(pending, 2, ETH, t + 180000, True) == policy.WAIT_SEAT
+    assert policy.trial_gate(pending, 2, ETH, t + 240000, True) is None

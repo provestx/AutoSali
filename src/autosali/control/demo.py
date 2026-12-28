@@ -397,7 +397,8 @@ class DemoController:
                     identity=pick,
                     target_percent=target,
                     rolling=bool(rolling),
-                    cost_aware=rolling == demo_three_strategy.COST_REVIEW,
+                    cost_aware=rolling in demo_three_strategy.COST_POLICIES,
+                    trial=rolling == demo_three_strategy.TRIAL_REVIEW,
                     public_input=public_input,
                 )
             return self.session.three_minute(self.cancelled, identity=keys)

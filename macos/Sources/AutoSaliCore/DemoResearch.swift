@@ -132,7 +132,7 @@ public enum DemoResearch {
       guard source == (live ? "okx_public" : "okx_demo"),
         event["dataSource"] as? String == (live ? "okx_anonymous_trade_candles_1m" : "okx_public_history_candles_1m") else { return false }
     }
-    if let policy = event["reviewSha256"], ![DemoSessionStatus.reviewContract,DemoSessionStatus.legacyReview].contains(policy as? String ?? "") { return false }
+    if let policy = event["reviewSha256"], ![DemoSessionStatus.trialReview,DemoSessionStatus.reviewContract,DemoSessionStatus.legacyReview].contains(policy as? String ?? "") { return false }
     if let code = event["reviewCode"] {
       let codes = ["renew","reverse","flat","input","stale","limit","risk","market","cost","depth","stop","finish","recovery",
         "manual","unknown_order","pending_order","position_set","open_orders","protection_count","seat_cap","leg_issue","position_size","entry_price","protection","risk_cap","gross_cap","margin_cap","available","risk_data"]

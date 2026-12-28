@@ -350,6 +350,17 @@ extension DemoSessionTests {
     let rolling = try XCTUnwrap(controls.confirming)
     XCTAssertTrue(rolling.rolling)
     XCTAssertTrue(rolling.costAware)
+    XCTAssertFalse(rolling.strictCost)
+    XCTAssertEqual(DemoSessionStatus.trialReview, "d3a19c2cb31e04d83ece3067ec8e091bd8b59f92c0978ac942d8675ad4716897")
+    var strict = controls
+    strict.strictCost = true
+    XCTAssertNil(strict.confirm(rolling, at: time, modelReady: false))
+    strict.prepare(.three, at: time, modelReady: false)
+    let strictChoice = try XCTUnwrap(strict.confirming)
+    let strictRequest = try XCTUnwrap(strict.confirm(strictChoice, at: time, modelReady: false))
+    let strictData = try strictRequest.encode(revision: rev)
+    let strictBody = try XCTUnwrap(JSONSerialization.jsonObject(with: strictData) as? [String: Any])
+    XCTAssertEqual(strictBody["reviewSha256"] as? String, DemoSessionStatus.reviewContract)
     var legacy = controls
     legacy.costAware = false
     XCTAssertNil(legacy.confirm(rolling, at: time, modelReady: false))
@@ -365,7 +376,7 @@ extension DemoSessionTests {
     XCTAssertNil(fixed.confirm(rolling, at: time, modelReady: false))
     let continual = try XCTUnwrap(controls.confirm(rolling, at: time, modelReady: false))
     let options = try XCTUnwrap(JSONSerialization.jsonObject(with: continual.encode(revision: rev)) as? [String: Any])
-    XCTAssertEqual(options["reviewSha256"] as? String, DemoSessionStatus.reviewContract)
+    XCTAssertEqual(options["reviewSha256"] as? String, DemoSessionStatus.trialReview)
     controls = fixed
     var sizing = controls
     sizing.notionalPercent = 15
@@ -720,7 +731,7 @@ extension DemoSessionTests {
       let body = try XCTUnwrap(JSONSerialization.jsonObject(with: cmd.encode(revision: revision)) as? [String: Any])
       if maximum == 5 {
         XCTAssertEqual(body["featureSha256"] as? String, DemoSessionStatus.publicContract)
-        XCTAssertEqual(body["reviewSha256"] as? String, DemoSessionStatus.reviewContract)
+        XCTAssertEqual(body["reviewSha256"] as? String, DemoSessionStatus.trialReview)
         XCTAssertEqual(body["notionalPercent"] as? Int, 25)
       }
       XCTAssertEqual(body["strategyVersion"] as? String, version)

@@ -272,8 +272,13 @@
             if model.demo.rolling {
               Toggle("成本感知 · 抑制频繁换仓", isOn: $model.demo.costAware)
                 .accessibilityIdentifier("demo.costAware")
+              if model.demo.costAware {
+                Toggle("严格成本筛选 · 每次开仓都须覆盖预计费用", isOn: $model.demo.strictCost)
+                  .accessibilityIdentifier("demo.strictCost")
+              }
             }
-            Text(model.demo.rolling ? (model.demo.costAware ? DemoSessionStatus.costTerms : "仅同向达标续持，最多 10 个窗口。") : "每个预测窗口到期只减仓退出。")
+            let terms = model.demo.strictCost ? DemoSessionStatus.costTerms : DemoSessionStatus.trialTerms
+            Text(model.demo.rolling ? (model.demo.costAware ? terms : "仅同向达标续持，最多 10 个窗口。") : "每个预测窗口到期只减仓退出。")
               .font(.callout).foregroundStyle(.secondary)
             budgetPicker
             Toggle(
@@ -586,7 +591,8 @@
         let feed = proposal.publicInput
           ? "预测和标签使用匿名公开成交线。只读，不连真实账户。模拟标记价偏离参考价超过 20 基点时不新增。"
           : "预测和标签使用官方模拟行情。"
-        let review = proposal.rolling && proposal.costAware ? DemoSessionStatus.costTerms : proposal.rolling
+        let terms = proposal.strictCost ? DemoSessionStatus.costTerms : DemoSessionStatus.trialTerms
+        let review = proposal.rolling && proposal.costAware ? terms : proposal.rolling
           ? "每 180 秒按原策略复评，同向且风险、费用、盘口与保护合格才续持，最多十个窗口。反向、缺数或超时只减仓退出，核实平仓后再等新信号。"
           : "目标到期只减仓退出。"
         let full = proposal.notionalPercent == DemoSessionStatus.fullBudgetChoice

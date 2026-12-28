@@ -361,7 +361,7 @@ def record(conn, key, at, row, cutoff, through=None):
         if row["reviewSha256"] not in exploration.REVIEWS:
             raise Rejected("续持契约异常")
         event["reviewSha256"] = row["reviewSha256"]
-        if row["reviewSha256"] == exploration.COST_REVIEW and kind == "risk":
+        if row["reviewSha256"] in exploration.COST_POLICIES and kind == "risk":
             for field in demo_review.COST_FIELDS:
                 if field in row:
                     event[field] = amount(row, field)

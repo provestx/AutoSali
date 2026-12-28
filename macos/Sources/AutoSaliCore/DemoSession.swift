@@ -80,7 +80,9 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
   public let featureSha256: String?
   public var featureSource: String { featureSha256 == nil ? "模拟行情" : "匿名公开行情" }
   public static let reviewContract = "47efb2cdd4f22ac95c3d7d443b6b07fb52c2e1b9704417eebe4f5355585032e9"
-  public static let costTerms = "开仓须覆盖双边手续费、价差、每侧至少 1 基点滑点和 2 基点缓冲。原向概率 ≥48%、原向收益 ≥−2 基点且反手增益不足，最多缓冲两轮。反向概率 ≥52% 且收益反向、保护或行情不合格则退出。共限十窗，不直接反手。"
+  public static let trialReview = "d3a19c2cb31e04d83ece3067ec8e091bd8b59f92c0978ac942d8675ad4716897"
+  public static let trialTerms = "探索试仓 · 空席按原方向规则试仓，预期可能未覆盖费用。平仓核清后同币冷却六分钟，原席六分钟内换币须新窗口且覆盖成本。轻微转弱最多缓冲两轮，明显反向或保护失效退出，最多十窗。"
+  public static let costTerms = "严格成本筛选 · 可能整场空仓。开仓须覆盖双边手续费、价差、每侧至少 1 基点滑点和 2 基点缓冲。原向概率 ≥48%、原向收益 ≥−2 基点且反手增益不足，最多缓冲两轮。反向概率 ≥52% 且收益反向、保护或行情不合格则退出。共限十窗，不直接反手。"
   public static let legacyReview = "4d51f33c2c6e032ed0dec2963536adc8ad14bf09384303d0ecaf1dd621aa2f3c"
   public let reviewSha256: String?
   public var rolling: Bool { reviewSha256 != nil && state == .running }
@@ -571,7 +573,7 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
     }
     if let featureSha256, threeMinute != true || featureSha256 != Self.publicContract { throw ClientError.mismatch }
     if let reviewSha256 {
-      guard threeMinute == true, [Self.reviewContract, Self.legacyReview].contains(reviewSha256),
+      guard threeMinute == true, [Self.trialReview, Self.reviewContract, Self.legacyReview].contains(reviewSha256),
         portfolio?.items.allSatisfy({ (0...9).contains($0.extensions ?? 0) }) != false
       else { throw ClientError.mismatch }
     }
@@ -784,7 +786,7 @@ public enum DemoSessionFault: Error, Sendable, Equatable {
 public enum DemoSessionRequest: Sendable {
   case configure(DemoSessionInput)
   case catalog(RunStrategy)
-  case configuredThree(RunStrategy?, Int, Bool, Bool, Bool)
+  case configuredThree(RunStrategy?, Int, Bool, Bool, Bool, Bool)
   case sized(RunStrategy?, Int)
   case verify, delete, start, monitor, experiment, three, pause, end
 
@@ -803,9 +805,11 @@ public enum DemoSessionRequest: Sendable {
     var request = self
     var target: Int?
     var cost = false
+    var strict = false
     var renew = false
     var usePublic = false
-    if case .configuredThree(let strategy, let percent, let hold, let market, let aware) = self {
+    if case .configuredThree(let strategy, let percent, let hold, let market, let aware, let filter) = self {
+      strict = filter
       cost = aware
       guard DemoSessionStatus.choices.contains(percent) else { throw ClientError.mismatch }
       renew = hold
@@ -855,7 +859,10 @@ public enum DemoSessionRequest: Sendable {
       target = nil
     } else if target != nil { body.sizingSha256 = DemoSessionStatus.sizingContract }
     if usePublic { body.featureSha256 = DemoSessionStatus.publicContract }
-    if renew { body.reviewSha256 = cost ? DemoSessionStatus.reviewContract : DemoSessionStatus.legacyReview }
+    if renew {
+      let aware = strict ? DemoSessionStatus.reviewContract : DemoSessionStatus.trialReview
+      body.reviewSha256 = cost ? aware : DemoSessionStatus.legacyReview
+    }
     body.notionalPercent = target
     if body.op != "demoPause" { body.revision = revision }
     var data = try JSONEncoder().encode(body)
@@ -895,6 +902,7 @@ public struct DemoSessionControls: Sendable {
     public let strategy: RunStrategy?
     public let publicInput: Bool
     public let costAware: Bool
+    public let strictCost: Bool
     public let rolling: Bool
     public let notionalPercent: Int
     public var budget: String { status.targetSummary(notionalPercent, slots: strategy?.capacity ?? 3) }
@@ -923,6 +931,7 @@ public struct DemoSessionControls: Sendable {
   }
   public var useCatalog = false { didSet { if oldValue != useCatalog { cancel() } } }
   public var publicInput = false { didSet { if oldValue != publicInput { cancel() } } }
+  public var strictCost = false { didSet { if oldValue != strictCost { cancel() } } }
   public var costAware = true { didSet { if oldValue != costAware { cancel() } } }
   public var rolling = true { didSet { if oldValue != rolling { cancel() } } }
   public var notionalPercent = 0 { didSet { if oldValue != notionalPercent { cancel() } } }
@@ -1017,7 +1026,8 @@ public struct DemoSessionControls: Sendable {
     confirming = Confirmation(action: action, at: now, status: status,
       strategy: action == .three && status.resumeExits != true ? pick : nil,
       publicInput: status.startedAt == nil ? publicInput : status.featureSha256 != nil,
-      costAware: status.startedAt == nil ? costAware : status.reviewSha256 == DemoSessionStatus.reviewContract,
+      costAware: status.startedAt == nil ? costAware : status.reviewSha256 != DemoSessionStatus.legacyReview,
+      strictCost: status.startedAt == nil ? strictCost : status.reviewSha256 == DemoSessionStatus.reviewContract,
       rolling: status.startedAt == nil ? rolling : status.reviewSha256 != nil, notionalPercent: target)
     approvalID = confirming?.id
   }
@@ -1042,7 +1052,7 @@ public struct DemoSessionControls: Sendable {
     case .three:
       submittedRevision = status.revision
       if (proposal.rolling || proposal.publicInput) && !proposal.exitsOnly {
-        return .configuredThree(proposal.strategy, proposal.notionalPercent, proposal.rolling, proposal.publicInput, proposal.costAware)
+        return .configuredThree(proposal.strategy, proposal.notionalPercent, proposal.rolling, proposal.publicInput, proposal.costAware, proposal.strictCost)
       }
       if proposal.notionalPercent != 0 && !proposal.exitsOnly { return .sized(proposal.strategy, proposal.notionalPercent) }
       if let pick = proposal.strategy { return .catalog(pick) }
