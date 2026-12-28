@@ -22,7 +22,7 @@ wheels = [
 
 [[package]]
 name = "autosali"
-version = "0.5.15"
+version = "0.5.16"
 source = { editable = "." }
 dependencies = [
     { name = "httpx" },

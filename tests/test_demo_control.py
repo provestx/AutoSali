@@ -144,7 +144,18 @@ async def test_gui_account_faults_are_specific_and_redacted(
         assert (await request(**dict(CONFIG, uid="", revision=view["revision"])))["ok"]
         view = await settled(request)
         assert view["verified"] and view["state"] == "paused" and not view["orderAccess"]
-        assert view["account"]["available"] == "8400" and "BTC" not in str(view["account"])
+        account = view["account"]
+        assert account["available"] == "8400" and account["equity"] == stable["eq"]
+        assert account["assetOverview"]["currencies"][-1] == {
+            "ccy": "BTC",
+            "cashBal": "1.02",
+            "eq": "1.02",
+            "availBal": None,
+            "eqUsd": None,
+        }
+        assert marker not in str(view) and "BTC" not in str(
+            {k: v for k, v in account.items() if k != "assetOverview"}
+        )
         assert not exchange.posts
 
 

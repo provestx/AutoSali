@@ -253,12 +253,16 @@
                     Text("1 币").tag(1)
                     Text("2 币").tag(2)
                     Text("3 币").tag(3)
+                    if pick.rule.five {
+                      Text("4 币").tag(4)
+                      Text("5 币").tag(5)
+                    }
                   }.pickerStyle(.segmented).frame(maxWidth: 360)
                     .accessibilityIdentifier("strategy.limit")
-                  Text("逐币核验，组合风险上限不变。无合格信号可保持空仓。")
+                  Text("逐币核验，名义总额和保证金各限 USDT 权益 25%。未证明优势，可保持空仓。")
                     .font(.callout).foregroundStyle(.secondary)
                 } else {
-                  Text("旧版限 1 币。在策略中心检查新策略，安装并选择 2.0.0 后可选 1–3 币。")
+                  Text("旧版限 1 币。在策略中心检查新策略，安装并选择 3.0.0 后可选 1–5 币。")
                     .foregroundStyle(.secondary)
                 }
               } else {
@@ -334,7 +338,7 @@
         } else {
           Button(
             action == .three && status?.resumeExits == true
-              ? "恢复收尾…"
+              ? "纳管原场次余仓并收尾…"
               : action == .experiment
                 ? (resuming ? "继续模拟实验…" : "启动模拟实验…") : (resuming ? "继续…" : "启动…")
           ) {
@@ -528,7 +532,7 @@
           } else {
             scope = ""
           }
-          detail = scope + "核对各币在途回执和实仓，保护不足、止损触发或目标到期时只减本会话余仓。不再开仓。"
+          detail = scope + "仅纳管原账本、数量、均价和保护归属可核对的余仓，止损或到期只减仓。未认领仓位和币种余额仅观察，不再开仓。"
           button = "恢复收尾"
           break
         }

@@ -190,10 +190,15 @@ class DemoController:
         required = fields | {"op"}
         catalog = op == "demoThree" and req.get("contract") in demo_three_strategy.CATALOGS
         identity = {"strategyId", "strategyVersion", "strategySha256"}
-        multi = catalog and req["contract"] == demo_three_strategy.MULTI
+        multi = catalog and req["contract"] in (demo_three_strategy.MULTI, demo_three_strategy.FIVE)
         if multi:
             limit = req.get("strategyLimit")
-            if type(limit) is not int or not 1 <= limit <= 3:
+            five = req["contract"] == demo_three_strategy.FIVE
+            if (
+                (req.get("strategyVersion") == "3.0.0") != five
+                or type(limit) is not int
+                or not 1 <= limit <= (5 if five else 3)
+            ):
                 _refuse()
             required.add("strategyLimit")
         if catalog:

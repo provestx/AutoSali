@@ -38,7 +38,7 @@ SOL = "SOL-USDT-SWAP"
 
 
 @pytest.fixture
-def venues(market, exchange, clock, monkeypatch, tmp_path):
+def venues(market, exchange, clock, monkeypatch, tmp_path, request):
     package = os.environ.get("TEST_PROVMO_THREE_ZIP")
     if os.environ.get("TEST_PROVMO_UNIFIED"):
         from test_demo_unified import install_fixture
@@ -51,11 +51,23 @@ def venues(market, exchange, clock, monkeypatch, tmp_path):
         monkeypatch.setattr(
             three, "score", lambda m, t, c, v: (0.42, -0.1) if c[0] == "99.5" else (0.60, 0.7)
         )
+    # 同分按合约名排序，保留 BTC / ETH 为前两个，独立复核第二笔超时。
     items = {
         s["instId"]: s
         for s in [
             swap(k, instFamily=k + "-USDT", groupId="4", minSz="2", lotSz="1")
-            for k in ("BTC", "ETH", "SOL", "XRP")
+            for k in (
+                "BTC",
+                "ETH",
+                "SOL",
+                "XRP",
+                *(
+                    ("OKB",)
+                    if getattr(request.node, "callspec", None)
+                    and request.node.callspec.params.get("five")
+                    else ()
+                ),
+            )
         ]
     }
     exchange.products = list(items.values())
@@ -657,12 +669,16 @@ def test_bounded_label_wait(pg_db, venues, clock, tmp_path, monkeypatch):
 
 
 @pytest.fixture
-def multi_catalog(catalog, monkeypatch):
+def multi_catalog(catalog, monkeypatch, request):
     import test_strategy_library as lib
     from test_strategy_portfolio_v2 import signed_channel
 
     from autosali.strategies.portfolio import PRESETS
 
+    if getattr(request.node, "callspec", None) and request.node.callspec.params.get("five"):
+        from test_strategy_portfolio_v3 import five_channel as signed_channel
+
+        from autosali.strategies.portfolio import FIVE_PRESETS as PRESETS
     store, _ = catalog
     git = lib.GitHub()
     signed_channel(git)
@@ -679,17 +695,23 @@ def multi_catalog(catalog, monkeypatch):
 
 
 @pytest.mark.postgres
-@pytest.mark.parametrize("preset", [0, 1, 2])
-@pytest.mark.parametrize("limit", [1, 2, 3])
+@pytest.mark.parametrize(
+    "five,preset,limit",
+    [(False, i, n) for i in range(3) for n in range(1, 4)]
+    + [(True, 3, n) for n in range(1, 6)]
+    + [(True, i, 5) for i in range(3)],
+)
 async def test_finder_multi_plan(
-    pg_db, venues, clock, monkeypatch, tmp_path, keychain, multi_catalog, preset, limit
+    pg_db, venues, clock, monkeypatch, tmp_path, keychain, multi_catalog, five, preset, limit
 ):
     monkeypatch.setattr(
         demo.DemoController, "_official", staticmethod(lambda v: v["source"] == "fixture")
     )
     monkeypatch.setattr(demo, "PERIOD", 0.1)
     # 两侧到 0.5 的距离须相同，否则按 16 位概率排序会优先选择多个多头。
-    strength = [(0.5625, 11), (0.54, 6), (0.53, 0.1)][preset]
+    contract = strategy.FIVE if five else strategy.MULTI
+    maximum = 5 if five else 3
+    strength = [(0.5625, 11), (0.54, 6), (0.53, 0.1), (0.505, 0.1)][preset]
 
     def scores(_model, _t, c, _v):
         p, r = strength
@@ -704,10 +726,10 @@ async def test_finder_multi_plan(
             "confirmed": True,
             "model": three.MODEL,
             "revision": (await settled(request))["revision"],
-            "contract": strategy.MULTI,
+            "contract": contract,
             **identity,
         }
-        for bad in [True, 0, 4, 1.5, "2", None]:
+        for bad in [True, 0, maximum + 1, 1.5, "2", None]:
             assert not (await request(**{**cmd, "strategyLimit": bad}))["ok"]
         assert not (await request(**{**cmd, "contract": strategy.CATALOG}))["ok"]
         assert not venues.posts
@@ -720,22 +742,28 @@ async def test_finder_multi_plan(
                 if not live["pending"] and len(live["account"]["positions"]) == limit:
                     break
                 await asyncio.sleep(0.03)
-        assert live["strategy"]["rule"]["version"] == identity["strategyVersion"] == "2.0.0"
+        assert (
+            live["strategy"]["rule"]["version"]
+            == identity["strategyVersion"]
+            == ("3.0.0" if five else "2.0.0")
+        )
         assert live["strategy"]["rule"]["id"] == identity["strategyId"]
-        assert live["strategy"]["rule"]["maxPositions"] == 3
+        assert live["strategy"]["rule"]["maxPositions"] == maximum
         assert live["strategy"]["limit"] == live["portfolio"]["limit"] == limit
         assert live["strategy"]["digest"] == identity["strategySha256"]
         assert len(venues.posts) == len({o["instId"] for _, o in venues.posts}) == limit
         if limit > 1:
             assert {o["side"] for _, o in venues.posts} == {"sell", "buy"}
         assert all(i["covered"] for i in live["portfolio"]["items"])
+        if limit == 5:
+            assert len(live["threePoints"]) == 5
         assert D(live["portfolio"]["gross"]) <= D(live["portfolio"]["grossLimit"])
-        if limit == 3:
+        if limit == maximum:
             view = (await request(op="demoObserve", timeline=True, sessionId=live["sessionId"]))[
                 "observation"
             ]
-            assert view["positionLimit"] == view["occupiedSlots"] == 3
-            assert "已核实 3 币" in str(view["events"])
+            assert view["positionLimit"] == view["occupiedSlots"] == maximum
+            assert f"已核实 {maximum} 币" in str(view["events"])
             assert "买入开多" in str(view["events"]) and "卖出开空" in str(view["events"])
             assert (
                 len(
@@ -760,13 +788,12 @@ async def test_finder_multi_plan(
         redacted(events)
         predictions = [e for e in events if e.get("predictionKind") == "three_minute"]
         assert predictions and all(
-            e["experimentSha256"] == strategy.MULTI and e["labelStatus"] == "mature"
-            for e in predictions
+            e["experimentSha256"] == contract and e["labelStatus"] == "mature" for e in predictions
         )
         if preset > 0:
             assert all(e["comparisonSide"] == "flat" for e in predictions)
         assert len([e for e in events if e["kind"] == "fill"]) == limit * 2
-        if limit == 3:
+        if limit == maximum:
             assert {e["tradeAction"] for e in events if e["kind"] == "fill"} == {
                 "open_long",
                 "open_short",
@@ -781,10 +808,11 @@ async def test_finder_multi_plan(
             timeline = (
                 await request(op="demoObserve", timeline=True, sessionId=live["sessionId"])
             )["observation"]
-            assert timeline["occupiedSlots"] == 0 and timeline["positionLimit"] == 3
+            assert timeline["occupiedSlots"] == 0 and timeline["positionLimit"] == maximum
             assert "卖出平多" in str(timeline["events"]) and "买入平空" in str(timeline["events"])
         assert any(
-            e.get("ruleVersion") == strategy.MULTI_RULE and e["kind"] == "session" for e in events
+            e.get("ruleVersion") == strategy.NAMES[contract] and e["kind"] == "session"
+            for e in events
         )
         for row in events:
             if row["kind"] in ("order", "fill") or "strategySha256" in row:
@@ -792,32 +820,41 @@ async def test_finder_multi_plan(
 
 
 @pytest.mark.postgres
-def test_v2_resume_no_plan_replacement(pg_db, venues, tmp_path, multi_catalog, monkeypatch, clock):
-    identity = multi_catalog(2, 2)
+@pytest.mark.parametrize("five", [False, True])
+def test_v2_resume_no_plan_replacement(
+    pg_db, venues, tmp_path, multi_catalog, monkeypatch, clock, five
+):
+    limit = 5 if five else 2
+    identity = multi_catalog(2, limit)
     monkeypatch.setattr(three, "score", lambda *args: (0.53, 0.1))
     with closing(DemoSession(pg_db[0], KEYS, home=tmp_path)) as session:
         session.connect()
         view = session.three_minute(Event(), identity=identity)
-        session.tick()
-        session.tick()
-        assert len(venues.positions) == 2
+        for _ in range(limit):
+            result = session.tick()
+        assert len(venues.positions) == limit
+        assert {row["origin"] for row in result["account"]["positions"]} == {"session"}
         assert session.finish()["finishing"]
     multi_catalog(0, 3)
     with closing(DemoSession(pg_db[0], KEYS, home=tmp_path)) as session:
         restored = session.connect()
         assert restored["strategy"] == view["strategy"] and restored["resumeExits"]
         clock[0] += three.STEP
-        assert len(venues.posts) == 2
+        assert len(venues.posts) == limit
+        assert {row["origin"] for row in restored["account"]["positions"]} == {"restored"}
         assert session.three_minute(Event())["finishing"]
         assert session.tick()["state"] == "ended"
-        assert len(venues.posts) == 4 and all(o["reduceOnly"] for _, o in venues.posts[2:])
+        assert len(venues.posts) == limit * 2 and all(
+            o["reduceOnly"] for _, o in venues.posts[limit:]
+        )
 
 
 @pytest.mark.postgres
+@pytest.mark.parametrize("five", [False, True])
 def test_v2_partial_and_unknown_block_new_risk(
-    pg_db, venues, tmp_path, multi_catalog, monkeypatch, clock
+    pg_db, venues, tmp_path, multi_catalog, monkeypatch, clock, five
 ):
-    identity = multi_catalog(2, 3)
+    identity = multi_catalog(2, 5 if five else 3)
     monkeypatch.setattr(
         three, "score", lambda m, t, c, v: (0.47, -0.1) if c[0] == "99.5" else (0.53, 0.1)
     )
@@ -948,3 +985,92 @@ def test_bills_never_downgrade_safety_failure(pg_db, venues, clock, tmp_path, co
         assert v["fault"]["faultKind"] == kind and v["fault"]["faultStage"] == "bills"
         assert not venues.posts and not s._binding.api._running
         assert "private-value" not in json.dumps(records(pg_db[0]))
+
+
+def test_five_absolute_budget():
+    funds = Funds(D(100), D(90), 1)
+    full = Exposure(D(2), D(4), D(20), D(20))
+    extra = Exposure(D(".5"), D(1), D(5), D(5))
+    portfolio.budget(funds, full, extra, slots=5)
+    for value in (
+        Exposure(D(".1"), D(".2"), D("5.01"), D(1)),
+        Exposure(D(".1"), D(".2"), D(1), D("5.01")),
+    ):
+        with pytest.raises(Rejected):
+            portfolio.budget(funds, Exposure(), value, slots=5)
+    with pytest.raises(Rejected):
+        portfolio.budget(funds, full + extra, extra, slots=5)
+
+
+@pytest.mark.postgres
+def test_existing_currencies_and_foreign_position_only_observed(pg_db, venues, clock, tmp_path):
+    from test_account import DETAIL
+
+    assets = [
+        dict(
+            DETAIL,
+            ccy=k,
+            eq="2",
+            cashBal="2",
+            availBal="2",
+            eqUsd="42" if k != "OKB" else "",
+            uid="NEVER",
+        )
+        for k in ("BTC", "ETH", "OKB")
+    ]
+    venues.data["account/balance"] = [
+        {"details": [DETAIL, *assets], "totalEq": "10321.6", "uid": "NEVER"}
+    ]
+    venues.positions[BTC] = {
+        "instId": BTC,
+        "instType": "SWAP",
+        "pos": "-2",
+        "avgPx": "100",
+        "markPx": "99",
+        "upl": "2",
+        "uTime": str(clock[0]),
+        "mgnMode": "isolated",
+        "posSide": "net",
+        "notionalUsd": "-198",
+    }
+    with closing(DemoSession(pg_db[0], KEYS, home=tmp_path)) as s:
+        view = s.connect()
+        snapshot = view["account"]
+        assert "NEVER" not in str(view)
+        assert snapshot["equity"] == DETAIL["eq"] and snapshot["available"] == DETAIL["availBal"]
+        assets = snapshot["assetOverview"]
+        assert assets["totalEq"] == "10321.6" and [i["ccy"] for i in assets["currencies"]] == [
+            "USDT",
+            "BTC",
+            "ETH",
+            "OKB",
+        ]
+        assert assets["currencies"][-1]["eqUsd"] is None
+        assert (
+            snapshot["positions"][0]["origin"] == "unclaimed"
+            and snapshot["positions"][0]["notionalUsd"] == "198"
+        )
+        assert not view["resumeExits"] and not view["canThree"] and not view["canStart"]
+        with pytest.raises(Rejected):
+            s.three_minute(Event())
+        s.tick()
+        assert "assetOverview" not in str(records(pg_db[0])) and not venues.posts
+
+
+@pytest.mark.postgres
+def test_restart_unknown_protection_must_not_claim_position(pg_db, venues, clock, tmp_path):
+    venues.products = venues.products[:2]
+    with closing(DemoSession(pg_db[0], KEYS, home=tmp_path)) as s:
+        s.connect()
+        s.three_minute(Event())
+        s.tick()
+        s.tick()
+        assert len(venues.posts) == 2
+    venues.protection[BTC]["algoClOrdId"] = "different"
+    with closing(DemoSession(pg_db[0], KEYS, home=tmp_path)) as s:
+        restored = s.connect()
+        assert restored["reviewRequired"] and not restored["portfolio"]["verified"]
+        clock[0] += three.STEP
+        assert s.three_minute(Event())["finishing"]
+        assert s.tick()["finishing"] and set(venues.positions) == {BTC}
+        assert len(venues.posts) == 3 and venues.posts[-1][1]["reduceOnly"]

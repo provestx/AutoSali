@@ -5,6 +5,7 @@ from datetime import datetime
 from decimal import Decimal
 from zoneinfo import ZoneInfo
 
+from autosali import demo_three_strategy
 from autosali.okx.contracts import identifier
 from autosali.okx.wire import Rejected, check_symbol, now_ms, number
 
@@ -637,7 +638,12 @@ def observe(conn, req: dict) -> dict:
                     legs = book.get("items", [])
                     symbols = {check_symbol(item["instId"]) for item in legs}
                     held = {item["symbol"] for item in result["positions"]}
-                    if held <= symbols and len(symbols) == len(legs) <= limit <= 3 and limit >= 1:
+                    allowed = (
+                        demo_three_strategy.from_fields(latest).positions
+                        if "strategySha256" in latest
+                        else 3
+                    )
+                    if held <= symbols and len(symbols) == len(legs) <= limit == allowed:
                         result.update(positionLimit=limit, occupiedSlots=len(symbols))
             if result["positions"] is not None:
                 result["positionsAt"] = t

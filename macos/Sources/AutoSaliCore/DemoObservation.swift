@@ -139,7 +139,7 @@ public struct DemoObservation: Decodable, Sendable {
   public let positionLimit, occupiedSlots: Int?
   public var capacityText: String {
     guard let positions, let limit = positionLimit, let occupied = occupiedSlots,
-      (1...3).contains(limit), occupied >= positions.count, occupied <= limit else {
+      (1...5).contains(limit), occupied >= positions.count, occupied <= limit else {
       return "组合余量未知 · 以已核实的账户快照为准"
     }
     let reserved = occupied - positions.count

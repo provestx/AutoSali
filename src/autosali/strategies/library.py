@@ -22,11 +22,12 @@ from .contract import (
     matches,
     semver,
 )
-from .portfolio import INDEX_V2
+from .portfolio import INDEX_V2, INDEX_V3
 from .portfolio import directory as catalog
 
 FILE = "library.json"
 PORTFOLIO_FILE = "library-v2.json"
+FIVE_FILE = "library-v3.json"
 MAX_STATE = 65536
 STORAGE = "策略库损坏或目录权限异常，已停止操作"
 CONFIRM = "请重新核对并单独确认策略"
@@ -74,7 +75,11 @@ def _commit(folder, state):
             f.flush()
             os.fsync(f.fileno())
             index = (state["release"] or {}).get("manifest", {})
-            os.replace(temp, folder / (PORTFOLIO_FILE if index.get("schema") == INDEX_V2 else FILE))
+            os.replace(
+                temp,
+                folder
+                / {INDEX_V3: FIVE_FILE, INDEX_V2: PORTFOLIO_FILE}.get(index.get("schema"), FILE),
+            )
         finally:
             temp.unlink(missing_ok=True)
 
@@ -140,13 +145,17 @@ class StrategyLibrary:
         fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         try:
             fcntl.flock(fd, fcntl.LOCK_EX)
-            # v2 另存快照，回退旧软件时原 v1 仍可读。
-            multi = folder / PORTFOLIO_FILE
-            state = _load(multi if os.path.lexists(multi) else folder / FILE)
-            if os.path.lexists(multi):
-                require(
-                    (state["release"] or {}).get("manifest", {}).get("schema") == INDEX_V2, STORAGE
-                )
+            # 各代目录分别落盘。更新失败或软件回退不破坏旧选择。
+            for file, schema in ((FIVE_FILE, INDEX_V3), (PORTFOLIO_FILE, INDEX_V2)):
+                if os.path.lexists(folder / file):
+                    state = _load(folder / file)
+                    require(
+                        (state["release"] or {}).get("manifest", {}).get("schema") == schema,
+                        STORAGE,
+                    )
+                    break
+            else:
+                state = _load(folder / FILE)
             rules = _rules(state)
             yield folder, state, rules
         finally:

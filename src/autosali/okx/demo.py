@@ -15,7 +15,7 @@ from uuid import uuid4
 import httpx
 
 from . import demo_fields as fields
-from .account import ALGO_TYPES, AccountCheck, funds, usdt_detail, verify_config
+from .account import ALGO_TYPES, AccountCheck, funds, overview, usdt_detail, verify_config
 from .bills import BillCheck, breakdown
 from .contracts import identifier, order_shape
 from .notices import banned_at
@@ -445,8 +445,11 @@ class DemoAPI:
             self._exits_only = False
         return result
 
+    def balance_overview(self):
+        return self.balance(include_assets=True)
+
     @_operation
-    def balance(self) -> dict:
+    def balance(self, *, include_assets=False) -> dict:
         self._ready()
         rows = self._reader.get(Endpoint.BALANCE)
         try:
@@ -456,6 +459,7 @@ class DemoAPI:
             funds({"details": [detail]}, at)
             return {
                 **self._project(row, fields.BALANCE),
+                **({"assetOverview": overview(row)} if include_assets else {}),
                 "details": [fields.select(detail, fields.CURRENCY)],
             }
         except Rejected as exc:
@@ -469,7 +473,18 @@ class DemoAPI:
         net_positions(rows)
         for row in rows:
             _instrument(row, symbol)
-        return [self._project(row, fields.POSITION) for row in rows]
+        result = []
+        for row in rows:
+            projected = self._project(row, fields.POSITION)
+            if row.get("notionalUsd") not in (None, ""):
+                try:
+                    projected["notionalUsd"] = format(
+                        abs(number(row["notionalUsd"], signed=True)), "f"
+                    )
+                except Rejected:
+                    pass  # 展示估值未知，不影响逐仓保护核验。
+            result.append(projected)
+        return result
 
     def _pending(self, symbol, endpoint, key, **query):
         query.update(_filter(symbol))
@@ -723,6 +738,13 @@ class DemoAPI:
                 found[bill] = record
         return sorted(found.values(), key=lambda r: (int(r["ts"]), r["fundingId"]))
 
+    def _risk_slots(self):
+        return (
+            self._strategy.positions
+            if self._strategy and self._strategy.rule.maxPositions == 5
+            else 1
+        )
+
     def _check_entry(self, body: dict, *, deadline=None):
         """发出新增委托前复核当前合约和账户，不改动任何交易所设置。"""
         if self._unknown:
@@ -775,10 +797,11 @@ class DemoAPI:
                 # 临近提交重取全账户。原仓数量、身份、保护、可用和组合预算必须同时成立。
                 held, extra = approval[5:]
                 fresh = Account.read(self, self._reader.server_ms, self._source)
-                other = portfolio.validate(fresh, held, self._reader.server_ms())
-                if symbol in held or len(held) >= portfolio.MAX_COINS:
+                limit = self._strategy.positions if self._strategy else portfolio.MAX_COINS
+                other = portfolio.validate(fresh, held, self._reader.server_ms(), limit=limit)
+                if symbol in held or len(held) >= limit:
                     raise Rejected(portfolio.NO_CAPACITY)
-                portfolio.budget(fresh.balance, other, extra)
+                portfolio.budget(fresh.balance, other, extra, slots=self._risk_slots())
                 return
             symbol = None  # Daily 仍只允许全账户空仓。
         if net_positions(self.positions(symbol)) or self.open_orders(symbol) or self.stops(symbol):
@@ -1012,7 +1035,8 @@ class DemoAPI:
 
             contract = execution(self._strategy)
             if type(forecast.get("strategyLimit")) is not int or any(
-                forecast.get(k) != v for k, v in frozen_fields(self._strategy).items()
+                type(forecast.get(k)) is not type(v) or forecast.get(k) != v
+                for k, v in frozen_fields(self._strategy).items()
             ):
                 raise Rejected("策略身份与本场授权不符")
             direction = self._strategy.compare(p, r)[0]
@@ -1047,7 +1071,7 @@ class DemoAPI:
         if symbol in book or len(book) >= limit or self._unknown:
             raise Rejected(portfolio.UNVERIFIED)
         funds = account.balance
-        other = portfolio.validate(account, book, at)
+        other = portfolio.validate(account, book, at, limit=limit)
         side = "buy" if direction == "long" else "sell"
         order, quote = proposal(
             self._reader,
@@ -1058,7 +1082,7 @@ class DemoAPI:
             other=other,
             reference=number(forecast["referencePx"], positive=True),
         )
-        portfolio.budget(funds, other, order.reservation)
+        portfolio.budget(funds, other, order.reservation, slots=self._risk_slots())
         if order.signal.instrument != self._scan_products[symbol]:
             raise Rejected("扫描后合约规格已变化")
         self._approved_entry = (

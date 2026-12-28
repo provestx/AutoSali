@@ -80,7 +80,7 @@
             .buttonStyle(.borderedProminent)
             .accessibilityIdentifier("strategy.check")
         }.padding(12).background(Style.teal.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
-        Text("选择 2.0.0 后，回到启动区勾选「使用策略库」并选择本场币种上限。已启动的场次不变。")
+        Text("选择 3.0.0 后，回到启动区勾选「使用策略库」并选择本场币种上限。已启动的场次不变。")
           .font(.callout).foregroundStyle(.secondary)
         if !desk.notice.isEmpty {
           Text(desk.notice).foregroundStyle(desk.failed ? Style.loss : Style.teal)
@@ -89,7 +89,13 @@
         if let state = desk.state {
           Text("AutoSali \(state.app)   ·   " + (state.revision.map { "策略目录 v\($0)" } ?? "本机策略库"))
             .font(.caption).foregroundStyle(.secondary)
-          let current = state.rows.filter { $0.rule.multi && $0.compatible }
+          let newest = state.rows.filter { $0.rule.five && $0.compatible }
+          let current = state.rows.filter { $0.rule.multi && !$0.rule.five && $0.compatible }
+          if !newest.isEmpty {
+            section("五币组合 · 可选 1–5 币", rows: newest, state: state)
+          } else {
+            Text("检查新策略可获取 3.0.0，含激进探索。").font(.callout)
+          }
           let legacy = state.rows.filter { !$0.rule.multi && $0.compatible }
           if current.isEmpty {
             Text("检查新策略可获取支持多币的 2.0.0 规则。").font(.callout)

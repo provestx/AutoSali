@@ -155,6 +155,7 @@ class DemoSession:
         self._strategy = None
         self._stage = "session"
         self._deferred_fault = None
+        self._original_legs = set()
         self._review = False
         self._rechecks = None
 
@@ -259,11 +260,7 @@ class DemoSession:
                 if "experimentSha256" in item:
                     item["experimentSha256"] = exploration.execution(self._strategy)
                 if item["kind"] == "session":
-                    item["ruleVersion"] = (
-                        exploration.MULTI_RULE
-                        if exploration.execution(self._strategy) == exploration.MULTI
-                        else exploration.CATALOG_RULE
-                    )
+                    item["ruleVersion"] = exploration.NAMES[exploration.execution(self._strategy)]
             if self._view.get("unifiedBuild") and (
                 item["kind"] == "session" or "modelSha256" in item
             ):
@@ -742,6 +739,11 @@ class DemoSession:
         candidates = sorted(scan.waiting + qualified, key=market.rank)
         scan.waiting = []
         attempts = 0
+        attempt_limit = (
+            max(2, self._capacity)
+            if self._strategy and self._strategy.rule.maxPositions == 5
+            else 2
+        )
         for row in candidates:
             symbol = row["instId"]
             if not active():
@@ -762,7 +764,7 @@ class DemoSession:
                     row["reason"] = "等待前笔终态和组合复核。"
                     continue
                 reason = "已有在途委托，超出本批候选名额。"
-            elif attempts >= 2:
+            elif attempts >= attempt_limit:
                 reason = "本批复核额度已用尽，未提交。"
             else:
                 attempts += 1
@@ -786,7 +788,7 @@ class DemoSession:
                 self._save(*scan.groups("pending", scan.queue))
         if candidates or scan.done:
             self._save(scan.event("progress"))
-        scan.points = sorted(scan.points + rows, key=market.rank)[:3]
+        scan.points = sorted(scan.points + rows, key=market.rank)[: max(3, self._capacity)]
         self._view.update(
             threeScan=scan.counts(), threePoints=[market.point(r) for r in scan.points]
         )
@@ -1105,6 +1107,16 @@ class DemoSession:
                         "exitBlocked": False,
                     }
                 )
+                self._original_legs = {
+                    leg["holding"]["clOrdId"]
+                    for leg in self._state.get("book", {}).values()
+                    if leg.get("holding")
+                }
+                # 重启时仍在途的开仓也属于原场次，核实迟到成交后仍要核对保护归属。
+                for leg in self._state.get("book", {}).values():
+                    pending = leg.get("pending")
+                    if pending and pending["body"]["reduceOnly"] is False:
+                        self._original_legs.add(pending["body"]["clOrdId"])
                 restored = {}
                 if previous and previous.get("book"):
                     if model is not None or previous.get("bookContract") != exploration.CONTRACT:
@@ -1323,8 +1335,9 @@ class DemoSession:
         self._stage = "account"
         current = account.view()
         if self._view.get("threeMinute"):
-            summary = portfolio.summary(account, self._state.get("book", {}), self._now())
-            summary["limit"] = self._capacity
+            summary = portfolio.summary(
+                account, self._state.get("book", {}), self._now(), limit=self._capacity
+            )
             self._view["portfolio"] = summary
             current["portfolio"] = summary
             protection = (
@@ -1355,6 +1368,31 @@ class DemoSession:
                 billsThrough=bills.get("through"),
             )
         self._save({"kind": "account", "source": self._binding.source, **current})
+        # 余额清单只随当前本机会话展示，不加入反馈、检查点或策略预算。
+        if account.assets is not None:
+            displayed = deepcopy(self._view["account"])
+            displayed["assetOverview"] = account.assets
+            for item in displayed["positions"]:
+                symbol = item["instId"]
+                leg = self._state.get("book", {}).get(symbol, {})
+                held = (
+                    leg.get("holding")
+                    if self._view.get("threeMinute")
+                    else self._state.get("holding")
+                )
+                pos = account.positions[symbol]
+                item.update(origin="unclaimed", notionalUsd=amount(pos.notional_usd))
+                if (
+                    isinstance(held, dict)
+                    and held.get("instId") == symbol
+                    and pos.net == number(held["net"], signed=True)
+                    and held.get("average")
+                    and pos.average == number(held["average"], positive=True)
+                ):
+                    item["origin"] = (
+                        "restored" if held.get("clOrdId") in self._original_legs else "session"
+                    )
+            self._view["account"] = displayed
         self._stage = "protect"
 
     def _check(self):
@@ -1725,9 +1763,8 @@ class DemoSession:
                 self._three_step(account)
         # 提交本身不会改变最后的实仓快照。仍需明确显示承诺和在途风险。
         self._view["portfolio"] = portfolio.summary(
-            account, self._state.get("book", {}), self._now()
+            account, self._state.get("book", {}), self._now(), limit=self._capacity
         )
-        self._view["portfolio"]["limit"] = self._capacity
         return self.snapshot()
 
     def _leg_issue(self, symbol, reason):
@@ -1807,6 +1844,9 @@ class DemoSession:
             return
         now = self._now()
         covered = account.covered(holding, now)
+        if holding["clOrdId"] in self._original_legs and not covered:
+            self._leg_issue(symbol, "原仓保护归属未核实，只观察，须人工核对。")
+            return
         stopped = pos.net * (pos.mark - number(holding["normal"], positive=True)) <= 0
         expired = now >= holding["exitAt"]
         if covered and not stopped and not expired:

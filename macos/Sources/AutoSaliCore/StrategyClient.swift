@@ -18,7 +18,27 @@ public struct RunStrategy: Decodable, Sendable, Equatable {
     limit = rule.multi ? 1 : nil
   }
   public var label: String { rule.title + " · " + rule.version }
+  static func fivePreset(_ id: String) -> (digest: String, long: Int, floor: Int)? {
+    switch id {
+    case "conservative": return ("63b244cca22a92f5d4a004cd82a1f9d24230fc7d80452d7357a5ec98c2855ad6", 5500, 10)
+    case "balanced": return ("896e41ce0bd0f6e579901ef5d3084da9c266a117bc8351bc0805ef406d2f763d", 5400, 5)
+    case "explore": return ("0d1e3607b83d1ae5e406824de8d3ee8335f3c65611c9fe4623cb34281a613182", 5200, 0)
+    case "aggressive": return ("d802b853c27c78054644ddd391ebc5302f658af5d4d3cdc0331c19fb01a2bb8b", 5050, 0)
+    default: return nil
+    }
+  }
   var valid: Bool {
+    if rule.five {
+      guard let limit, (1...5).contains(limit), rule.version == "3.0.0",
+        rule.schema == "autosali.strategy.v3", rule.minApp == "0.5.16",
+        rule.maxAppExclusive == "0.6.0", rule.horizonSeconds == 180,
+        rule.comparisonBps == 10, let expected = Self.fivePreset(rule.id)
+      else { return false }
+      return digest == expected.digest && rule.longProbBps == expected.long
+        && rule.shortProbBps == 10000 - expected.long && rule.floorBps == expected.floor
+        && rule.longPercent == nil && rule.shortPercent == nil
+    }
+    guard let long = rule.longPercent, rule.longProbBps == nil, rule.shortProbBps == nil else { return false }
     if rule.multi {
       guard let limit, (1...3).contains(limit), rule.version == "2.0.0",
         rule.minApp == "0.5.14", rule.maxAppExclusive == "0.6.0" else { return false }
@@ -38,7 +58,7 @@ public struct RunStrategy: Decodable, Sendable, Equatable {
     }
     return rule.horizonSeconds == 180
       && rule.comparisonBps == 10 && (0...10).contains(rule.floorBps)
-      && (51...65).contains(rule.longPercent) && rule.shortPercent == 100 - rule.longPercent
+      && (51...65).contains(long) && rule.shortPercent == 100 - long
       && rule.id.range(
         of: #"\A(conservative|(balanced|explore)(-[1-9][0-9]{0,2})?)\z"#,
         options: .regularExpression) != nil
@@ -49,12 +69,16 @@ public struct RunStrategy: Decodable, Sendable, Equatable {
 
 public struct StrategyRule: Decodable, Sendable, Equatable {
   public let id, version, engine, minApp, maxAppExclusive: String
-  public let horizonSeconds, longPercent, shortPercent, floorBps, comparisonBps, maxPositions: Int
+  public let schema: String?
+  public let longPercent, shortPercent, longProbBps, shortProbBps: Int?
+  public let horizonSeconds, floorBps, comparisonBps, maxPositions: Int
+  public var five: Bool { engine == "autosali.direction.3m.v3" && maxPositions == 5 }
 
-  public var multi: Bool { engine == "autosali.direction.3m.v2" && maxPositions == 3 }
-  public var scope: String { multi ? "组合 · 可选 1–3 币" : "旧版 · 限 1 币" }
+  public var multi: Bool { five || engine == "autosali.direction.3m.v2" && maxPositions == 3 }
+  public var scope: String { five ? "五币组合 · 可选 1–5 币" : multi ? "组合 · 可选 1–3 币" : "旧版 · 限 1 币" }
 
   public var title: String {
+    if id == "aggressive" { return "激进探索" }
     if id == "conservative" { return "保守对照" }
     let parts = id.split(separator: "-")
     let name = parts.first == "balanced" ? "均衡实验" : "探索实验"
@@ -62,9 +86,13 @@ public struct StrategyRule: Decodable, Sendable, Equatable {
   }
 
   public var thresholds: String {
+    func percent(_ points: Int?, _ old: Int?) -> String {
+      if let points { return NSDecimalNumber(decimal: Decimal(points) / 100).stringValue }
+      return old.map(String.init) ?? "—"
+    }
     let negative = floorBps == 0 ? "0" : "−\(floorBps)"
     return
-      "多头 ≥ \(longPercent)% 且收益 > \(floorBps) bp  ·  空头 ≤ \(shortPercent)% 且收益 < \(negative) bp"
+      "多头 ≥ \(percent(longProbBps, longPercent))% 且收益 > \(floorBps) bp  ·  空头 ≤ \(percent(shortProbBps, shortPercent))% 且收益 < \(negative) bp"
   }
 }
 

@@ -68,7 +68,7 @@ public enum DemoResearch {
   private static let fields: Set<String> = [
     "faultKind","faultStage","faultEndpoint","faultFirst","faultLast","faultCount","faultRecovered","faultRequestId",
     "tradeAction","submittedAt","positionDecision","faultRetryAt","faultBillType","faultBillSubType","faultCode","faultHTTP","faultCheck","faultPending",
-    "strategyId","strategyVersion","strategySha256","strategyLong","strategyShort","strategyLimit","strategyFloor","strategyMin","strategyMax",
+    "strategyId","strategyVersion","strategySha256","strategyLong","strategyShort","strategyLongProbBps","strategyShortProbBps","strategyLimit","strategyFloor","strategyMin","strategyMax",
     "unifiedBuild", "unifiedSha256", "gapReason", "portfolioItems", "portfolioVerified", "riskNormal", "riskBackup", "gross",
     "reservedMargin", "grossLimit", "normalLimit", "backupLimit",
     "scanAt", "scanDone", "scanStatus", "scanSymbols", "scanEligible", "scanVisited", "scanRemaining",
@@ -102,11 +102,20 @@ public enum DemoResearch {
       value is NSNull || value is NSNumber || value is String
     }
     if let limit = event["strategyLimit"] {
-      guard let count = limit as? Int, (1...3).contains(count),
+      guard let count = limit as? Int, (1...5).contains(count),
         let digest = event["strategySha256"] as? String, digest.count == 64 else { return false }
       if let legs = event["portfolioItems"] as? [[String: Any]], legs.count > count { return false }
-      if let contract = event["experimentSha256"] as? String {
-        guard contract == DemoSessionStatus.multiContract ||
+      let contract = event["experimentSha256"] as? String
+      if event["strategyLongProbBps"] != nil || event["strategyShortProbBps"] != nil {
+        guard let id = event["strategyId"] as? String, let plan = RunStrategy.fivePreset(id),
+          digest == plan.digest, event["strategyVersion"] as? String == "3.0.0",
+          event["strategyLongProbBps"] as? Int == plan.long,
+          event["strategyShortProbBps"] as? Int == 10000 - plan.long,
+          event["strategyFloor"] as? Int == plan.floor,
+          event["strategyLong"] == nil, event["strategyShort"] == nil,
+          contract == nil || contract == DemoSessionStatus.fiveContract else { return false }
+      } else {
+        guard count <= 3, contract == nil || contract == DemoSessionStatus.multiContract ||
           (contract == DemoSessionStatus.catalogContract && count == 1) else { return false }
       }
     }
@@ -130,12 +139,12 @@ public enum DemoResearch {
       if key == "portfolioItems" {
         let allowed: Set<String> = ["instId","direction","covered","reducing","report","quantity","filled",
           "normalPx","backupPx","exitAt","reservedMargin","riskNormal","riskBackup","gross","margin","notional"]
-        guard kind == "account", let legs = value as? [[String: Any]], legs.count <= 3 else { return false }
+        guard kind == "account", let legs = value as? [[String: Any]], legs.count <= (event["strategyLimit"] as? Int ?? 3) else { return false }
         return legs.allSatisfy { allowed == Set($0.keys) && $0.values.allSatisfy(scalar) }
       }
       if key == "scanSymbols" {
         guard kind == "risk", event["predictionKind"] as? String == "three_scan",
-          [DemoSessionStatus.multiContract, DemoSessionStatus.catalogContract, DemoSessionStatus.exploreContract, DemoSessionStatus.v2ExploreContract].contains(event["experimentSha256"] as? String ?? ""),
+          [DemoSessionStatus.fiveContract, DemoSessionStatus.multiContract, DemoSessionStatus.catalogContract, DemoSessionStatus.exploreContract, DemoSessionStatus.v2ExploreContract].contains(event["experimentSha256"] as? String ?? ""),
           let names = value as? [String], names.count <= 32 else { return false }
         return names.allSatisfy { $0.range(of: #"\A[A-Z0-9]{1,40}-USDT-SWAP\z"#, options: .regularExpression) != nil }
       }
@@ -163,7 +172,7 @@ public enum DemoResearch {
         guard let numbers = value as? [String], numbers.count == 31,
           event["model"] as? String == DemoSessionStatus.threeName,
           event["modelExecutionEnabled"] as? Bool == false, event["trainingEligible"] as? Bool == false,
-          [DemoSessionStatus.multiContract, DemoSessionStatus.catalogContract, DemoSessionStatus.exploreContract, DemoSessionStatus.v2ExploreContract, DemoSessionStatus.oldExploreContract].contains(event["experimentSha256"] as? String ?? ""),
+          [DemoSessionStatus.fiveContract, DemoSessionStatus.multiContract, DemoSessionStatus.catalogContract, DemoSessionStatus.exploreContract, DemoSessionStatus.v2ExploreContract, DemoSessionStatus.oldExploreContract].contains(event["experimentSha256"] as? String ?? ""),
           event["horizonMs"] as? Int == 180_000 else { return false }
         return numbers.allSatisfy {
           $0.range(of: #"\A[0-9]{1,32}(?:\.[0-9]{1,32})?\z"#, options: .regularExpression) != nil
