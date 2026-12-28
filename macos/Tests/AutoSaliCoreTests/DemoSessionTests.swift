@@ -461,9 +461,17 @@ extension DemoSessionTests {
     withPool["sizingSha256"] = DemoSessionStatus.cashContract
     withPool["notionalPercent"] = 0
     var pool = book
-    pool["cashPool"] = "70"
-    pool["cashReserve"] = "30"
-    pool["cashRemaining"] = "66.982"
+    pool["cashPool"] = "100"
+    var cashLegs = legs
+    cashLegs[0]["plannedMargin"] = "1.5"
+    cashLegs[0]["leverage"] = 2
+    cashLegs[0]["plannedNotional"] = "3"
+    cashLegs[0]["targetQty"] = "8"
+    cashLegs[0]["plannedQty"] = "2"
+    cashLegs[0]["sizeReason"] = "exposure"
+    pool["items"] = cashLegs
+    pool["cashReserve"] = "0.024"
+    pool["cashRemaining"] = "96.982"
     pool["usedMargin"] = "1.5"
     pool["exitReserve"] = "0.018"
     withPool["portfolio"] = pool
@@ -475,6 +483,9 @@ extension DemoSessionTests {
     XCTAssertTrue(cash.publicDetails.joined().contains("面值不符 · LIT"))
     XCTAssertEqual(cash.threeScan?.excluded, 70)
     XCTAssertEqual(cash.budgetChoice, DemoSessionStatus.fullBudgetChoice)
+    XCTAssertTrue(cash.targetSummary(cash.budgetChoice,slots:5).contains("20.00"))
+    XCTAssertTrue(cash.portfolio?.items.first?.sizing?.contains("保证金 1.50") == true)
+    XCTAssertTrue(cash.portfolio?.cashDetail?.contains("费用与滑点预留 0.024") == true)
     XCTAssertTrue(cash.portfolio?.cashDetail?.contains("已占保证金 1.5") == true)
     withPool["notionalPercent"] = 25
     XCTAssertThrowsError(try status(withPool))

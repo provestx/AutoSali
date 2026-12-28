@@ -86,11 +86,11 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
   public let recoveryChecks, notionalPercent: Int?
   public static let percentages = [0, 5, 10, 15, 20, 25]
   public let fullBudget: Bool?
-  public static let cashContract = "ad3ad2a8d1e3d5aa0b6977a9424889e1fc4671add51b545bf0c7f4c7c794bd69"
+  public static let cashContract = "2a05ff257a1139dbd8cc32ea0ea37339f8552cb4169a0ebd441c09b78557e9fe"
   public static let fullBudgetChoice = -1
   public static let choices = percentages + [fullBudgetChoice]
   public var budgetChoice: Int { fullBudget == true ? Self.fullBudgetChoice : (notionalPercent ?? 0) }
-  public static let fullLimits = "按全部可用 USDT 计算，留权益 30% 安全垫，预留入场 10 和退出 30 基点。总名义限权益 100%，单币限 25%，多空不抵扣"
+  public static let fullLimits = "按可用 USDT 均分，按名义额预留入场 10 和退出 30 基点。总名义限权益 100%，单币限 25%，多空不抵扣。3 倍杠杆时保证金最多约为权益的三分之一"
   public static func targetLabel(_ percent: Int) -> String {
     if percent == fullBudgetChoice { return "满仓探索 · 可用 USDT 保证金预算" }
     return percent == 0 ? "每币最小张数" : "目标总名义仓位为 USDT 权益的 \(percent)%"
@@ -99,8 +99,9 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
     let label = Self.targetLabel(percent)
     if percent == Self.fullBudgetChoice, slots > 0, let account,
       let equity = Double(account.equity), let free = Double(account.available) {
-      let pool = portfolio?.cashPool.flatMap { Double($0) } ?? max(0, min(equity, free) - equity * 0.3)
-      return label + String(format: " · 预留后 %.2f · 每席最多 %.2f", pool, pool / Double(slots))
+      let pool = portfolio?.cashPool.flatMap { Double($0) } ?? max(0, min(equity, free))
+      let nominal = min(equity * 0.25, equity / Double(slots))
+      return label + String(format: " · 本席含费用预算 %.2f · 单币名义上限 %.2f USDT", pool / Double(slots), nominal)
     }
     guard percent > 0, slots > 0, let account, let equity = Double(account.equity), equity > 0 else { return label }
     let total = equity * Double(percent) / 100
@@ -146,8 +147,13 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
     public let cashPool, cashPerSeat, cashRemaining, cashReserve, exitReserve, usedMargin: String?
     public var cashDetail: String? {
       guard let cashRemaining, let cashReserve, let exitReserve else { return nil }
-      let actual = usedMargin ?? "待核实"
-      return "已占保证金 " + actual + " · 安全预留 " + cashReserve + " · 退出预留 " + exitReserve + " · 剩余预算 " + cashRemaining + " USDT"
+      func money(_ raw: String?) -> String {
+        guard let raw, let value = Double(raw), value.isFinite else { return "待核实" }
+        if value > 0 && value < 0.0001 { return "<0.0001" }
+        return String(format: value < 1 ? "%.4f" : "%.2f", value)
+      }
+      let costs = " · 费用与滑点预留 " + money(cashReserve) + "（含退出 " + money(exitReserve) + "）"
+      return "已占保证金 " + money(usedMargin) + costs + " · 未分配预算 " + money(cashRemaining) + " USDT"
     }
     public let checkingReceipt, independentReview: Bool?
     public let riskNormal, riskBackup, reservedMargin, gross, grossLimit, normalLimit, backupLimit: String
@@ -158,6 +164,8 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
       else { return false }
       return items.allSatisfy { item in
         item.instId.range(of: #"\A[A-Z0-9]{1,40}-USDT-SWAP\z"#, options: .regularExpression) != nil
+          && (item.leverage.map { (1...10).contains($0) } ?? true)
+          && [item.plannedMargin, item.plannedNotional].compactMap({ $0 }).allSatisfy(Self.amount)
           && ["long","short"].contains(item.direction) && item.receipt != nil
           && item.exitAt > 0 && item.exitAt < 253_402_300_800_000
           && [item.normalPx, item.backupPx, item.reservedMargin, item.riskNormal, item.riskBackup,
@@ -191,9 +199,16 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
         }.joined(separator: " · ")
       }
       public let targetQty, plannedQty, sizeReason: String?
+      public let plannedMargin, plannedNotional: String?
+      public let leverage: Int?
       public var sizing: String? {
         guard let targetQty, let plannedQty, let sizeReason,
           let cause = DemoSessionStatus.sizeReasons[sizeReason] else { return nil }
+        if let leverage, let plannedMargin, let plannedNotional,
+          let margin = Double(plannedMargin), let value = Double(plannedNotional) {
+          let plan = String(format: " · 计划名义 %.2f · 保证金 %.2f USDT", value, margin)
+          return "\(leverage) 倍 · 目标 \(targetQty) 张 · 计划 \(plannedQty) 张" + plan + " · " + cause
+        }
         return "开仓目标 \(targetQty) 张 · 计划 \(plannedQty) 张 · \(cause)"
       }
       public let margin, notional: String?

@@ -19,6 +19,9 @@ from .sizing import (
 )
 
 D = Decimal
+# 仅用于本人确认的 OKX 三分钟模拟资金分配。每单位名义额均预留，不能作为可配置的零预留。
+DEMO_ENTRY_FEE = D(".001")
+DEMO_EXIT_COST = D(".003")
 CAPS = {"A": (D(".25"), D("1")), "B": (D(".50"), D("1.50")), "C": (D("1"), D("2"))}
 
 
@@ -153,6 +156,7 @@ def allocate(
     requested: Decimal,
     *,
     adding=False,
+    demo_cash=False,
 ) -> Allocation:
     """other 含其他合约最坏在途风险。available 已扣实际仓位，未扣本系统新增预占。"""
     _numbers(
@@ -211,7 +215,23 @@ def allocate(
     headroom = min(terms.equity * single - own.notional, terms.equity * gross - total.notional)
     units = floor_lot(min(requested, units, headroom / (price * face)), instrument.lot)
     available = max(ZERO, terms.available - pending_margin)
-    reserve = terms.equity * limits.reserve_rate
+    if demo_cash:
+        if (
+            demo_cash is not True
+            or adding
+            or own != Exposure()
+            or limits != StudyLimits("A", D(".30"), D(".02"), 0, 1000)
+            or terms.fee_rate != DEMO_ENTRY_FEE
+            or len(terms.liquidation) != 1
+            or not all(type(k) is int and 1 <= k <= 10 for k in terms.liquidation)
+        ):
+            raise Denied("模拟资金分配超出确认范围")
+        # 实际可用已扣其他预占。按不利价格保留本次退出费用与滑点，开仓费另计。
+        reserve = units * face * price * DEMO_EXIT_COST
+        fee_price = price
+    else:
+        reserve = terms.equity * limits.reserve_rate
+        fee_price = entry
     estimates = {
         k: v
         for k, v in terms.liquidation.items()
@@ -227,7 +247,7 @@ def allocate(
         terms.mark,
         backup,
         available,
-        reserve + entry * face * units * terms.fee_rate,
+        reserve + fee_price * face * units * terms.fee_rate,
         limits.floor_rate,
         terms.dynamic_buffer,
         estimates,
@@ -240,7 +260,7 @@ def allocate(
         per[0] * quantity,
         per[1] * quantity,
         notional,
-        notional / leverage + entry * face * quantity * terms.fee_rate,
+        notional / leverage + fee_price * face * quantity * terms.fee_rate,
     )
     if reserve + extra.margin > available or not fits(
         limits, terms.equity, own + extra, total + extra

@@ -721,6 +721,17 @@ def record(conn, key, at, row, cutoff, through=None):
                     raise Rejected("组合快照异常")
                 event["portfolioItems"].append(
                     {
+                        **(
+                            {
+                                "plannedMargin": amount(leg, "plannedMargin"),
+                                "plannedNotional": amount(leg, "plannedNotional"),
+                                "leverage": leg["leverage"],
+                            }
+                            if event.get("fullBudget")
+                            and type(leg.get("leverage")) is int
+                            and 1 <= leg["leverage"] <= 10
+                            else {}
+                        ),
                         "instId": check_symbol(leg["instId"]),
                         "exitAt": time_ms(leg["exitAt"]),
                         **{k: leg[k] for k in ("covered", "reducing", "direction", "report")},

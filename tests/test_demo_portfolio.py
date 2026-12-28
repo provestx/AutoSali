@@ -829,6 +829,9 @@ async def test_finder_multi_plan(
                 {"fullBudget": 1},
                 {"fullBudget": False},
                 {"sizingSha256": strategy.SIZING},
+                {
+                    "sizingSha256": "ad3ad2a8d1e3d5aa0b6977a9424889e1fc4671add51b545bf0c7f4c7c794bd69"
+                },
                 {"notionalPercent": 25},
             ):
                 assert not (await request(**{**cmd, **error}))["ok"]
@@ -911,6 +914,12 @@ async def test_finder_multi_plan(
         if cash:
             assert all(e["fullBudget"] and e["sizingSha256"] == strategy.CASH for e in predictions)
             assert any("cashRemaining" in e for e in events if e["kind"] == "account")
+            assert any(
+                l["leverage"] == 2 and D(l["plannedMargin"]) * 2 == D(l["plannedNotional"])
+                for e in events
+                if e.get("fullBudget")
+                for l in e.get("portfolioItems", [])
+            )
         if preset > 0:
             assert all(e["comparisonSide"] == "flat" for e in predictions)
         assert len([e for e in events if e["kind"] == "fill"]) == limit * 2
@@ -1759,24 +1768,24 @@ def test_cash_plan_and_reserved_costs():
     funds = Funds(D(5000), D(3500), 100)
     held = Exposure(margin=D(900), notional=D(1500))
     pool, seat, left = portfolio.cash_plan(funds, held, 5)
-    assert (pool, seat, left) == (2000, 400, D("1095.5"))
-    assert portfolio.cash_plan(funds, held, 5, D(1200)) == (2900, 580, D("1995.5"))
-    assert portfolio.cash_plan(Funds(D(5000), D(1400), 100), held, 5) == (0, 0, 0)
+    assert (pool, seat, left) == (3500, 700, D("2595.5"))
+    assert portfolio.cash_plan(funds, held, 5, D(1200)) == (4400, 880, D("3495.5"))
+    assert portfolio.cash_plan(Funds(D(5000), D(1400), 100), held, 5) == (1400, 280, D("495.5"))
     for extra in (
         Exposure(notional=D(1001), margin=D(100)),
-        Exposure(notional=D(500), margin=D(399)),
+        Exposure(notional=D(500), margin=D(699)),
     ):
         with pytest.raises(Rejected):
             portfolio.budget(funds, held, extra, slots=5, cash=True)
     with pytest.raises(Rejected):
         portfolio.budget(
             funds,
-            Exposure(margin=D(1900), notional=D(2000)),
+            Exposure(margin=D(3400), notional=D(3500)),
             Exposure(margin=D(95), notional=D(100)),
             slots=5,
             cash=True,
         )
-    portfolio.budget(funds, held, Exposure(notional=D(500), margin=D(398)), slots=5, cash=True)
+    portfolio.budget(funds, held, Exposure(notional=D(500), margin=D(698)), slots=5, cash=True)
     with pytest.raises(Rejected):
         portfolio.budget(funds, held, Exposure(), slots=5)
 
@@ -2022,3 +2031,90 @@ def test_label_gap_classification(clock, case, monkeypatch):
         if case == "bad_format"
         else []
     )
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize("five", [True])
+@pytest.mark.parametrize("leverage,free", [(1, 5000), (3, 5000), (3, 1200)])
+def test_cash_dynamic_five_slots(
+    pg_db, venues, clock, tmp_path, multi_catalog, five, leverage, free
+):
+    # 直接走模拟传输，逐笔扣减可用资金、返回实际逐仓占用。按标记价 100 和面值 0.01 计。
+    old = venues.transport.handler
+
+    def send(req):
+        if req.url.path.endswith("/market/books"):
+            return response(
+                [
+                    {
+                        "asks": [["100.01", "5000", "0", "1"]],
+                        "bids": [["99.99", "5000", "0", "1"]],
+                        "ts": str(clock[0]),
+                    }
+                ]
+            )
+        if req.url.path.endswith("/account/leverage-info"):
+            return response(
+                [
+                    {
+                        "instId": req.url.params["instId"],
+                        "mgnMode": "isolated",
+                        "posSide": "net",
+                        "lever": str(leverage),
+                    }
+                ]
+            )
+        if req.url.path.endswith("/account/balance"):
+            used = sum(D(row["margin"]) for row in venues.positions.values())
+            return response(
+                [
+                    {
+                        "details": [
+                            dict(
+                                DETAIL,
+                                eq="5000",
+                                availBal=format(free - used, "f"),
+                                uTime=str(clock[0]),
+                            )
+                        ]
+                    }
+                ]
+            )
+        result = old(req)
+        if req.method == "POST":
+            for pos in venues.positions.values():
+                pos["margin"] = format(abs(D(pos["pos"])) / leverage, "f")
+        return result
+
+    venues.transport.handler = send
+    with closing(DemoSession(pg_db[0], KEYS, home=tmp_path)) as s:
+        s.connect()
+        v = s.three_minute(
+            Event(), identity=multi_catalog(3, 5), target_percent=strategy.FULL, rolling=True
+        )
+        for _ in range(5):
+            v = s.tick()
+            b = v["portfolio"]
+            assert D(b["cashRemaining"]) >= 0
+            assert D(b["reservedMargin"]) + D(b["exitReserve"]) <= D(free)
+        assert len(venues.posts) == len(venues.positions) == len(venues.protection) == 5, (
+            v.get("fault"),
+            v.get("experimentStatus"),
+            v["threePoints"][:1],
+        )
+        assert {body["side"] for _, body in venues.posts} == {"buy", "sell"}
+        assert D(b["cashPool"]) == free
+        assert D(b["cashReserve"]) == D(b["gross"]) * D(".004")
+        assert D(b["gross"]) <= 5000
+        for leg in b["items"]:
+            planned = D(leg["plannedNotional"])
+            assert planned <= 1000 and leg["leverage"] == leverage
+            assert D(leg["plannedMargin"]) + planned * D(".004") <= D(free) / 5
+            if leverage == 3 and free == 5000:
+                assert leg["sizeReason"] == "exposure"
+        if leverage == 3 and free == 5000:
+            assert 1660 < D(b["usedMargin"]) <= D(5000) / 3
+        else:
+            assert D(free) * D(".98") < D(b["usedMargin"]) < D(free)
+        s.tick()
+        assert len(venues.posts) == 5 and not v["pending"]

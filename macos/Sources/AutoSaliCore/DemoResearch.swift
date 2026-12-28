@@ -189,7 +189,13 @@ public enum DemoResearch {
         let allowed: Set<String> = ["instId","direction","covered","reducing","report","quantity","filled",
           "normalPx","backupPx","exitAt","reservedMargin","riskNormal","riskBackup","gross","margin","notional"]
         guard kind == "account", let legs = value as? [[String: Any]], legs.count <= (event["strategyLimit"] as? Int ?? 3) else { return false }
-        return legs.allSatisfy { allowed == Set($0.keys) && $0.values.allSatisfy(scalar) }
+        let planned = allowed.union(["plannedMargin", "plannedNotional", "leverage"])
+        return legs.allSatisfy { leg in
+          guard leg.values.allSatisfy(scalar) else { return false }
+          if Set(leg.keys) == allowed { return true }
+          return event["fullBudget"] as? Bool == true && Set(leg.keys) == planned
+            && (1...10).contains(leg["leverage"] as? Int ?? 0)
+        }
       }
       if key == "scanSymbols" {
         guard kind == "risk", event["predictionKind"] as? String == "three_scan",
