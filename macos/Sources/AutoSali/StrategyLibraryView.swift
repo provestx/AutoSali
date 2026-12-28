@@ -1,0 +1,182 @@
+#if os(macOS)
+  import AutoSaliCore
+  import Combine
+  import SwiftUI
+
+  @MainActor private final class StrategyDesk: ObservableObject {
+    @Published var state: StrategyState?
+    @Published var busy = false
+    @Published var notice = ""
+    @Published var failed = false
+    @Published var pending: Approval?
+
+    struct Approval: Identifiable {
+      let id = UUID()
+      let row: StrategyEntry
+      let action: StrategyRequest.Action
+      let state: StrategyState
+
+      var verb: String {
+        switch action {
+        case .install: return "下载安装"
+        case .rollback: return "回退选择"
+        default: return "选择策略"
+        }
+      }
+    }
+
+    func send(_ request: StrategyRequest, client: StrategyClient) {
+      guard !busy else { return }
+      busy = true
+      failed = false
+      notice = ""
+      Task {
+        defer { busy = false }
+        do {
+          let snapshot = try await client.run(request)
+          state = snapshot
+          switch request.op {
+          case .check:
+            notice =
+              snapshot.available == 0 ? "已检查，没有可安装的新策略。" : "已检查，有 \(snapshot.available) 项可安装。"
+          case .install: notice = "已安装，无需重启。选择保持不变。"
+          case .select, .rollback: notice = "已保存下次选择。当前会话保持原策略。"
+          case .status: break
+          }
+        } catch {
+          failed = true
+          notice = (error as? ClientError)?.errorDescription ?? "策略库暂时不可用，请刷新后重试。"
+        }
+      }
+    }
+  }
+
+  /// 嵌入模拟会话页。只维护下次偏好，不能发起或恢复会话。
+  @MainActor struct StrategyLibraryView: View {
+    @StateObject private var desk = StrategyDesk()
+    let client: StrategyClient
+
+    init(client: StrategyClient = StrategyClient()) { self.client = client }
+
+    var body: some View {
+      Panel("交易策略", "仅限 3 分钟虚拟实验 · Daily 不适用 · 未证明盈利优势") {
+        HStack {
+          VStack(alignment: .leading, spacing: 4) {
+            Text("下次选择").font(.caption).foregroundStyle(.secondary)
+            Text(desk.state?.choice?.label ?? "尚未选择").font(.title3.bold())
+          }
+          Spacer()
+          if desk.busy { ProgressView().controlSize(.small) }
+          Button("刷新") { desk.send(.status, client: client) }
+            .accessibilityIdentifier("strategy.refresh")
+          Button("检查新策略") { desk.send(.check, client: client) }
+            .buttonStyle(.borderedProminent)
+            .accessibilityIdentifier("strategy.check")
+        }.padding(12).background(Style.teal.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+        Text("安装不会切换策略。新会话须另行确认。本组件尚未接入会话启动，不改变原有规则。")
+          .font(.callout).foregroundStyle(.secondary)
+        if !desk.notice.isEmpty {
+          Text(desk.notice).foregroundStyle(desk.failed ? Style.loss : Style.teal)
+            .accessibilityIdentifier("strategy.notice")
+        }
+        if let state = desk.state {
+          Text("AutoSali \(state.app)   ·   " + (state.revision.map { "策略目录 v\($0)" } ?? "本机策略库"))
+            .font(.caption).foregroundStyle(.secondary)
+          section("本机策略", rows: state.rows.filter { $0.installed }, state: state)
+          section("可安装", rows: state.rows.filter { !$0.installed && $0.compatible }, state: state)
+          section("暂不兼容", rows: state.rows.filter { !$0.installed && !$0.compatible }, state: state)
+        }
+        Divider()
+        Label("费用与组合约束", systemImage: "shield.lefthalf.filled").font(.headline)
+        Text("双边费用对照 10 bp，不含价差、滑点或资金费。低于费用仍可能出现实验信号。").font(.callout)
+        Text("最多 1 个净仓，逐仓、最小张数、不加仓。正常 / 兜底风险上限为单币 0.5% / 1%，组合 2.5% / 5%。原有风控与熔断优先。")
+          .font(.callout).foregroundStyle(.secondary)
+      }
+      .disabled(desk.busy)
+      .fixedSize(horizontal: false, vertical: true)
+      .onAppear {
+        #if !AUTOSALI_MAC_CHECK
+          desk.send(.status, client: client)
+        #endif
+      }
+      // 主窗口已有会话 Alert。独立 sheet 避免策略确认被其覆盖。
+      .sheet(item: $desk.pending) { approval in
+        let row = approval.row
+        VStack(alignment: .leading, spacing: 12) {
+          Text(approval.verb + " · " + row.label).font(.title2.bold())
+          Text(row.source).foregroundStyle(.secondary)
+          Text(row.rule.thresholds)
+          Text("SHA-256 " + row.digest).font(.system(.caption, design: .monospaced))
+            .textSelection(.enabled)
+          Text(
+            approval.action == .install
+              ? "仅写入本机策略库，不会自动选择。"
+              : "只保存下次选择，当前会话不变。模拟实验须另行确认。")
+          Text("仅限 3 分钟虚拟实验，未证明优势。").foregroundStyle(Style.violet)
+          Divider()
+          HStack {
+            Spacer()
+            Button("取消") { desk.pending = nil }.keyboardShortcut(.cancelAction)
+            Button("确认" + approval.verb) {
+              desk.pending = nil
+              if let request = try? approval.state.confirmation(approval.action, row: row) {
+                desk.send(request, client: client)
+              }
+            }.buttonStyle(.borderedProminent).accessibilityIdentifier("strategy.confirm")
+          }
+        }.padding(24).frame(width: 520)
+      }
+    }
+
+    @ViewBuilder private func section(_ name: String, rows: [StrategyEntry], state: StrategyState)
+      -> some View
+    {
+      if !rows.isEmpty {
+        Text(name + " · " + String(rows.count)).font(.subheadline.bold()).foregroundStyle(
+          .secondary)
+        ForEach(rows) { row in
+          card(row, state: state).padding(12)
+            .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 8))
+            .overlay(
+              RoundedRectangle(cornerRadius: 8).strokeBorder(
+                state.selected == row.digest ? Style.teal : Color.secondary.opacity(0.16)))
+        }
+      }
+    }
+
+    private func card(_ row: StrategyEntry, state: StrategyState) -> some View {
+      let selected = state.selected == row.digest
+      let rollback = state.previous == row.digest
+      return VStack(alignment: .leading, spacing: 6) {
+        HStack {
+          Text(row.label).font(.headline)
+          if row.newerAvailable { Text("有新版").foregroundStyle(Style.violet) }
+          if selected {
+            Label("下次已选", systemImage: "checkmark.circle.fill").foregroundStyle(Style.teal)
+          }
+          Spacer()
+          if !row.compatible {
+            Text("版本不兼容").foregroundStyle(Style.loss)
+          } else if !selected {
+            Button(row.installed ? (rollback ? "回退到此策略…" : "选择…") : "下载安装…") {
+              desk.pending = .init(
+                row: row,
+                action: row.installed ? (rollback ? .rollback : .select) : .install, state: state)
+            }.accessibilityIdentifier("strategy.\(row.rule.id).\(row.rule.version)")
+          }
+        }
+        Text(row.rule.thresholds).monospacedDigit()
+        Text("\(row.source)  ·  \(row.installed ? "已安装" : "未安装")  ·  \(row.rule.horizonSeconds) 秒")
+          .foregroundStyle(.secondary).font(.callout)
+        DisclosureGroup("版本与校验信息") {
+          VStack(alignment: .leading, spacing: 4) {
+            Text("\(row.rule.id)  ·  \(row.rule.engine)  ·  \(row.bytes) 字节")
+            Text("适用软件 ≥ \(row.rule.minApp) 且 < \(row.rule.maxAppExclusive)")
+            if let commit = row.commit { Text("来源提交 " + commit) }
+            Text("SHA-256 " + row.digest).font(.system(.caption, design: .monospaced))
+          }.textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+        }.font(.caption)
+      }
+    }
+  }
+#endif
