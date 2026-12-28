@@ -67,7 +67,7 @@ public enum DemoResearch {
   /// 即使本机后台意外带上额外的私有列，也不能将未经审查的字段原封不动写入文件。
   private static let fields: Set<String> = [
     "faultKind","faultStage","faultEndpoint","faultFirst","faultLast","faultCount","faultRecovered","faultRequestId",
-    "faultCode","faultHTTP","faultCheck","faultPending",
+    "tradeAction","submittedAt","positionDecision","faultRetryAt","faultBillType","faultBillSubType","faultCode","faultHTTP","faultCheck","faultPending",
     "strategyId","strategyVersion","strategySha256","strategyLong","strategyShort","strategyLimit","strategyFloor","strategyMin","strategyMax",
     "unifiedBuild", "unifiedSha256", "gapReason", "portfolioItems", "portfolioVerified", "riskNormal", "riskBackup", "gross",
     "reservedMargin", "grossLimit", "normalLimit", "backupLimit",
@@ -116,6 +116,17 @@ public enum DemoResearch {
     }
     return event.allSatisfy { key, value in
       guard fields.contains(key) else { return false }
+      if key == "tradeAction" {
+        guard kind == "fill" || kind == "order" else { return false }
+        if value is NSNull { return true }
+        guard let action = value as? String, let side = event["side"] as? String,
+          let reduce = event["reduceOnly"] as? Bool, ["buy","sell"].contains(side) else { return false }
+        let expected = reduce ? (side == "buy" ? "close_short" : "close_long")
+          : (side == "buy" ? "open_long" : "open_short")
+        return action == expected
+      }
+      if key == "positionDecision" { return kind == "risk" && value as? String == "hold" }
+      if key == "submittedAt" { return kind == "order" && (value is NSNull || (value as? Int ?? 0) > 0) }
       if key == "portfolioItems" {
         let allowed: Set<String> = ["instId","direction","covered","reducing","report","quantity","filled",
           "normalPx","backupPx","exitAt","reservedMargin","riskNormal","riskBackup","gross","margin","notional"]

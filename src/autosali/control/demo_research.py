@@ -328,10 +328,19 @@ def record(conn, key, at, row, cutoff, through=None):
             else None,
             referencePx=amount(row, "referencePx", positive=True),
         )
+    if kind == "risk" and row.get("positionDecision") == "hold":
+        event["positionDecision"] = "hold"
     if kind == "risk" and row.get("decisionId"):
         event["decisionId"] = stable_id("decision", row["decisionId"])
     if kind in ("order", "fill"):
+        from .trade_timeline import action
+
         event["ordId"] = stable_id("order", symbol, row.get("ordId"))
+        event["tradeAction"] = action(row)[0]
+        if kind == "order":
+            event["submittedAt"] = time_ms(row.get("submittedAt"))
+        elif type(row.get("reduceOnly")) is bool:
+            event["reduceOnly"] = row["reduceOnly"]
     if row.get("unifiedBuild") == unified.BUILD and row.get("unifiedSha256") == unified.PACKAGE:
         event.update(unifiedBuild=unified.BUILD, unifiedSha256=unified.PACKAGE)
     if kind == "error":

@@ -198,3 +198,109 @@ def test_mixed_sources_or_bad_fill_fail_closed(pg_db, bad):
     insert(db, SESSION, {**FILL, **bad})
     with pytest.raises(Rejected):
         observe(db, REQ)
+
+
+@pytest.mark.postgres
+def test_trade_timeline_old_short_cycles_and_gaps(pg_db):
+    """复现旧版每单三条委托事件和一条成交，所有时间、价格、数量及编号均为合成。"""
+    db = pg_db[0]
+    insert(db, SESSION)
+    for i, symbol in enumerate([SYMBOL, "DOGE-USDT-SWAP"]):
+        at = T + 180000 * i + 1000
+        decision = f"decision{i}"
+        signal = {
+            "kind": "risk",
+            "predictionKind": "three_minute",
+            "instId": symbol,
+            "scanAt": at,
+            "decisionId": decision,
+            "generatedAt": at + 52,
+            "targetEnd": at + 180000,
+            "side": "short",
+            "comparisonSide": "flat",
+            "probabilityUp": "0.47",
+            "expectedReturnBps": "-0.7",
+            "reason": "本批候选待复核。",
+        }
+        scan = {
+            "kind": "risk",
+            "predictionKind": "three_scan",
+            "scanAt": at,
+            "scanStatus": "progress",
+            "scanTotal": 80,
+            "scanEligible": 46,
+            "scanQuoteExcluded": 20,
+            "scanPredicted": 1,
+            "scanVisited": 46,
+            "scanRemaining": 0,
+            "scanReused": 0,
+            "scanRefused": 0,
+            "scanGaps": {"zero_volume": 45},
+        }
+        gaps = [
+            {
+                "kind": "risk",
+                "predictionKind": "three_minute_gap",
+                "gapReason": "zero_volume",
+                "scanAt": at,
+                "instId": f"SIM{x}-USDT-SWAP",
+            }
+            for x in range(45)
+        ]
+        insert(db, scan, *gaps, signal, dict(scan, scanDone=at + 110), start=at + 110)
+        for close in (0, 1):
+            sent = at + 500 + close * 153000
+            common = {
+                "decisionId": decision,
+                "side": "buy" if close else "sell",
+                "instId": symbol,
+                "ordId": str(580 + i * 10 + close),
+                "clOrdId": f"test{i}{close}",
+            }
+            order = {**ORDER, **common, "reduceOnly": bool(close), "sz": "60"}
+            fill = {**FILL, **common, "tradeId": str(900 + close + i * 10), "fillTime": sent + 3}
+            insert(
+                db,
+                dict(order, state="intent", ordId=""),
+                order,
+                dict(order, state="filled", accFillSz="60", updatedAt=sent + 3),
+                fill,
+                fill,
+                start=sent + 3000,
+            )
+        insert(db, *([{"kind": "error", "reason": "账单未核实"}] * 45), start=at + 170000)
+    query = REQ | {"timeline": True}
+    view = observe(db, query)
+    events = view["events"]
+    assert not view["more"] and len(events) == 20
+    assert [e["at"] for e in events] == sorted([e["at"] for e in events], reverse=True)
+    assert sum(e["kind"] == "order" for e in events) == 12
+    fills = [e for e in events if e["kind"] == "fill"]
+    assert [e["title"] for e in fills] == ["买入平空 · 逐笔成交", "卖出开空 · 逐笔成交"] * 2
+    assert all(e["at"] - e["originAt"] == 3000 for e in fills)
+    assert "SIM44" in str(events) and "零成交量" in str(events)
+    assert "规格排除 14" in str(events) and "已核实 1 币" in str(events)
+    assert "本机提交', 'value': '未知" in str(events)
+    trace = observe(db, query | {"sessionId": "s1", "decisionId": "decision1"})["events"]
+    assert len(trace) == 9 and all(e["symbol"] == "DOGE-USDT-SWAP" for e in trace)
+    assert "47.00%" in str(trace) and "-0.7" in str(trace)
+    assert not db.execute(
+        "SELECT 1 FROM snapshots WHERE payload->>'kind'='fill' AND payload ? 'reduceOnly'"
+    ).fetchall()
+
+
+@pytest.mark.postgres
+def test_trade_timeline_unlinked_fill_and_pagination(pg_db):
+    db = pg_db[0]
+    insert(db, SESSION, dict(ORDER, reduceOnly=False, decisionId="d1"), dict(FILL, decisionId="d2"))
+    insert(db, *([DECISION] * PAGE), start=T + 10)
+    insert(db, dict(ORDER, state="rejected", reduceOnly=True, reason="风控未通过。"), start=T + 5)
+    q = REQ | {"timeline": True, "sessionId": "s1"}
+    page = observe(db, q)
+    assert page["more"]
+    rest = observe(db, q | {"before": page["events"][-1]["id"]})["events"]
+    assert len(rest) == 3 and rest[0]["title"].startswith("买入平空")
+    assert "开平未知" in rest[1]["title"] and "风控未通过" in rest[0]["detail"]
+    for override in ({"timeline": "true"}, {"kind": "order"}, {"export": {}}):
+        with pytest.raises(Rejected):
+            observe(db, q | override)

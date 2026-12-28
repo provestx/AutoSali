@@ -208,6 +208,7 @@ def order_event(pending: dict, state: str, *, remote=False) -> dict:
         **{key: pending[key] for key in ("decisionId", "ordId", "accFillSz", "referencePx")},
         "px": body.get("px"),
         "createdAt": pending["created"],
+        "submittedAt": pending.get("submittedAt"),
         "updatedAt": pending.get("updatedAt"),
     }
 

@@ -3,7 +3,8 @@ import Foundation
 public struct RunDiagnostic: Decodable, Sendable, Equatable {
   public let faultStage, faultKind, faultEndpoint, faultRequestId: String
   public let faultCheck, faultCode: String?
-  public let faultHTTP, faultRecovered: Int?
+  public let faultBillType, faultBillSubType: String?
+  public let faultHTTP, faultRecovered, faultRetryAt: Int?
   public let faultFirst, faultLast, faultCount: Int
   public let faultPending: Bool
   private static let stages = [
@@ -63,6 +64,30 @@ public struct RunDiagnostic: Decodable, Sendable, Equatable {
     "usdt_missing": "缺少 USDT 余额记录",
     "usdt_equity": "未核实正数 USDT 权益",
     "usdt_available": "未核实 USDT 可用余额",
+    "bill_window": "begin/end 区间为空或顺序错误",
+    "bill_history": "begin 超出近七天可查范围",
+    "bill_future": "end 超前服务器校时超过一秒",
+    "bill_clock": "server_ms 校时已过期",
+    "bill_data": "data 记录结构异常",
+    "bill_page": "data 超出每页 100 条",
+    "bill_id": "data[].billId 格式异常",
+    "bill_conflict": "data[].billId 重复且内容冲突",
+    "bill_cursor": "after 翻页游标未向前推进",
+    "bill_limit": "after 翻页达到时间或页数上限",
+    "bill_currency": "data[].ccy 未核实为 USDT",
+    "bill_timestamp": "data[].ts 时间戳格式异常",
+    "bill_before": "data[].ts 早于本次查询起点",
+    "bill_after": "data[].ts 晚于本次查询截止",
+    "bill_kind": "data[].type/subType 组合未识别",
+    "bill_product": "data[].instType 未核实为永续",
+    "bill_symbol": "data[].instId 未核实为 USDT 永续",
+    "bill_transfer": "data[].balChg 转账金额缺失或异常",
+    "bill_sign": "data[].balChg 与转账方向冲突",
+    "bill_route": "data[].from/to 与转账方向冲突",
+    "bill_fee": "data[].fee 交易费缺失或异常",
+    "bill_pnl": "data[].pnl 资金费缺失或异常",
+    "bill_funding": "data[].pnl 与资金费方向冲突",
+    "bill_source": "source 账单来源不匹配",
   ]
   private static let endpoints = [
     "TIME": "public/time",
@@ -93,22 +118,49 @@ public struct RunDiagnostic: Decodable, Sendable, Equatable {
     "CANCEL": "撤单",
     "LOCAL": "本机",
   ]
+  private static let billTypes: Set<String> = ["1", "2", "8", "unknown"]
+  private static let billSubTypes: Set<String> = ["1", "2", "3", "4", "5", "6", "11", "12", "173", "174", "100", "101", "104", "105", "112", "113", "unknown"]
   var valid: Bool {
-    Self.stages[faultStage] != nil && Self.issues[faultKind] != nil
+    if faultStage != "bills" && (faultBillType != nil || faultBillSubType != nil) { return false }
+    if let value = faultBillType, !Self.billTypes.contains(value) { return false }
+    if let value = faultBillSubType, !Self.billSubTypes.contains(value) { return false }
+    return Self.stages[faultStage] != nil && Self.issues[faultKind] != nil
       && Self.endpoints[faultEndpoint] != nil
       && faultRequestId.range(of: #"\A[0-9a-f]{32}\z"#, options: .regularExpression) != nil
       && (faultCode.map { $0.range(of: #"\A[0-9]{5}\z"#, options: .regularExpression) != nil }
         ?? true)
       && (faultHTTP.map { (100...599).contains($0) } ?? true)
       && (faultCheck.map { Self.checks[$0] != nil } ?? true)
+      && (faultRetryAt.map { $0 > faultLast && $0 < 253402300800000 && faultStage == "bills" } ?? true)
       && faultFirst > 0 && faultLast > 0 && faultCount > 0
+  }
+  public func critical(blocked: Bool) -> Bool {
+    if faultRecovered != nil { return false }
+    if faultPending || ["permission","authentication","environment","ip","control","account","balance","redirect"].contains(faultKind) {
+      return true
+    }
+    if faultStage == "bills", faultRetryAt != nil { return false }
+    return blocked || faultStage == "protect" || faultStage == "receipt"
+  }
+  public func notice(ended: Bool) -> String {
+    if faultRecovered != nil { return "已恢复 · " + (Self.stages[faultStage] ?? "只读核对") }
+    if faultStage == "bills", let retry = faultRetryAt {
+      if ended { return "本场账单未完整同步，费用与净转入未知" }
+      return "账单暂未同步，费用与净转入未知 · 北京 " + ShanghaiClock.compact(retry) + " 起自动重试"
+    }
+    return summary
   }
   public var summary: String {
     let stage = Self.stages[faultStage] ?? "未知阶段"
     let issue = faultCheck.flatMap { Self.checks[$0] } ?? Self.issues[faultKind] ?? "未知原因"
     let endpoint = Self.endpoints[faultEndpoint] ?? "未知接口"
-    return [stage, issue, endpoint, faultHTTP.map { "HTTP \($0)" }, faultCode.map { "OKX " + $0 }]
-      .compactMap { $0 }.joined(separator: " · ")
+    var parts = [stage, issue, endpoint]
+    if let status = faultHTTP { parts.append("HTTP \(status)") }
+    if let code = faultCode { parts.append("OKX " + code) }
+    if faultStage == "bills", let check = faultCheck { parts.append(check) }
+    if let value = faultBillType { parts.append("type " + value) }
+    if let value = faultBillSubType { parts.append("subType " + value) }
+    return parts.joined(separator: " · ")
   }
   public var timeline: String {
     let start = DemoSessionStatus.beijingTime(faultFirst)

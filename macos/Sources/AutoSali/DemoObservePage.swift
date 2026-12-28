@@ -105,13 +105,13 @@
       @Published var exportNotice: String?
       @Published var loaded: DemoObserveQuery?
       @Published var revision = 0
-      @Published var showChart = false
+      @Published var section = 0
 
       var request: RequestKey {
         RequestKey(
           query: DemoObserveQuery(
-            sessionId: selected.isEmpty ? nil : selected, kind: kind, before: cursors.last,
-            decisionId: trace),
+            sessionId: selected.isEmpty ? nil : selected, kind: section == 0 ? nil : kind, before: cursors.last,
+            decisionId: trace, timeline: section == 0),
           revision: revision)
       }
 
@@ -198,11 +198,22 @@
           if let session = data.session {
             sessionBar(data, session)
             metrics(data)
-            Picker("观察内容", selection: $replay.showChart) {
-              Text("决策与时间线").tag(false)
-              Text("持仓与虚拟资金").tag(true)
-            }.pickerStyle(.segmented).labelsHidden().frame(maxWidth: 360)
-            if replay.showChart {
+            Picker("观察内容", selection: Binding(
+              get: { replay.section },
+              set: { choice in
+                replay.select(replay.selected)
+                replay.section = choice
+              })
+            ) {
+              Text("交易决策时间线").tag(0)
+              Text("全部事件").tag(1)
+              Text("持仓与虚拟资金").tag(2)
+            }.pickerStyle(.segmented).labelsHidden().frame(maxWidth: 520)
+            if replay.section == 0 {
+              Text(data.capacityText + "  ·  最新快照，空槽不保证开仓")
+                .font(.callout.monospacedDigit()).foregroundStyle(.secondary)
+              timeline(data, session)
+            } else if replay.section == 2 {
               DemoFundsChart(data: data).id(session.id)
               holdings(data)
             } else {
@@ -339,7 +350,10 @@
     private func timeline(_ data: DemoObservation, _ session: DemoObservation.Session) -> some View
     {
       let events = data.events.filter { $0.matches(replay.search) }
-      return Panel("会话时间线", "按落账顺序从新到旧。展开记录可核对编号、时间及费用。") {
+      let trading = replay.section == 0
+      let title = trading ? "交易决策时间线" : "会话时间线"
+      let caption = trading ? "按北京时间落账从新到旧。模型目标、委托状态与逐笔成交分别显示。展开扫描可核对落选币种。" : "按落账顺序从新到旧。展开记录可核对编号、时间及费用。"
+      return Panel(title, caption) {
         if let id = replay.trace {
           HStack {
             Text("追踪决策 \(id.prefix(12)) · 只列出已关联的事件")
@@ -348,18 +362,20 @@
           }
         }
         HStack {
-          Menu(replay.kind?.title ?? "全部事件") {
-            Button("全部事件") {
-              replay.kind = nil
-              replay.cursors = []
-            }
-            ForEach(DemoObservation.Kind.allCases, id: \.self) { kind in
-              Button(kind.title) {
-                replay.kind = kind
+          if !trading {
+            Menu(replay.kind?.title ?? "全部事件") {
+              Button("全部事件") {
+                replay.kind = nil
                 replay.cursors = []
               }
-            }
-          }.fixedSize()
+              ForEach(DemoObservation.Kind.allCases, id: \.self) { kind in
+                Button(kind.title) {
+                  replay.kind = kind
+                  replay.cursors = []
+                }
+              }
+            }.fixedSize()
+          }
           TextField("在本页查合约、编号或原因", text: $replay.search)
             .textFieldStyle(.roundedBorder)
           Button("较新") { _ = replay.cursors.popLast() }.disabled(replay.cursors.isEmpty)
@@ -375,7 +391,7 @@
         }
         ForEach(events) { event in
           Divider()
-          DemoEventRow(event: event)
+          DemoEventRow(event: event, trading: trading)
           if replay.trace == nil, let id = event.decisionId {
             Button("追踪关联事件") { trace(session.id, id) }.buttonStyle(.link)
           }
@@ -387,6 +403,7 @@
   private struct DemoEventRow: View {
     let event: DemoObservation.Event
     var featured = false
+    var trading = false
 
     private var icon: String {
       switch event.kind {
@@ -409,7 +426,11 @@
           Tag(name: event.source.title, tint: event.source == .official ? Style.teal : Style.violet)
         }
         Text(event.detail).fixedSize(horizontal: false, vertical: true)
-        Text("记录 \(DemoTime.stamp(event.at))")
+        if trading && !event.tradeSummary.isEmpty {
+          Text(event.tradeSummary).font(.callout.monospacedDigit())
+            .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+        }
+        Text("落账 \(DemoTime.stamp(event.at))")
           .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
       }
     }

@@ -7,16 +7,18 @@ public struct DemoObserveQuery: Encodable, Hashable, Sendable {
   public let kind: DemoObservation.Kind?
   public let before: Int?
   public let decisionId: String?
+  public let timeline: Bool?
   public let export: DemoResearch.Cursor?
 
   public init(
     sessionId: String? = nil, kind: DemoObservation.Kind? = nil, before: Int? = nil,
-    decisionId: String? = nil, export: DemoResearch.Cursor? = nil
+    decisionId: String? = nil, export: DemoResearch.Cursor? = nil, timeline: Bool = false
   ) {
     self.sessionId = sessionId
     self.kind = kind
     self.before = before
     self.decisionId = decisionId
+    self.timeline = timeline ? true : nil
     self.export = export
   }
 
@@ -30,6 +32,7 @@ public struct DemoObserveQuery: Encodable, Hashable, Sendable {
     guard sessionId.map(DemoObservation.validID) ?? true,
       before.map({ $0 > 0 && sessionId != nil }) ?? true,
       decisionId.map({ DemoObservation.validID($0) && sessionId != nil }) ?? true,
+      timeline == nil || (kind == nil && export == nil),
       export == nil || (sessionId != nil && kind == nil && before == nil && decisionId == nil)
     else { throw ClientError.mismatch }
     return try await Task.detached(priority: .utility) {
@@ -93,6 +96,13 @@ public struct DemoObservation: Decodable, Sendable {
     public let title, detail: String
     public let facts: [Fact]
 
+    public var tradeSummary: String {
+      let labels: Set<String> = ["生成时间","模型上涨概率","预计收益（基点）","冻结策略","本场币种上限",
+        "入场阈值","持仓决策","开仓决策","本机提交","回执时间","成交时间","reduceOnly","完成时间","原因","本轮新开"]
+      return facts.filter { labels.contains($0.label) }.map { $0.label + " " + $0.value }
+        .joined(separator: "   ·   ")
+    }
+
     public func matches(_ text: String) -> Bool {
       let term = text.trimmingCharacters(in: .whitespacesAndNewlines)
       let values = [title, detail, symbol, orderId, tradeId].compactMap { $0 }
@@ -126,6 +136,15 @@ public struct DemoObservation: Decodable, Sendable {
   public let curve: [Balance]
   public let positions: [Position]?
   public let positionsAt: Int?
+  public let positionLimit, occupiedSlots: Int?
+  public var capacityText: String {
+    guard let positions, let limit = positionLimit, let occupied = occupiedSlots,
+      (1...3).contains(limit), occupied >= positions.count, occupied <= limit else {
+      return "组合余量未知 · 以已核实的账户快照为准"
+    }
+    let reserved = occupied - positions.count
+    return "上限 \(limit) 币   ·   已持 \(positions.count)   ·   在途占位 \(reserved)   ·   空槽 \(limit - occupied)"
+  }
   public let decision: Event?
   public let events: [Event]
   public let more: Bool
@@ -174,6 +193,11 @@ public struct DemoObservation: Decodable, Sendable {
       }
       return true
     }
+    let trading = query.timeline == true
+    let ordered = zip(events, events.dropFirst()).allSatisfy { left, right in
+      if trading && left.at != right.at { return left.at > right.at }
+      return left.id > right.id
+    }
     guard session.source != .local || (positions == nil && curve.isEmpty),
       (positions == nil) == (positionsAt == nil),
       positionsAt.map({ $0 == curve.last?.at }) ?? true,
@@ -192,11 +216,11 @@ public struct DemoObservation: Decodable, Sendable {
           && (sample.holdings?.values.allSatisfy { amount($0) } ?? true)
       }),
       decision.map({ $0.kind == .decision && valid($0) }) ?? true,
-      zip(events, events.dropFirst()).allSatisfy({ $0.id > $1.id }),
+      ordered, Set(events.map(\.id)).count == events.count,
       events.allSatisfy({ event in
         valid(event) && (query.kind == nil || query.kind == event.kind)
           && (query.decisionId == nil || query.decisionId == event.decisionId)
-          && (query.before.map { event.id < $0 } ?? true)
+          && (trading ? (event.kind != .account && event.kind != .session) : (query.before.map { event.id < $0 } ?? true))
       }), !more || !events.isEmpty
     else { throw ClientError.mismatch }
     return self

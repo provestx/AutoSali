@@ -1046,3 +1046,137 @@ def test_trading_account_bill_breakdown_is_signed_separate_and_bounded(exchange)
         with pytest.raises(DemoError):
             api.session_bills(end - 7 * 86_400_000, end)
         assert not exchange.posts
+
+
+def test_bill_two_clocks_and_exact_window(exchange, monkeypatch):
+    at = now_ms()
+    seen = []
+
+    def page(req):
+        assert req.extensions["timeout"]["read"] == 2
+        seen.append(dict(req.url.params))
+        return response(
+            [
+                {
+                    "type": "2",
+                    "instType": "SWAP",
+                    "instId": BTC,
+                    "ccy": "USDT",
+                    "subType": str(i),
+                    "ts": str(at - i + 1),
+                    "fee": "-0.01" if i % 2 else "0.002",
+                    "billId": str(100 - i),
+                }
+                for i in range(1, 7)
+            ]
+        )
+
+    exchange.data["account/bills"] = page
+    with exchange.api() as api:
+        api.verify()
+        monkeypatch.setattr(api._reader, "server_ms", lambda: at)
+        result = api.session_bills(at - 6, at + 27)
+        assert result["through"] == at and result["tradingFees"] == "-0.024"
+        assert seen == [{"ccy": "USDT", "limit": "100", "begin": str(at - 5), "end": str(at)}]
+        for start, end, check in [
+            (at - 1, at + 1001, "bill_future"),
+            (at - 7 * 86_400_000, at, "bill_history"),
+            (at, at + 8, "bill_window"),
+            (at - 2, at - 3, "bill_window"),
+        ]:
+            with pytest.raises(DemoError) as error:
+                api.session_bills(start, end)
+            assert error.value.diagnostic == check and not hasattr(error.value, "demo_trace")
+        assert len(seen) == 1 and not exchange.posts
+
+
+@pytest.mark.parametrize(
+    "override,check",
+    [
+        ({"type": "private-value", "subType": "private-value"}, "bill_kind"),
+        ({"type": "1", "subType": "173", "pnl": "0"}, "bill_kind"),
+        ({"type": "1", "subType": "11", "balChg": "-1"}, "bill_sign"),
+        ({"type": "1", "subType": "12", "balChg": "-1", "to": "18"}, "bill_route"),
+        ({"type": "1", "subType": "12", "balChg": ""}, "bill_transfer"),
+        ({"type": "8", "subType": "173", "pnl": "0.2"}, "bill_funding"),
+        ({"type": "8", "subType": "174", "pnl": ""}, "bill_pnl"),
+        ({"ts": "1"}, "bill_before"),
+        ({"ts": "9999999999999"}, "bill_after"),
+        ({"ts": "2026-12-28"}, "bill_timestamp"),
+        ({"fee": "NaN"}, "bill_fee"),
+        ({"billId": "private-value"}, "bill_id"),
+        ({"ccy": "ETH"}, "bill_currency"),
+        ({"instType": "SPOT"}, "bill_product"),
+        ({"instId": "private-value"}, "bill_symbol"),
+    ],
+)
+def test_bills_no_raw_details_or_partial_totals(exchange, override, check):
+    from autosali import demo_fault
+
+    at = now_ms() - 20
+    trade = {
+        "billId": "822228771",
+        "type": "2",
+        "subType": "3",
+        "ts": str(at),
+        "ccy": "USDT",
+        "instType": "SWAP",
+        "instId": BTC,
+        "fee": "0.01",
+        "notes": KEYS.secret,
+        "ordId": "private-value",
+    }
+    exchange.data["account/bills"] = [trade, dict(trade, billId="2") | override]
+    with exchange.api() as api, pytest.raises(DemoError) as error:
+        api.session_bills(at - 100, at)
+    safe = demo_fault.export(demo_fault.details(error.value, "bills", at))
+    assert (
+        safe["faultCheck"] == check
+        and safe["faultHTTP"] == 200
+        and safe["faultEndpoint"] == "BILLS"
+    )
+    assert safe["faultBillType"] in {"1", "2", "8", "unknown"}
+    assert "private-value" not in json.dumps(safe) and "822228771" not in json.dumps(safe)
+    assert KEYS.secret not in json.dumps(safe) and not exchange.posts
+
+
+def test_bills_bounded_cursor_conflict_and_official_signs(exchange, monkeypatch):
+    at = now_ms() - 10
+    row = {"type": "8", "subType": "173", "pnl": "-0.0005", "ts": str(at), "ccy": "USDT"}
+    batch = [dict(row, billId=str(i)) for i in range(200, 100, -1)]
+
+    def page(req):
+        if "after" not in req.url.params:
+            return response(batch)
+        assert req.url.params["after"] == "101"
+        return response(
+            [
+                batch[-1],
+                {
+                    **row,
+                    "billId": "100",
+                    "type": "1",
+                    "subType": "11",
+                    "from": "6",
+                    "to": "18",
+                    "balChg": "100",
+                },
+            ]
+        )
+
+    exchange.data["account/bills"] = page
+    with exchange.api() as api:
+        monkeypatch.setattr(api._reader, "throttle", lambda _: None)
+        totals = api.session_bills(at - 1, at)
+        assert totals["funding"] == "-0.0500" and totals["transfers"] == "100"
+        for rows, check in [
+            (batch, "bill_cursor"),
+            (batch + [batch[-1]], "bill_page"),
+            ([batch[0], dict(batch[0], pnl="-9")], "bill_conflict"),
+            ([None], "bill_data"),
+        ]:
+            exchange.data["account/bills"] = rows
+            with pytest.raises(DemoError) as error:
+                api.session_bills(at - 1, at)
+            assert error.value.diagnostic == check
+        assert not exchange.posts

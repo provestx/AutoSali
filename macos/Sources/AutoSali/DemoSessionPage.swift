@@ -120,17 +120,27 @@
     private func diagnostic(_ report: RunDiagnostic, status: DemoSessionStatus) -> some View {
       let recovered = report.faultRecovered != nil
       let blocked = status.state == .blocked || !status.verified
-      let state = recovered ? "只读已恢复" : (blocked ? "未恢复 · 需核对" : "最近异常")
-      return VStack(alignment: .leading, spacing: 5) {
-        Label(
-          state + " · " + report.summary,
-          systemImage: recovered ? "checkmark.circle" : "exclamationmark.triangle"
-        )
-        .font(.headline).foregroundStyle(recovered ? Style.teal : Style.loss)
-        if recovered && status.state == .paused { Text("执行仍暂停，继续前须重新确认。") }
-        if !recovered && report.faultPending { Text("发生时回执未决，请核对原委托，勿重发。") }
-        Text(report.timeline).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-          .textSelection(.enabled)
+      let critical = report.critical(blocked: blocked)
+      let heading = report.notice(ended: status.state == .ended)
+      let icon = critical ? "exclamationmark.triangle.fill" : "info.circle"
+      return DisclosureGroup {
+        VStack(alignment: .leading, spacing: 4) {
+          Text(report.summary)
+          Text(report.timeline).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+          if recovered && status.state == .paused { Text("执行仍暂停，继续前须重新确认。") }
+        }.textSelection(.enabled)
+      } label: {
+        VStack(alignment: .leading, spacing: 4) {
+          if critical {
+            Label(heading, systemImage: icon).foregroundStyle(Style.loss)
+            Text(report.faultPending ? "回执未决，请核对原委托，勿重发。" : "请核对模拟专户、持仓和保护状态后再继续。")
+              .font(.callout).foregroundStyle(Style.loss)
+          } else if recovered {
+            Label(heading, systemImage: "checkmark.circle").font(.caption).foregroundStyle(.secondary)
+          } else {
+            Label(heading, systemImage: icon).font(.callout).foregroundStyle(Style.amber)
+          }
+        }
       }.accessibilityIdentifier("demo.diagnostic")
     }
 

@@ -7,9 +7,12 @@ import psycopg
 
 from .demo_session_journal import LostControl
 from .okx.account import ACCOUNT_CHECKS
+from .okx.bills import BILL_CHECKS, SUBTYPES, TYPES
 from .okx.demo import DemoError
 from .okx.wire import Endpoint, Rejected
 
+CHECKS = ACCOUNT_CHECKS | BILL_CHECKS
+BILL_ENUMS = {"faultBillType": (*TYPES, "unknown"), "faultBillSubType": (*SUBTYPES, "unknown")}
 STAGES = {
     "connect": "连接核验",
     "control": "执行权检查",
@@ -84,9 +87,14 @@ def details(exc, stage, at, previous=None, *, pending=False):
         "faultEndpoint": route if route in ROUTES else "LOCAL",
         "faultHTTP": status if type(status) is int and 100 <= status <= 599 else None,
         "faultCode": code if isinstance(code, str) and re.fullmatch("[0-9]{5}", code) else None,
-        "faultCheck": check if check in ACCOUNT_CHECKS else None,
+        "faultCheck": check if isinstance(check, str) and check in CHECKS else None,
         "faultPending": bool(pending or getattr(exc, "unknown", False)),
     }
+    if stage == "bills":
+        for field, attr in (("faultBillType", "bill_type"), ("faultBillSubType", "bill_subtype")):
+            value = getattr(exc, attr, None)
+            if value in BILL_ENUMS[field]:
+                row[field] = value
     same = (
         previous
         and not previous.get("faultRecovered")
@@ -105,7 +113,7 @@ def details(exc, stage, at, previous=None, *, pending=False):
 
 
 def message(row):
-    detail = ACCOUNT_CHECKS.get(row["faultCheck"]) or KINDS[row["faultKind"]]
+    detail = CHECKS.get(row["faultCheck"]) or KINDS[row["faultKind"]]
     return (
         STAGES[row["faultStage"]]
         + " · "
@@ -125,14 +133,18 @@ def export(row):
         return {}
     allowed = ("faultStage", "faultKind", "faultEndpoint", "faultRequestId")
     out = {k: row[k] for k in allowed}
-    for k in ("faultFirst", "faultLast", "faultCount", "faultRecovered"):
+    for k in ("faultFirst", "faultLast", "faultCount", "faultRecovered", "faultRetryAt"):
         if type(row.get(k)) is int and 0 < row[k] < 253402300800000:
             out[k] = row[k]
     if type(row.get("faultHTTP")) is int and 100 <= row["faultHTTP"] <= 599:
         out["faultHTTP"] = row["faultHTTP"]
     if isinstance(row.get("faultCode"), str) and re.fullmatch("[0-9]{5}", row["faultCode"]):
         out["faultCode"] = row["faultCode"]
-    if row.get("faultCheck") in ACCOUNT_CHECKS:
+    if row["faultStage"] == "bills":
+        for key, allowed in BILL_ENUMS.items():
+            if row.get(key) in allowed:
+                out[key] = row[key]
+    if isinstance(row.get("faultCheck"), str) and row["faultCheck"] in CHECKS:
         out["faultCheck"] = row["faultCheck"]
     if type(row.get("faultPending")) is bool:
         out["faultPending"] = row["faultPending"]

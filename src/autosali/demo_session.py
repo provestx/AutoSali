@@ -143,6 +143,8 @@ class DemoSession:
         self._state = {}
         self._offset = 0
         self._labels_after = 0
+        self._bill_fault = None
+        self._bill_retry = self._bill_failures = 0
         self._closing = Event()
         self._plan = None
         self._attempt = 0
@@ -711,6 +713,9 @@ class DemoSession:
                         experimentSha256=exploration.execution(self._strategy),
                     )
                 row.update(market.shadows(r, Decimal(row["spreadBps"])))
+                leg = self._state.get("book", {}).get(symbol, {})
+                if leg.get("holding") and not leg.get("pending"):
+                    row["positionDecision"] = "hold"
                 if row["side"] == "flat":
                     row.update(reason="概率或收益方向未达条件，目标空仓。")
                 elif not active():
@@ -1064,6 +1069,8 @@ class DemoSession:
                 raise Rejected("模拟会话已启动")
             self._release()
             self._view = _empty()
+            self._bill_fault = None
+            self._bill_retry = self._bill_failures = 0
             self._rechecks = None
             self._stage = "connect"
             self._review = False
@@ -1255,23 +1262,62 @@ class DemoSession:
             getattr(self._binding.api, "session_bills", None)
         ):
             return
+        if stamp < self._bill_retry:
+            return
+        self._stage = "bills"
         try:
-            self._stage = "bills"
             bills = self._binding.api.session_bills(baseline["serverAt"], self._now())
-            view["bills"] = bills if bills["source"] == self._binding.source else None
+            if bills["source"] != self._binding.source:
+                error = DemoError("environment", "账单来源不匹配")
+                error.diagnostic = "bill_source"
+                raise error
         except DemoError as exc:
             view["bills"] = None
-            self._fault(exc, "bills")
-            if exc.kind in (
-                "environment",
-                "permission",
-                "authentication",
-                "account",
-                "ip",
-                "clock",
-                "redirect",
+            if (
+                exc.kind
+                in (
+                    "environment",
+                    "permission",
+                    "authentication",
+                    "account",
+                    "ip",
+                    "clock",
+                    "redirect",
+                    "paused",
+                )
+                or exc.unknown
             ):
                 raise
+            # 只读附属数据故障独立退避，不能重置执行阻断或吞掉未决回执。
+            row = fault.details(exc, "bills", stamp, self._bill_fault)
+            self._bill_fault = row
+            self._bill_failures = min(5, self._bill_failures + 1)
+            self._bill_retry = (
+                stamp + (10_000, 20_000, 40_000, 80_000, 120_000)[self._bill_failures - 1]
+            )
+            row["faultRetryAt"] = self._bill_retry
+            if (
+                view["verified"]
+                and self._rechecks is None
+                and view["state"] != "blocked"
+                and (
+                    not view.get("fault")
+                    or view["fault"]["faultStage"] == "bills"
+                    or view["fault"].get("faultRecovered")
+                )
+            ):
+                view["fault"] = row
+            self._save({"kind": "error", "reason": fault.message(row), **row})
+            return
+        view["bills"] = bills
+        if self._bill_fault:
+            row = dict(self._bill_fault, faultRecovered=now_ms())
+            row.pop("faultRetryAt", None)
+            if view.get("fault") == self._bill_fault:
+                view["fault"] = row
+            self._bill_fault = None
+            self._bill_retry = self._bill_failures = 0
+            self._save({"kind": "error", "reason": "会话账单已恢复完整核对。", **row})
 
     def _account(self, account: Account):
         self._stage = "account"
@@ -1326,7 +1372,7 @@ class DemoSession:
             quote_ms is not None and not 0 <= self._now() - quote_ms < QUOTE_MS
         ):
             self._save(
-                order_event(pending, "rejected"),
+                dict(order_event(pending, "rejected"), reason="暂停或报价过期，未发送委托。"),
                 leg=leg,
                 pending=None,
                 **({"report": "rejected"} if leg else {}),
@@ -1349,7 +1395,12 @@ class DemoSession:
             self._source(row)
             oid = accepted(row, pending["body"]["clOrdId"])
         except Exception as error:  # noqa: BLE001  发出后未经核实的异常一律按未知处理。
-            self._fault(error, "submit", pending=getattr(error, "unknown", True))
+            issue = self._fault(error, "submit", pending=getattr(error, "unknown", True))
+            if isinstance(self._binding.executor, DemoAPI):
+                pending = dict(
+                    pending,
+                    submittedAt=self._binding.executor.submitted_at(pending["body"]["clOrdId"]),
+                )
             if getattr(error, "unknown", None) is False and getattr(error, "kind", None) in (
                 "rejected",
                 "validation",
@@ -1364,7 +1415,7 @@ class DemoSession:
                 "paused",
             ):
                 self._save(
-                    order_event(pending, "rejected"),
+                    dict(order_event(pending, "rejected"), reason=fault.message(issue)),
                     leg=leg,
                     pending=None,
                     **({"report": "rejected"} if leg else {}),
@@ -1387,6 +1438,8 @@ class DemoSession:
                     self._block(UNRESOLVED)
             return
         updated = {**pending, "ordId": oid, "state": "accepted"}
+        if isinstance(self._binding.executor, DemoAPI):
+            updated["submittedAt"] = self._binding.executor.submitted_at(pending["body"]["clOrdId"])
         if row.get("ts"):
             updated["updatedAt"] = timestamp(row["ts"])
         self._save(order_event(updated, "accepted", remote=True), leg=leg, pending=updated)

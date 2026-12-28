@@ -202,6 +202,9 @@ class Reader:
             params=query,
             headers={"x-simulated-trading": "1", "Accept-Language": "en-US"},
         )
+        if endpoint == Endpoint.BILLS:
+            # 附属读请求与保护核对共用会话线程，缩短每个网络阶段的等待。
+            request.extensions["timeout"] = httpx.Timeout(2.0).as_dict()
         if endpoint.private:
             if not self.keys:
                 raise Rejected("缺少模拟专户凭证")
