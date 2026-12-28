@@ -38,11 +38,15 @@
     }
   }
 
+  @MainActor private final class ImportState: ObservableObject {
+    @Published var imported = false
+    @Published var importIssue = false
+  }
+
   @MainActor struct DemoSessionPage: View {
     @EnvironmentObject var model: ConsoleModel
     @ObservedObject var desk: ReleaseDesk
-    @State private var imported = false
-    @State private var importIssue = false
+    @StateObject private var importState = ImportState()
 
     private var privatePackage: URL? {
       Client.location()?.appendingPathComponent("ProvMO-3M-0.1.0.zip")
@@ -69,9 +73,9 @@
         let data = try readThree(url)
         try data.write(to: destination, options: .atomic)
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: destination.path)
-        imported = try readThree(destination) == data
-        importIssue = false
-      } catch { importIssue = true }
+        importState.imported = try readThree(destination) == data
+        importState.importIssue = false
+      } catch { importState.importIssue = true }
     }
     private var status: DemoSessionStatus? { model.demoStatus }
     private var configured: Bool { status?.configured == true }
@@ -79,7 +83,7 @@
       model.demo.mode.action
     }
     private var ready: Bool {
-      (action != .three || imported) && model.demo.allows(action, at: model.now, modelReady: model.modelReady)
+      (action != .three || importState.imported) && model.demo.allows(action, at: model.now, modelReady: model.modelReady)
     }
     private var resuming: Bool { status?.state == .paused && status?.startedAt != nil }
 
@@ -115,7 +119,7 @@
           desk.refresh()
         }
       }
-      .onAppear { if let url = privatePackage { imported = (try? readThree(url)) != nil } }
+      .onAppear { if let url = privatePackage { importState.imported = (try? readThree(url)) != nil } }
       .sheet(isPresented: $model.demo.configuring) {
         DemoSessionSetup(replacing: configured, submit: model.configureDemo)
       }
@@ -145,9 +149,9 @@
           if action == .three {
             HStack {
               Button("导入 3M 研究包…") { chooseThree() }.disabled(model.disabled)
-              Text(imported ? "0.1.0 · 摘要通过" : "请选择私有 ProvMO-3M-0.1.0.zip")
+              Text(importState.imported ? "0.1.0 · 摘要通过" : "请选择私有 ProvMO-3M-0.1.0.zip")
             }
-            if importIssue { Text("导入失败。请核对冻结 ZIP 的版本、完整性及目录权限。").foregroundStyle(Style.loss) }
+            if importState.importIssue { Text("导入失败。请核对冻结 ZIP 的版本、完整性及目录权限。").foregroundStyle(Style.loss) }
           }
         }
         HStack(spacing: 10) {
