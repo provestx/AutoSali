@@ -5,8 +5,18 @@ from decimal import Decimal
 from .demo_three import COST, PIN
 from .updates.payload import sha
 
-RULE = "autosali.3m.explore.v1"
-CONTRACT = sha((RULE + "/" + PIN + "/OKX-demo/BTC/55-45/same-sign/min-ioc/taker-5bp/180s").encode())
+OLD_RULE = "autosali.3m.explore.v1"
+OLD_CONTRACT = sha(
+    (OLD_RULE + "/" + PIN + "/OKX-demo/BTC/55-45/same-sign/min-ioc/taker-5bp/180s").encode()
+)
+
+
+RULE = "autosali.3m.explore.v2"
+CONTRACT = sha(
+    (
+        RULE + "/" + PIN + "/OKX-demo/USDT-SWAP/extrapolation/55-45/min-ioc/one/taker-5bp/180s"
+    ).encode()
+)
 
 
 def direction(p, r, *, comparison=False):

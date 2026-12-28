@@ -6,8 +6,10 @@ from collections import Counter
 from decimal import Decimal
 from pathlib import Path
 
+from autosali import demo_scan as market
 from autosali import demo_three as m
 from autosali import demo_three_strategy as policy
+from autosali.okx.wire import check_symbol
 from autosali.updates.payload import require, sha
 
 
@@ -44,13 +46,16 @@ def inspect_feedback(file, home):
         symbol = row["instId"]
         key = sha(f"{m.PIN}/{symbol}/{t}".encode())
         require(
-            symbol in m.SYMBOLS
+            check_symbol(symbol) == symbol
             and key == row["forecastKeySha256"]
             and key not in seen
             and row["kind"] == "risk"
             and row["trainingEligible"] is False
             and row["dataSource"] == ("fixture" if fixture else "okx_public_history_candles_1m")
-            and row["experimentSha256"] == policy.CONTRACT
+            and (
+                row["experimentSha256"] == policy.CONTRACT
+                or (row["experimentSha256"] == policy.OLD_CONTRACT and symbol in m.SYMBOLS)
+            )
             and all(row[k] == v for k, v in m.IDENTITY.items())
         )
         seen.add(key)
@@ -73,6 +78,18 @@ def inspect_feedback(file, home):
             abs(p - float(row["probabilityUp"])) < 1e-12
             and abs(r - float(row["expectedReturnBps"])) < 1e-12
         )
+        if row["experimentSha256"] == policy.CONTRACT:
+            spread = Decimal(row["spreadBps"])
+            require(row["modelDomain"] == market.domain(symbol) and 0 <= spread <= 10)
+            require(
+                all(
+                    row[k] == v
+                    for k, v in market.shadows(Decimal(row["expectedReturnBps"]), spread).items()
+                )
+            )
+            if row["labelStatus"] == "mature":
+                actual = (Decimal(row["targetClose"]) / Decimal(c[-1]) - 1) * 10000
+                require(all(row[k] == v for k, v in market.shadows(actual, spread, True).items()))
         status = row["labelStatus"]
         require(status in ("pending", "missing", "mature"))
         if status == "mature":

@@ -361,6 +361,32 @@ extension DemoSessionTests {
     let running = try status(values)
     XCTAssertTrue(running.threePoints?.first?.signal.contains("做多") == true)
     XCTAssertTrue(running.canPause && running.canEnd)
+    var scan = ["scanAt":time, "scanTotal":39, "scanUnsupported":1, "scanEligible":35,
+      "scanVisited":10, "scanPredicted":8, "scanRemaining":25, "scanRefused":1,
+      "scanQuoteExcluded":2, "scanReused":1]
+    values["threeScan"] = scan
+    var alt: [String: Any] = ["instId": "SOL-USDT-SWAP", "assessedAt": time+3, "nextAt":time+180003,
+      "targetStart": time, "targetEnd": time+180000, "generatedAt": time+8, "receivedAt": time+5,
+      "probabilityUp":"0.40", "expectedReturnBps":"-0.2", "side":"short",
+      "reason":"单侧费率超过五基点，未提交。"]
+    values["threePoints"] = [alt]
+    XCTAssertThrowsError(try status(values))
+    alt["modelDomain"] = "unverified_extrapolation"
+    values["threePoints"] = [alt]
+    values["orders"] = [["instId":"SOL-USDT-SWAP", "at":time, "state":"filled",
+      "reduceOnly":true,"side":"buy","accFillSz":"1","sz":"1"]]
+    let scanView = try status(values)
+    XCTAssertEqual(scanView.threeScan?.gaps, 1)
+    XCTAssertTrue(scanView.threeScan?.progress.contains("待扫描 25") == true)
+    XCTAssertTrue(scanView.threePoints?.first?.signal.contains("未验证外推 做空") == true)
+    XCTAssertTrue(scanView.threePoints?.first?.explanation?.contains("费率") == true)
+    XCTAssertTrue(scanView.recentOrder?.contains("只减仓 · 已成交") == true)
+    scan["scanRemaining"] = 27
+    values["threeScan"] = scan
+    XCTAssertThrowsError(try status(values))
+    values["threeScan"] = nil
+    values["threeContract"] = DemoSessionStatus.oldExploreContract
+    XCTAssertThrowsError(try status(values))
     values["threeContract"] = DemoSessionStatus.experimentContract
     XCTAssertThrowsError(try status(values))
   }

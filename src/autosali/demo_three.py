@@ -8,7 +8,7 @@ from itertools import pairwise
 from zipfile import ZipFile
 
 from .okx.demo import DemoError
-from .okx.wire import Rejected, now_ms, number, timestamp
+from .okx.wire import Rejected, check_symbol, now_ms, number, timestamp
 from .updates.payload import decode, read, require, sha, trusted
 
 MODEL = "ProvMO-3M 0.1.0"
@@ -126,9 +126,10 @@ def window_digest(symbol, anchor, c, v):
     return sha(json.dumps([symbol, anchor, c, v], separators=(",", ":")).encode())
 
 
-def assess(api, model, symbol, at, prior, fixture, *, due=()):
+def assess(api, model, symbol, at, prior, fixture, *, due=(), extrapolate=False):
     """上一轮结果只用于去重和补记到期观察，不将缺失时段当成新预测。"""
-    require(symbol in SYMBOLS)
+    check_symbol(symbol)
+    require(symbol in SYMBOLS or extrapolate is True)
     t = at // BAR * BAR
     key = sha(f"{PIN}/{symbol}/{t}".encode())
     base = dict(
@@ -146,8 +147,9 @@ def assess(api, model, symbol, at, prior, fixture, *, due=()):
     row = dict(
         base, assessedAt=at, nextAt=at + STEP, predictionKind="three_minute", forecastKeySha256=key
     )
-    if prior and prior["targetStart"] == t:
-        require(prior["forecastKeySha256"] == key and prior["generatedAt"] <= at)
+    if prior and prior["targetStart"] <= t < prior["targetEnd"]:
+        original = sha(f"{PIN}/{symbol}/{prior['targetStart']}".encode())
+        require(prior["forecastKeySha256"] == original and prior["generatedAt"] <= at)
         return dict(prior, assessedAt=at, nextAt=at + STEP, reused=True), []
     try:
         require(not prior or prior["targetStart"] < t)
@@ -193,11 +195,16 @@ def labels(base, t, c, received, due):
     events = []
     for prior in due:
         end = prior["targetEnd"]
+        if end > t:
+            continue
         lag = (t - end) // BAR
         label = dict(
             base,
             predictionKind="three_minute_label",
             forecastKeySha256=prior["forecastKeySha256"],
+            experimentSha256=prior["experimentSha256"],
+            scanAt=prior.get("scanAt"),
+            spreadBps=prior.get("spreadBps"),
             targetStart=prior["targetStart"],
             targetEnd=end,
             receivedAt=received,
@@ -216,13 +223,19 @@ def labels(base, t, c, received, due):
     return events
 
 
-def closing_labels(api, journal, at):
+def closing_labels(api, journal, at, *, pending=None):
     """收尾优先核实仓位。只在空仓后处理本会话已到期的标签，不再发报。"""
     t = at // BAR * BAR
-    for symbol in SYMBOLS:
-        due = journal.due_three(symbol, PIN, t)
-        if not due:
+    if pending is None:
+        _, pending = journal.three_history(at)
+    reads = 0
+    for symbol, due in list(pending.items()):
+        if not any(p["targetEnd"] <= t for p in due):
             continue
+        if now_ms() - at > 2000 or reads >= 8:
+            break
+        reads += 1
+        pending.pop(symbol)
         try:
             rows, received = api.research_minutes(symbol, t)
             c, _ = window(rows, t)

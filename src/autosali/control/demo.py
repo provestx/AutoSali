@@ -328,6 +328,14 @@ class DemoController:
                 if not self.pending:
                     try:
                         delay = PERIOD if self.connected else None
+                        scan = self.view.get("threeScan")
+                        if (
+                            delay
+                            and scan
+                            and not scan["scanDone"]
+                            and self.view["state"] == "running"
+                        ):
+                            delay = min(delay, 1.5)
                         point = self.view.get("assessment")
                         if (
                             delay

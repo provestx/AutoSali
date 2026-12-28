@@ -9,6 +9,7 @@ from threading import Event
 import httpx
 import pytest
 import test_demo_experiment as daily
+from test_account import swap
 from test_demo_api import KEYS, DemoAPI, response
 from test_demo_control import CONFIG, redacted, settled, socket
 from test_demo_session import records
@@ -39,7 +40,41 @@ def market(clock, exchange, monkeypatch):
     old = exchange.transport.handler
     calls = []
 
+    universe = [swap(k, instFamily=k + "-USDT", groupId="4") for k in ("BTC", "ETH")]
+    exchange.products = universe
+    exchange.quotes = {}
+    exchange.excluded = set()
+
     def send(req):
+        assert req.headers.get_list("x-simulated-trading") == ["1"]
+        if req.url.path.endswith("/instruments") and "instId" not in req.url.params:
+            assert req.url.params["instType"] == "SWAP"
+            assert ("ok-access-key" in req.headers) == ("/account/" in req.url.path)
+            return response(
+                [
+                    r
+                    for r in exchange.products
+                    if "/public/" in req.url.path or r["instId"] not in exchange.excluded
+                ]
+            )
+        if req.url.path.endswith("/tickers"):
+            assert "ok-access-key" not in req.headers
+            return response(
+                [
+                    {
+                        "instId": r["instId"],
+                        "instType": "SWAP",
+                        "volCcy24h": "1000",
+                        "askSz": "30",
+                        "bidSz": "30",
+                        "askPx": "100.01",
+                        "bidPx": "99.99",
+                        "ts": str(clock[0]),
+                    }
+                    | exchange.quotes.get(r["instId"], {})
+                    for r in exchange.products
+                ]
+            )
         if req.url.path.endswith("/history-candles"):
             assert req.headers.get_list("x-simulated-trading") == ["1"]
             assert req.method == "GET" and req.url.host == "openapi.okx.com"
@@ -47,7 +82,7 @@ def market(clock, exchange, monkeypatch):
             q = req.url.params
             t = clock[0] // 60000 * 60000
             assert (
-                q["instId"] in three.SYMBOLS
+                q["instId"] in [r["instId"] for r in exchange.products]
                 and q["bar"] == "1m"
                 and q["limit"] == "31"
                 and q["after"] == str(t)
@@ -150,6 +185,7 @@ async def test_finder_three(pg_db, tmp_path, monkeypatch, clock, signals, exchan
             "revision": ready["revision"],
         }
         assert not (await request(**command, contract="wrong"))["ok"]
+        assert not (await request(**command, contract=rule.OLD_CONTRACT))["ok"]
         assert (await request(**command, contract=rule.CONTRACT))["ok"]
         live = await settled(request)
         assert live["pending"] and len(exchange.posts) == 1
@@ -229,6 +265,12 @@ async def test_frozen_pack_through_finder(
         events = [json.loads(line) for line in page["observation"]["export"]["lines"]]
         forecasts = [e for e in events if e.get("predictionKind") == "three_minute"]
         assert len(forecasts) == 4
+        assert all(e["modelDomain"] == "original" and e["shadowFlatBps"] == "0" for e in forecasts)
+        for row in forecasts:
+            if row["labelStatus"] == "mature":
+                assert D(row["marketReturnBps"]) == 0
+                assert D(row["matureLongBps"]) == D(row["matureShortBps"]) == -12
+                assert row["matureFlatBps"] == "0"
         assert {f["labelStatus"] for f in forecasts} == {"pending", "mature"}
         assert all(f["labelUp"] is False for f in forecasts if f["labelStatus"] == "mature")
         assert all(f["comparisonSide"] == "flat" and f["side"] == "long" for f in forecasts)
@@ -276,3 +318,136 @@ def test_three_rejection_and_no_retry(pg_db, clock, signals, exchange, monkeypat
             assert not exchange.posts
         s.tick()
         assert len(exchange.posts) == int(failure == "timeout")
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize("symbol", ["SOL", "ETH"])
+async def test_scan_finder_dynamic_protected_exit(
+    pg_db, tmp_path, monkeypatch, clock, market, exchange, keychain, symbol
+):
+    import os
+    from pathlib import Path
+
+    package = os.environ.get("TEST_PROVMO_THREE_ZIP")
+    if package:
+        (tmp_path / three.FILE).write_bytes(Path(package).read_bytes())
+    else:
+        monkeypatch.setattr(three, "load", lambda home: {})
+        monkeypatch.setattr(three, "score", lambda *a: (0.61, 0.7))
+    instrument = swap(symbol, instFamily=symbol + "-USDT", groupId="4")
+    target = instrument["instId"]
+    exchange.products = [swap("BTC"), instrument, swap("XYZ", state="suspend"), swap("XRP")]
+    exchange.excluded.add("XRP-USDT-SWAP")
+    exchange.quotes["BTC-USDT-SWAP"] = {"ts": str(clock[0] - 6000)}
+    monkeypatch.setattr(daily, "BTC", target)
+    exchange.data["public/instruments"] = exchange.data["account/instruments"] = [instrument]
+    exchange.data["account/leverage-info"][0]["instId"] = target
+    exchange.data["public/position-tiers"][0]["instFamily"] = symbol + "-USDT"
+    monkeypatch.setattr(
+        demo.DemoController, "_official", staticmethod(lambda v: v["source"] == "fixture")
+    )
+    monkeypatch.setattr(demo, "PERIOD", 0.2)
+    async with socket(pg_db, tmp_path, monkeypatch) as request:
+        import asyncio
+
+        assert (await request(**CONFIG, revision=(await settled(request))["revision"]))["ok"]
+        req = {
+            "op": "demoThree",
+            "model": three.MODEL,
+            "confirmed": True,
+            "contract": rule.CONTRACT,
+            "revision": (await settled(request))["revision"],
+        }
+        assert (await request(**req))["ok"]
+        view = await settled(request)
+        scan = view["threeScan"]
+        assert scan["scanTotal"] == 4 and scan["scanQuoteExcluded"] == 1
+        assert scan["scanEligible"] == scan["scanVisited"] == scan["scanPredicted"] == 1
+        assert not scan["scanRemaining"] and scan["scanDone"] >= scan["scanAt"]
+        assert len(exchange.posts) == 1 and view["pending"]
+        order = exchange.posts[0][1]
+        assert (
+            order["instId"] == target
+            and order["tdMode"] == "isolated"
+            and order["ordType"] == "ioc"
+        )
+        assert order["sz"] == "0.1" and order["side"] == "buy" and order["attachAlgoOrds"]
+        assert not (await request(**req))["ok"]
+        async with asyncio.timeout(6):
+            while not (live := await settled(request))["hasPosition"]:
+                await asyncio.sleep(0.02)
+        assert live["protection"]["verified"]
+        assert (await request(op="demoEnd", revision=live["revision"], confirmed=True))["ok"]
+        assert (await request(op="snapshot"))["data"]["demo"]["state"] == "finishing" and len(
+            exchange.posts
+        ) == 1
+        clock[0] += three.STEP
+        async with asyncio.timeout(6):
+            while (await settled(request))["state"] != "ended":
+                await asyncio.sleep(0.02)
+        assert len(exchange.posts) == 2 and exchange.posts[-1][1]["instId"] == target
+        assert exchange.posts[-1][1]["reduceOnly"]
+        page = await request(op="demoObserve", sessionId=view["sessionId"], export={})
+        events = [json.loads(line) for line in page["observation"]["export"]["lines"]]
+        redacted(events)
+        (pred,) = [e for e in events if e.get("predictionKind") == "three_minute"]
+        assert pred["instId"] == target and pred["modelDomain"] == (
+            "original" if symbol == "ETH" else "unverified_extrapolation"
+        )
+        assert (
+            pred["labelStatus"] == "mature"
+            and not pred["independent"]
+            and not pred["trainingEligible"]
+        )
+        assert pred["matureFlatBps"] == "0" and D(pred["estimatedCostBps"]) == 12
+        assert (
+            len(
+                [e for e in events if e["kind"] == "fill" and e["decisionId"] == pred["decisionId"]]
+            )
+            == 2
+        )
+        assert any(e.get("scanSymbols") == [target] and e["scanStatus"] == "queue" for e in events)
+
+
+@pytest.mark.postgres
+def test_progress_rotation_gaps_pause(pg_db, signals, clock, exchange, monkeypatch):
+    monkeypatch.setattr(three, "score", lambda *a: (0.5, 0))
+    exchange.products = [swap(f"ALT{i:03}") for i in range(39)]
+    exchange.quotes.update(
+        {"ALT030-USDT-SWAP": {"bidSz": "0.01"}, "ALT031-USDT-SWAP": {"askPx": "200"}}
+    )
+    with closing(runtime.DemoSession(pg_db[0], KEYS)) as s:
+        s.connect()
+        view = s.three_minute(Event())
+        assert view["threeScan"]["scanVisited"] == 10 and view["threeScan"]["scanRemaining"] == 27
+        assert not view["threeScan"]["scanDone"]
+        assert len(signals) == 10 and len(view["threePoints"]) == 3
+        clock[0] += 166000
+        timed = s.tick()["threeScan"]
+        assert timed["scanDone"] and timed["scanRemaining"] == 27
+        clock[0] += 14000
+        assert s.tick()["threeScan"]["scanVisited"] == 10
+        assert len(set(signals)) == 20
+        s.pause()
+        clock[0] += three.STEP
+        s.tick()
+        assert len(signals) == 20 and not exchange.posts
+        assert any(e.get("scanStatus") == "pending" for e in records(pg_db[0]))
+
+
+@pytest.mark.postgres
+def test_reject_crossed_or_private_mismatch(pg_db, signals, clock, exchange):
+    exchange.excluded.add("BTC-USDT-SWAP")
+    exchange.quotes["ETH-USDT-SWAP"] = {"bidPx": "105"}
+    with closing(runtime.DemoSession(pg_db[0], KEYS)) as s:
+        s.connect()
+        run = s.three_minute(Event())
+        assert run["threeScan"]["scanEligible"] == 0 and not run["threePoints"]
+        assert not signals and not exchange.posts
+
+
+@pytest.mark.postgres
+def test_outside_domain_needs_explicit_authorization(pg_db, signals, clock, exchange):
+    with pytest.raises(Rejected):
+        three.assess(None, {}, "SOL-USDT-SWAP", clock[0], None, True)
+    assert not signals and not exchange.posts
