@@ -654,3 +654,186 @@ def test_bounded_label_wait(pg_db, venues, clock, tmp_path, monkeypatch):
         finally:
             gate.set()
         assert record(pg_db[0], 1, at, historical, clock[0])[0]["labelStatus"] == "missing"
+
+
+@pytest.fixture
+def multi_catalog(catalog, monkeypatch):
+    import test_strategy_library as lib
+    from test_strategy_portfolio_v2 import signed_channel
+
+    from autosali.strategies.portfolio import PRESETS
+
+    store, _ = catalog
+    git = lib.GitHub()
+    signed_channel(git)
+    monkeypatch.setattr(lib.source.httpx, "stream", git.stream)
+    for rule in PRESETS:
+        store.execute(lib.action("install", store.execute({"op": "check"}), rule))
+
+    def pick(index, limit):
+        selected = PRESETS[index]
+        store.execute(lib.action("select", store.execute({"op": "status"}), selected))
+        return lib.FrozenStrategy(selected, limit).identity
+
+    return pick
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize("preset", [0, 1, 2])
+@pytest.mark.parametrize("limit", [1, 2, 3])
+async def test_finder_multi_plan(
+    pg_db, venues, clock, monkeypatch, tmp_path, keychain, multi_catalog, preset, limit
+):
+    monkeypatch.setattr(
+        demo.DemoController, "_official", staticmethod(lambda v: v["source"] == "fixture")
+    )
+    monkeypatch.setattr(demo, "PERIOD", 0.1)
+    # 两侧到 0.5 的距离须相同，否则按 16 位概率排序会优先选择多个多头。
+    strength = [(0.5625, 11), (0.54, 6), (0.53, 0.1)][preset]
+
+    def scores(_model, _t, c, _v):
+        p, r = strength
+        return (round(1 - p, 4), -r) if c[0] == "99.5" else (p, r)
+
+    monkeypatch.setattr(three, "score", scores)
+    identity = multi_catalog(preset, limit)
+    async with socket(pg_db, tmp_path, monkeypatch) as request:
+        assert (await request(**CONFIG, revision=(await settled(request))["revision"]))["ok"]
+        cmd = {
+            "op": "demoThree",
+            "confirmed": True,
+            "model": three.MODEL,
+            "revision": (await settled(request))["revision"],
+            "contract": strategy.MULTI,
+            **identity,
+        }
+        for bad in [True, 0, 4, 1.5, "2", None]:
+            assert not (await request(**{**cmd, "strategyLimit": bad}))["ok"]
+        assert not (await request(**{**cmd, "contract": strategy.CATALOG}))["ok"]
+        assert not venues.posts
+        assert (await request(**cmd))["ok"]
+        assert not (await request(**cmd))["ok"]
+        async with asyncio.timeout(8):
+            while True:
+                live = await settled(request)
+                assert live["state"] == "running", live.get("fault")
+                if not live["pending"] and len(live["account"]["positions"]) == limit:
+                    break
+                await asyncio.sleep(0.03)
+        assert live["strategy"]["rule"]["version"] == identity["strategyVersion"] == "2.0.0"
+        assert live["strategy"]["rule"]["id"] == identity["strategyId"]
+        assert live["strategy"]["rule"]["maxPositions"] == 3
+        assert live["strategy"]["limit"] == live["portfolio"]["limit"] == limit
+        assert live["strategy"]["digest"] == identity["strategySha256"]
+        assert len(venues.posts) == len({o["instId"] for _, o in venues.posts}) == limit
+        if limit > 1:
+            assert {o["side"] for _, o in venues.posts} == {"sell", "buy"}
+        assert all(i["covered"] for i in live["portfolio"]["items"])
+        assert D(live["portfolio"]["gross"]) <= D(live["portfolio"]["grossLimit"])
+        multi_catalog((preset + 1) % 3, 1)
+        assert (await settled(request))["strategy"] == live["strategy"]
+        assert (await request(op="demoEnd", revision=live["revision"], confirmed=True))["ok"]
+        clock[0] += three.STEP
+        assert (await settled(request))["state"] == "ended" and not venues.positions
+        assert len(venues.posts) == limit * 2 and all(
+            o["reduceOnly"] for _, o in venues.posts[limit:]
+        )
+        page = await request(op="demoObserve", sessionId=live["sessionId"], export={})
+        events = [json.loads(line) for line in page["observation"]["export"]["lines"]]
+        redacted(events)
+        predictions = [e for e in events if e.get("predictionKind") == "three_minute"]
+        assert predictions and all(
+            e["experimentSha256"] == strategy.MULTI and e["labelStatus"] == "mature"
+            for e in predictions
+        )
+        if preset > 0:
+            assert all(e["comparisonSide"] == "flat" for e in predictions)
+        assert len([e for e in events if e["kind"] == "fill"]) == limit * 2
+        assert any(
+            e.get("ruleVersion") == strategy.MULTI_RULE and e["kind"] == "session" for e in events
+        )
+        for row in events:
+            if row["kind"] in ("order", "fill") or "strategySha256" in row:
+                assert strategy.from_fields(row).identity == identity
+
+
+@pytest.mark.postgres
+def test_v2_resume_no_plan_replacement(pg_db, venues, tmp_path, multi_catalog, monkeypatch, clock):
+    identity = multi_catalog(2, 2)
+    monkeypatch.setattr(three, "score", lambda *args: (0.53, 0.1))
+    with closing(DemoSession(pg_db[0], KEYS, home=tmp_path)) as session:
+        session.connect()
+        view = session.three_minute(Event(), identity=identity)
+        session.tick()
+        session.tick()
+        assert len(venues.positions) == 2
+        assert session.finish()["finishing"]
+    multi_catalog(0, 3)
+    with closing(DemoSession(pg_db[0], KEYS, home=tmp_path)) as session:
+        restored = session.connect()
+        assert restored["strategy"] == view["strategy"] and restored["resumeExits"]
+        clock[0] += three.STEP
+        assert len(venues.posts) == 2
+        assert session.three_minute(Event())["finishing"]
+        assert session.tick()["state"] == "ended"
+        assert len(venues.posts) == 4 and all(o["reduceOnly"] for _, o in venues.posts[2:])
+
+
+@pytest.mark.postgres
+def test_v2_partial_and_unknown_block_new_risk(
+    pg_db, venues, tmp_path, multi_catalog, monkeypatch, clock
+):
+    identity = multi_catalog(2, 3)
+    monkeypatch.setattr(
+        three, "score", lambda m, t, c, v: (0.47, -0.1) if c[0] == "99.5" else (0.53, 0.1)
+    )
+    venues.partial = True
+    venues.unknown = ETH
+    with closing(DemoSession(pg_db[0], KEYS, home=tmp_path)) as session:
+        session.connect()
+        session.three_minute(Event(), identity=identity)
+        for _ in range(4):
+            status = session.tick()
+        assert status["reviewRequired"] and status["pending"]
+        assert len(venues.posts) == 2 and len(venues.positions) == 1
+        assert venues.positions[BTC]["pos"] == "1"
+        assert session.finish()["finishing"]
+        clock[0] += three.STEP
+        for _ in range(3):
+            status = session.tick()
+        assert status["finishing"] and status["pending"] and not venues.positions
+        assert len(venues.posts) == 3 and venues.posts[-1][1]["reduceOnly"]
+
+
+@pytest.mark.postgres
+def test_v2_empty_resume_identity_and_closing(
+    pg_db, venues, tmp_path, multi_catalog, monkeypatch, clock
+):
+    identity = multi_catalog(1, 2)
+    monkeypatch.setattr(three, "score", lambda *args: (0.53, 0.1))
+    with closing(DemoSession(pg_db[0], KEYS, home=tmp_path)) as session:
+        session.connect()
+        original = session.three_minute(Event(), identity=identity)
+        assert original["state"] == "running" and not venues.posts
+        session.pause()
+    multi_catalog(2, 3)
+    with closing(DemoSession(pg_db[0], KEYS, home=tmp_path)) as session:
+        assert session.connect()["strategy"] == original["strategy"]
+        with pytest.raises(Rejected):
+            session.three_minute(Event(), identity={**identity, "strategyLimit": 3})
+        assert session.three_minute(Event(), identity=identity)["state"] == "running"
+        original_handler = venues.transport.handler
+
+        def fail(req):
+            if req.url.path.endswith("/account/positions"):
+                raise httpx.ReadTimeout("fixture", request=req)
+            return original_handler(req)
+
+        venues.transport.handler = fail
+        assert session.finish()["finishing"]
+        venues.transport.handler = original_handler
+    clock[0] += 1000
+    with closing(DemoSession(pg_db[0], KEYS, home=tmp_path)) as session:
+        resumed = session.connect()
+        assert resumed["finishStep"] == "second" and resumed["strategy"] == original["strategy"]
+        assert session.tick()["state"] == "ended" and not venues.posts

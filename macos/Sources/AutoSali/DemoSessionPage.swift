@@ -233,12 +233,30 @@
               isOn: $model.demo.useCatalog
             )
             .accessibilityIdentifier("strategy.use")
-            Text(
-              model.demo.useCatalog
-                ? (model.demo.nextStrategy?.rule.thresholds ?? "尚未选择") + " · 限一仓"
-                : "组合探索 v3 · 55/45 · 收益同向 · 最多三仓 · 10 bp 对照"
-            )
-            .foregroundStyle(.secondary)
+            if model.demo.useCatalog {
+              if let pick = model.demo.nextStrategy {
+                Text(pick.fingerprint).font(.caption.monospaced()).help(pick.digest)
+                  .accessibilityIdentifier("strategy.previewDigest")
+                Text(pick.rule.thresholds).foregroundStyle(.secondary)
+                if pick.rule.multi {
+                  Picker("本场最多持有", selection: $model.demo.positionLimit) {
+                    Text("1 币").tag(1)
+                    Text("2 币").tag(2)
+                    Text("3 币").tag(3)
+                  }.pickerStyle(.segmented).frame(maxWidth: 360)
+                    .accessibilityIdentifier("strategy.limit")
+                  Text("逐币核验，组合风险上限不变。无合格信号可保持空仓。")
+                    .font(.callout).foregroundStyle(.secondary)
+                } else {
+                  Text("旧版限 1 币。在策略中心检查新策略，安装并选择 2.0.0 后可选 1–3 币。")
+                    .foregroundStyle(.secondary)
+                }
+              } else {
+                Text("请在策略中心选择已安装的规则。").foregroundStyle(.secondary)
+              }
+            } else {
+              Text("组合探索 v3 · 55/45 · 收益同向 · 最多三仓 · 10 bp 对照").foregroundStyle(.secondary)
+            }
           }
         } else if status?.experiment == true {
           Label(
@@ -279,10 +297,14 @@
           Text(status?.title ?? "等待后台核实").font(.title2.weight(.semibold))
           if status?.threeMinute == true {
             Tag(name: "ProvMO 0.1 · 180 秒", tint: Style.violet)
-            Tag(name: status?.strategy?.label ?? "组合 v3 · 55/45")
+            Tag(name: status?.strategy?.allocation ?? "组合 v3 · 55/45")
           } else if let name = status?.model {
             Tag(name: name + " · 24 小时", tint: Style.violet)
           }
+        }
+        if let frozen = status?.strategy {
+          Text(frozen.fingerprint).font(.caption.monospaced()).help(frozen.digest)
+            .accessibilityIdentifier("strategy.runDigest")
         }
         if let start = status?.startedAt {
           Text(
@@ -343,8 +365,8 @@
         if status.state == .blocked { return "已阻止新增，请核对专户、原委托和连接状态。" }
         if status.resumeExits == true { return "选择 180 秒模拟探索 并确认恢复收尾，只管理已登记的组合，不再开仓。" }
         if status.unresolved { return "请核对委托、持仓与保护。暂停时不会主动发出退出委托。请勿重复提交。" }
-        if status.state == .running && status.strategy != nil {
-          return "策略库 v1 · 全市场评估，最多一个净仓，策略已冻结。"
+        if status.state == .running, let strategy = status.strategy {
+          return strategy.allocation + " · 本场策略与上限已冻结。"
         }
         if status.state == .running { return "全市场分批评估，不同币可同时多空，最多三个币种，单币不加仓。暂停停止策略，结束停止新增并核对余仓。" }
         if status.state == .paused { return "选择 3M 模拟探索继续，或结束后重新验证再切换模式。" }
@@ -490,7 +512,13 @@
       case .three:
         if proposal.exitsOnly {
           title = "只恢复原模拟组合收尾？"
-          detail = "核对各币在途回执和实仓，保护不足、止损触发或目标到期时只减本会话余仓。不再开仓。"
+          let scope: String
+          if let frozen = proposal.exitStrategy {
+            scope = "\(frozen.allocation) · \(frozen.fingerprint)。"
+          } else {
+            scope = ""
+          }
+          detail = scope + "核对各币在途回执和实仓，保护不足、止损触发或目标到期时只减本会话余仓。不再开仓。"
           button = "恢复收尾"
           break
         }
@@ -498,7 +526,7 @@
         if let strategy = proposal.strategy {
           let digest = String(strategy.digest.prefix(12))
           let threshold = strategy.rule.thresholds
-          rule = "\(strategy.label) · \(threshold) · 摘要 \(digest) · 限一个净仓"
+          rule = "\(strategy.label) · \(threshold) · 摘要 \(digest) · 最多 \(strategy.capacity) 个币种，每币单向净仓"
         } else {
           rule = "组合 v3 · 上涨概率至少 55% 且预计收益为正做多，至多 45% 且收益为负做空，否则空仓。最多三个币种，可同时持有不同币的多仓和空仓"
         }

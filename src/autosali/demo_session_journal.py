@@ -168,7 +168,11 @@ class Journal:
         self.session_id = sid
         return {
             **(
-                {"runContract": run["experimentSha256"], "runStrategy": run.get("strategySha256")}
+                {
+                    "runContract": run["experimentSha256"],
+                    "runStrategy": run.get("strategySha256"),
+                    "runLimit": run.get("strategyLimit"),
+                }
                 if isinstance(contract, tuple)
                 else {}
             ),

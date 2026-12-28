@@ -45,7 +45,8 @@ async def socket(pg_db, tmp_path, monkeypatch, managed=True, keys=None):
     service = asyncio.create_task(server.serve(dsn, tmp_path, tmp_path, managed=managed, keys=keys))
 
     async def request(raw=None, **req):
-        reader, writer = await asyncio.open_unix_connection(path)
+        # 与 Mac Client.swift 的最大响应一致，组合导出可超过 asyncio 默认的 64 KiB。
+        reader, writer = await asyncio.open_unix_connection(path, limit=4 * 1024 * 1024)
         try:
             writer.write(raw or json.dumps(req).encode() + b"\n")
             await writer.drain()

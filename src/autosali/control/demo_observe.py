@@ -170,6 +170,7 @@ def _event(key, at, row):
 
         strategy = from_fields(row)
         add("冻结策略", strategy.rule.id + " " + strategy.rule.version)
+        add("本场币种上限", str(strategy.positions))
         add("策略摘要", strategy.rule.digest)
     if kind == "error" and "faultKind" in row:
         from autosali import demo_fault

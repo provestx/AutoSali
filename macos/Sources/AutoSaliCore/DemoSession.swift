@@ -70,6 +70,7 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
   public let nextTargetAt: Int?
   public let assessment: Assessment?
   public static let threeName = "ProvMO-3M 0.1.0"
+  public static let multiContract = "0f07c6cb492185089ac337e3af1679eca76d7cf163355a3a7d751eb4e4e199bc"
   public static let catalogContract = "7870fe8da2fc7391f00600740d8840122ffeb4171b5cad2eea1e1a6eca8d574e"
   public let strategy: RunStrategy?
   public let fault: RunDiagnostic?
@@ -102,7 +103,7 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
     public let verified: Bool
     public let riskNormal, riskBackup, reservedMargin, gross, grossLimit, normalLimit, backupLimit: String
     fileprivate var valid: Bool {
-      guard [1,3].contains(limit), items.count <= limit, Set(items.map(\.instId)).count == items.count,
+      guard (1...3).contains(limit), items.count <= limit, Set(items.map(\.instId)).count == items.count,
         [riskNormal, riskBackup, reservedMargin, gross, grossLimit, normalLimit, backupLimit].allSatisfy(Self.amount)
       else { return false }
       return items.allSatisfy { item in
@@ -424,7 +425,7 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
     }
     if fault?.valid == false || strategy?.valid == false || (strategy != nil && threeMinute != true) { throw ClientError.mismatch }
     if let portfolio {
-      guard portfolio.limit == (strategy?.rule.maxPositions ?? 3), threeMinute == true, portfolio.valid, account != nil else { throw ClientError.mismatch }
+      guard portfolio.limit == (strategy?.capacity ?? 3), threeMinute == true, portfolio.valid, account != nil else { throw ClientError.mismatch }
     }
     if resumeExits == true && portfolio?.items.isEmpty != false { throw ClientError.mismatch }
     if threeMinute == true {
@@ -628,6 +629,7 @@ public enum DemoSessionRequest: Sendable {
       var confirmed: Bool?
       var revision, contract: String?
       var strategyId, strategyVersion, strategySha256: String?
+      var strategyLimit: Int?
     }
     var body: Body
     switch self {
@@ -644,7 +646,8 @@ public enum DemoSessionRequest: Sendable {
       guard pick.valid, let revision, revision.range(of: #"\A[a-f0-9]{32}\z"#, options:.regularExpression) != nil
       else { throw ClientError.mismatch }
       body = Body(op:"demoThree",model:DemoSessionStatus.threeName,confirmed:true,
-        contract:DemoSessionStatus.catalogContract,strategyId:pick.rule.id,strategyVersion:pick.rule.version,strategySha256:pick.digest)
+        contract:pick.rule.multi ? DemoSessionStatus.multiContract : DemoSessionStatus.catalogContract,
+        strategyId:pick.rule.id,strategyVersion:pick.rule.version,strategySha256:pick.digest, strategyLimit:pick.limit)
     case .three:
       guard let revision, revision.range(of: #"\A[a-f0-9]{32}\z"#, options: .regularExpression) != nil
       else { throw ClientError.mismatch }
@@ -697,6 +700,7 @@ public struct DemoSessionControls: Sendable {
     fileprivate let status: DemoSessionStatus
     public let strategy: RunStrategy?
     public var exitsOnly: Bool { status.resumeExits == true }
+    public var exitStrategy: RunStrategy? { exitsOnly ? status.strategy : nil }
   }
 
   public enum Mode: String, CaseIterable, Sendable {
@@ -719,7 +723,16 @@ public struct DemoSessionControls: Sendable {
     didSet { if oldValue != mode { cancel() } }
   }
   public var useCatalog = false { didSet { if oldValue != useCatalog { cancel() } } }
-  public var nextStrategy: RunStrategy? { didSet { if oldValue != nextStrategy { cancel() } } }
+  public var positionLimit = 1 { didSet { if oldValue != positionLimit { cancel() } } }
+  public var nextStrategy: RunStrategy? {
+    didSet {
+      if oldValue != nextStrategy {
+        positionLimit = 1
+        cancel()
+      }
+    }
+  }
+  private var selectedPlan: RunStrategy? { nextStrategy?.selecting(positionLimit) }
   public var selected: Bool {
     get { mode == .history }
     set { mode = newValue ? .history : .monitor }
@@ -761,7 +774,7 @@ public struct DemoSessionControls: Sendable {
     guard let status = current(at: now) else { return false }
     switch action {
     case .three:
-      if useCatalog && status.startedAt == nil && nextStrategy?.valid != true { return false }
+      if useCatalog && status.startedAt == nil && selectedPlan?.valid != true { return false }
       return mode == .three && status.permitsThree(at: now) && submittedRevision != status.revision && fault == nil
     case .experiment:
       return mode == .experiment && modelReady && status.permitsExperiment(at: now)
@@ -789,7 +802,7 @@ public struct DemoSessionControls: Sendable {
       cancel()
       return
     }
-    let pick = status.startedAt != nil ? status.strategy : (useCatalog ? nextStrategy : nil)
+    let pick = status.startedAt != nil ? status.strategy : (useCatalog ? selectedPlan : nil)
     confirming = Confirmation(action: action, at: now, status: status, strategy: action == .three && status.resumeExits != true ? pick : nil)
     approvalID = confirming?.id
   }

@@ -99,6 +99,8 @@ def digest(value):
 
 def rule_version(row):
     rule = row.get("ruleVersion")
+    if rule in (exploration.CATALOG_RULE, exploration.MULTI_RULE):
+        return rule
     if isinstance(rule, str) and re.fullmatch(
         r"(?:v|ProvMO[ -]?)?[0-9]{1,3}(?:\.[0-9]{1,3}){0,3}", rule
     ):
@@ -192,7 +194,7 @@ def _three(row, event, at, cutoff):
     kind = row["predictionKind"]
     market_source = "fixture" if row["source"] == "fixture" else "okx_public_history_candles_1m"
     contract = row.get("experimentSha256", exploration.OLD_CONTRACT)
-    modern = contract in (exploration.V2_CONTRACT, exploration.CONTRACT, exploration.CATALOG)
+    modern = contract in (exploration.V2_CONTRACT, exploration.CONTRACT, *exploration.CATALOGS)
     if (
         (not modern and (contract != exploration.OLD_CONTRACT or symbol not in three.SYMBOLS))
         or row.get("dataSource") != market_source
@@ -217,6 +219,7 @@ def _three(row, event, at, cutoff):
             exploration.V2_CONTRACT: exploration.V2_RULE,
             exploration.CONTRACT: exploration.RULE,
             exploration.CATALOG: exploration.CATALOG_RULE,
+            exploration.MULTI: exploration.MULTI_RULE,
         }[contract],
         experimentSha256=contract,
         modelDomain=market.domain(symbol),
@@ -294,7 +297,7 @@ def _three(row, event, at, cutoff):
         probabilityUp=amount(row, "probabilityUp"),
         expectedReturnBps=amount(row, "expectedReturnBps"),
         side=exploration.from_fields(row).compare(p, r)[0]
-        if contract == exploration.CATALOG
+        if contract in exploration.CATALOGS
         else exploration.direction(p, r),
         comparisonSide=exploration.direction(p, r, comparison=True),
         labelStatus="pending" if cutoff < end else "missing",
@@ -344,7 +347,7 @@ def record(conn, key, at, row, cutoff, through=None):
         names = row.get("scanSymbols", [])
         if (
             row["experimentSha256"]
-            not in (exploration.V2_CONTRACT, exploration.CONTRACT, exploration.CATALOG)
+            not in (exploration.V2_CONTRACT, exploration.CONTRACT, *exploration.CATALOGS)
             or status not in market.STATUSES
             or not isinstance(names, list)
             or len(names) > 32
@@ -403,6 +406,7 @@ def record(conn, key, at, row, cutoff, through=None):
                     or result["dataSource"] != event["dataSource"]
                     or result["experimentSha256"] != event["experimentSha256"]
                     or label[0].get("strategySha256") != event.get("strategySha256")
+                    or label[0].get("strategyLimit") != event.get("strategyLimit")
                     or result.get("spreadBps") != event.get("spreadBps")
                     or result["targetClose"]
                     and result["referencePx"] != event["referencePx"]
