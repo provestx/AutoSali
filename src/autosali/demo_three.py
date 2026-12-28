@@ -177,7 +177,7 @@ def window_digest(symbol, anchor, c, v):
     return sha(json.dumps([symbol, anchor, c, v], separators=(",", ":")).encode())
 
 
-def assess(api, model, symbol, at, prior, fixture, *, due=(), extrapolate=False):
+def assess(api, model, symbol, at, prior, fixture, *, due=(), extrapolate=False, on_fault=None):
     """上一轮结果只用于去重和补记到期观察，不将缺失时段当成新预测。"""
     check_symbol(symbol)
     require(symbol in SYMBOLS or extrapolate is True)
@@ -219,6 +219,8 @@ def assess(api, model, symbol, at, prior, fixture, *, due=(), extrapolate=False)
             "protocol",
         }:
             raise
+        if on_fault and isinstance(exc, DemoError):
+            on_fault(exc, "market")
         gap = diagnose(rows, t, exc)
         row.update(predictionKind="three_minute_gap", gapReason=gap, reason=GAPS[gap])
         return row, [row]
@@ -274,7 +276,7 @@ def labels(base, t, c, received, due):
     return events
 
 
-def closing_labels(api, journal, at, *, pending=None):
+def closing_labels(api, journal, at, *, pending=None, on_fault=None):
     """收尾优先核实仓位。只在空仓后处理本会话已到期的标签，不再发报。"""
     t = at // BAR * BAR
     if pending is None:
@@ -291,7 +293,9 @@ def closing_labels(api, journal, at, *, pending=None):
             rows, received = api.research_minutes(symbol, t)
             c, _ = window(rows, t)
             require(t <= at <= received <= now_ms() < t + BAR)
-        except (Rejected, OSError, ValueError, TypeError, ArithmeticError):
+        except (Rejected, OSError, ValueError, TypeError, ArithmeticError) as exc:
+            if on_fault:
+                on_fault(exc, "market")
             continue
         base = dict(
             kind="risk",

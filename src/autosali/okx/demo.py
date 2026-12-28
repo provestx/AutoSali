@@ -10,6 +10,7 @@ from functools import wraps
 from hashlib import sha256
 from threading import Lock, RLock
 from typing import ClassVar
+from uuid import uuid4
 
 import httpx
 
@@ -164,10 +165,13 @@ class _Reader(Reader):
         self._until[route] = time.monotonic() + max(2, seconds)
 
     def get(self, endpoint, **query):
+        self.trace = (endpoint.name, uuid4().hex, None)
         self.throttle(endpoint)
         return super().get(endpoint, **query)
 
     def _decode(self, response):
+        if getattr(self, "trace", None):
+            self.trace = (*self.trace[:2], response.status_code)
         # 行情为九字符串数组，私有回执始终要求字典。公开成交线不借用私有解码规则。
         try:
             if (
@@ -255,7 +259,18 @@ def _operation(method):
             except (ValueError, ArithmeticError, TypeError, KeyError):
                 raise DemoError("protocol", "模拟盘数据格式或精度异常") from None
 
-    return run
+    @wraps(method)
+    def traced(self, *args, **kwargs):
+        with self._lock:
+            self._reader.trace = None
+            try:
+                return run(self, *args, **kwargs)
+            except DemoError as exc:
+                if self._reader.trace and not hasattr(exc, "demo_trace"):
+                    exc.demo_trace = self._reader.trace
+                raise
+
+    return traced
 
 
 def _exchange_id(value) -> str:
@@ -333,6 +348,7 @@ class DemoAPI:
         self._unknown = False
         self._unresolved_ids = set()
         self._scan_products = {}
+        self._strategy = None
         self._approved_entry = None
 
     def __enter__(self):
@@ -409,7 +425,7 @@ class DemoAPI:
         }
 
     @_operation
-    def start(self) -> dict:
+    def start(self, *, strategy=None) -> dict:
         with self._switch:
             self._running = False
             generation = self._generation
@@ -417,6 +433,7 @@ class DemoAPI:
         with self._switch:
             if generation != self._generation:
                 raise DemoError("paused", "启动期间已暂停模拟会话")
+            self._strategy = strategy
             self._running = True
             self._exits_only = False
         return result
@@ -840,7 +857,9 @@ class DemoAPI:
             else:
                 self._submitted[client_id] = body
         try:
+            self._reader.trace = ("CANCEL" if cancel else "PLACE", uuid4().hex, None)
             response = self._client.send(request, auth=None, follow_redirects=False)
+            self._reader.trace = (*self._reader.trace[:2], response.status_code)
             row = single(_rows(response, client_id))
             oid = _exchange_id(row.get("ordId"))
             receipt = self._project(row, fields.ACK)
@@ -871,6 +890,7 @@ class DemoAPI:
         unknown = DemoError(
             error.kind, f"{error}，委托结果待核对，禁止重发", code=error.code, unknown=True
         )
+        unknown.demo_trace = self._reader.trace
         if error.kind != "redirect":
             unknown.evidence = self._collect(symbol, client_id)
             if not cancel and error.kind in ("timeout", "network") and unknown.evidence.order:
@@ -996,12 +1016,23 @@ class DemoAPI:
         t = forecast["targetStart"]
         p = number(forecast["probabilityUp"])
         r = number(forecast["expectedReturnBps"], signed=True)
-        direction = classify(p, r)
+        limit = portfolio.MAX_COINS
+        if self._strategy:
+            from ..demo_three_strategy import CATALOG, frozen_fields
+
+            contract = CATALOG
+            if any(forecast.get(k) != v for k, v in frozen_fields(self._strategy).items()):
+                raise Rejected("策略身份与本场授权不符")
+            direction = self._strategy.compare(p, r)[0]
+            limit = self._strategy.rule.maxPositions
+        else:
+            contract = CONTRACT
+            direction = classify(p, r)
         at = self._reader.server_ms()
         if (
             not self._running
             or self._exits_only
-            or forecast.get("experimentSha256") != CONTRACT
+            or forecast.get("experimentSha256") != contract
             or any(forecast.get(k) != v for k, v in IDENTITY.items())
             or forecast.get("modelExecutionEnabled") is not False
             or forecast.get("reused")
@@ -1021,7 +1052,7 @@ class DemoAPI:
             or not t <= at < t + BAR
         ):
             raise Rejected("三分钟实验信号、费用或时效不符")
-        if symbol in book or len(book) >= portfolio.MAX_COINS or self._unknown:
+        if symbol in book or len(book) >= limit or self._unknown:
             raise Rejected(portfolio.UNVERIFIED)
         funds = account.balance
         other = portfolio.validate(account, book, at)

@@ -7,7 +7,7 @@ from uuid import uuid4
 
 from psycopg.types.json import Jsonb
 
-from autosali import demo_three, demo_three_strategy, demo_vault
+from autosali import demo_fault, demo_three, demo_three_strategy, demo_vault
 from autosali.demo_experiment import CONTRACT
 from autosali.demo_session import MODEL, MODEL_ERROR, RESEARCH_ONLY, DemoSession
 from autosali.demo_session_journal import CHECKPOINT
@@ -184,6 +184,10 @@ class DemoController:
             _refuse()
         fields = SHAPES[op]
         required = fields | {"op"}
+        catalog = op == "demoThree" and req.get("contract") == demo_three_strategy.CATALOG
+        identity = {"strategyId", "strategyVersion", "strategySha256"}
+        if catalog:
+            required |= identity
         if op != "demoPause":
             required.add("revision")
             if req.get("revision") != self.revision:
@@ -223,7 +227,19 @@ class DemoController:
             _refuse()
         if op == "demoThree" and (
             req["model"] != demo_three.MODEL
-            or req["contract"] != demo_three_strategy.CONTRACT
+            or (not catalog and req["contract"] != demo_three_strategy.CONTRACT)
+            or (
+                catalog
+                and (
+                    view.get("resumeExits")
+                    or not all(isinstance(req[k], str) and len(req[k]) <= 64 for k in identity)
+                )
+            )
+            or (
+                view.get("startedAt")
+                and not view.get("resumeExits")
+                and catalog != bool(view.get("strategy"))
+            )
             or not self.connected
             or not self._official(view)
             or not view.get("canThree")
@@ -269,7 +285,7 @@ class DemoController:
         }.get(op, "checking")
         if op == "demoThree" and view.get("resumeExits"):
             op = "resumeThreeExits"
-        self.pending = (op, keys)
+        self.pending = (op, {k: req[k] for k in identity} if catalog else keys)
         self.wake.set()
         return {}
 
@@ -302,7 +318,7 @@ class DemoController:
         if op in ("demoThree", "resumeThreeExits"):
             if self.session.snapshot()["resumeExits"] != (op == "resumeThreeExits"):
                 _refuse()
-            return self.session.three_minute(self.cancelled)
+            return self.session.three_minute(self.cancelled, identity=keys)
         if op == "demoExperiment":
             return self.session.experiment(self.cancelled)
         if op in ("demoStart", "demoMonitor"):
@@ -325,7 +341,12 @@ class DemoController:
                     view["configured"] = False
             except Exception:  # noqa: BLE001  丢失数据库时不得清空待核实标记。
                 view = {**self.view, "configured": None, "pending": True}
-            return dict(view, state="blocked", verified=False, canStart=False, **_error(exc))
+            row = getattr(exc, "session_fault", None) or demo_fault.details(
+                exc, "connect" if op in ("demoVerify", "demoConfigure") else "session", now_ms()
+            )
+            return dict(
+                view, state="blocked", verified=False, canStart=False, fault=row, **_error(exc)
+            )
 
     async def _run(self):
         try:

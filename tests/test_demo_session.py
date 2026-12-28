@@ -503,10 +503,12 @@ def test_lost_lock_refuses_to_query_or_write_until_recovered(setup):
     with pytest.raises(Rejected, match="执行权"):
         session.tick()
     assert session.snapshot()["state"] == "blocked" and not session.snapshot()["verified"]
+    assert session.snapshot()["fault"]["faultKind"] == "control"
     assert "order" not in api.calls and api.calls[-1] == "pause"
     resumed = session.start(confirmed=True)
     assert not resumed["pending"] and len(api.placed) == 1
     assert resumed["orders"][0]["clOrdId"] == start["orders"][0]["clOrdId"]
+    assert any(r.get("faultKind") == "control" for r in records(setup.conn))
 
 
 def test_mixed_receipt_source_or_older_update_never_settles(setup):

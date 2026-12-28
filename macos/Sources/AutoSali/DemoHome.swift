@@ -298,7 +298,7 @@
   @MainActor private struct CandidatePanel: View {
     let status: DemoSessionStatus
     var body: some View {
-      Panel("主要候选", "多 ≥ 55%   ·   空 ≤ 45%   ·   预期收益须同向") {
+      Panel("主要候选", status.strategy?.rule.thresholds ?? "多 ≥ 55%   ·   空 ≤ 45%   ·   预期收益须同向") {
         if let points = status.threePoints, !points.isEmpty {
           Grid(alignment: .leading, horizontalSpacing: 13, verticalSpacing: 8) {
             GridRow {

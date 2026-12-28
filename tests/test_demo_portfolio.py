@@ -311,6 +311,7 @@ def test_unknown_never_replays_or_blocks_other_exit(pg_db, venues, clock, tmp_pa
         s.three_minute(Event())
         assert s.tick()["pending"]
         assert len(venues.posts) == 2 and len(venues.positions) == 1
+        assert s.snapshot()["reviewRequired"] and s.snapshot()["fault"]["faultEndpoint"] == "PLACE"
         assert s.tick()["pending"]
         assert s.finish()["state"] == "finishing"
         clock[0] += three.STEP
@@ -390,3 +391,174 @@ def test_candle_rate_limit_and_mismatch():
     with pytest.raises(adapter.DemoError) as exc:
         reader.throttle(adapter.Endpoint.CANDLES)
     assert exc.value.kind == "rate_limit"
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize(
+    ("kind", "status", "code"),
+    [
+        ("rate_limit", 429, "50011"),
+        ("timeout", None, None),
+        ("network", 503, "50001"),
+        ("environment", 401, "50101"),
+        ("protocol", 200, None),
+    ],
+)
+def test_fault_readonly(pg_db, venues, clock, tmp_path, kind, status, code):
+    from autosali.control.demo_research import record
+
+    with closing(DemoSession(pg_db[0], KEYS, home=tmp_path)) as s:
+        s.connect()
+        venues.products = []
+        s.three_minute(Event())
+        transport = venues.transport
+        original = transport.handler
+
+        def fail(req):
+            if req.url.path.endswith("/account/positions"):
+                if status is None:
+                    raise httpx.ReadTimeout("secret-uid-private", request=req)
+                return httpx.Response(
+                    status, json={"code": code, "msg": "secret-uid-private", "data": []}
+                )
+            return original(req)
+
+        transport.handler = fail
+        v = s.tick()
+        assert v["state"] == "blocked"
+        row = v["fault"]
+        assert row["faultKind"] == kind and row["faultStage"] == "account"
+        assert (
+            row["faultHTTP"] == status
+            and row["faultEndpoint"] == "POSITIONS"
+            and row["faultCode"] == code
+        )
+        assert "secret-uid-private" not in json.dumps(v)
+        transport.handler = original
+        s._binding.api._reader._until.clear()
+        assert not s.tick()["verified"]
+        clock[0] += 1000
+        v = s.tick()
+        if kind in ("timeout", "network", "rate_limit"):
+            assert v["verified"] and v["state"] == "paused" and v["fault"]["faultRecovered"]
+        else:
+            assert not v["verified"] and v["state"] == "blocked"
+        assert not s._active.is_set() and not s._binding.api._running and not venues.posts
+        history = records(pg_db[0])
+        assert "secret-uid-private" not in json.dumps(history)
+        item = next(
+            x for x in history if x.get("faultKind") == kind and x.get("faultStage") == "account"
+        )
+        out = record(pg_db[0], 1, clock[0], item, clock[0])
+        assert out[0]["faultRequestId"] == row["faultRequestId"]
+
+
+@pytest.mark.postgres
+def test_pending_never_auto_resume(pg_db, venues, tmp_path):
+    with closing(DemoSession(pg_db[0], KEYS, home=tmp_path)) as s:
+        s.connect()
+        assert s.three_minute(Event())["pending"]
+        original = venues.transport.handler
+
+        def fail(req):
+            if req.url.path.endswith("/account/positions"):
+                raise httpx.ReadTimeout("secret-uid-private")
+            return original(req)
+
+        venues.transport.handler = fail
+        v = s.tick()
+        assert v["fault"]["faultPending"] and not v["verified"]
+        venues.transport.handler = original
+        for _ in range(3):
+            assert s.tick()["state"] == "blocked"
+        assert not s.snapshot()["verified"] and len(venues.posts) == 1
+
+
+@pytest.fixture
+def catalog(tmp_path, monkeypatch):
+    monkeypatch.setattr(three, "load", lambda home: {})
+    import test_strategy_library as lib
+
+    store = lib.StrategyLibrary(tmp_path)
+    monkeypatch.setattr(lib.source.httpx, "stream", lib.GitHub().stream)
+    checked = store.execute({"op": "check"})
+    installed = store.execute(lib.action("install", checked, lib.EXPLORE))
+    store.execute(lib.action("select", installed, lib.EXPLORE))
+    freeze = lib.StrategyLibrary.freeze
+
+    def fixture(self, **args):
+        assert args["view"]["source"] == "fixture"
+        args["view"]["source"] = "okx_demo"
+        return freeze(self, **args)
+
+    monkeypatch.setattr(lib.StrategyLibrary, "freeze", fixture)
+    return store, lib.FrozenStrategy(lib.EXPLORE).identity
+
+
+@pytest.mark.postgres
+async def test_finder_catalog(pg_db, venues, clock, monkeypatch, tmp_path, keychain, catalog):
+    monkeypatch.setattr(
+        demo.DemoController, "_official", staticmethod(lambda v: v["source"] == "fixture")
+    )
+    monkeypatch.setattr(demo, "PERIOD", 0.15)
+    monkeypatch.setattr(three, "score", lambda *args: (0.53, 0.1))
+    _store, identity = catalog
+    async with socket(pg_db, tmp_path, monkeypatch) as request:
+        assert (await request(**CONFIG, revision=(await settled(request))["revision"]))["ok"]
+        cmd = {
+            "op": "demoThree",
+            "confirmed": True,
+            "model": three.MODEL,
+            "revision": (await settled(request))["revision"],
+        }
+        assert not (await request(**cmd, contract=strategy.CATALOG))["ok"]
+        assert not (await request(**cmd, contract=strategy.CONTRACT, **identity))["ok"]
+        assert (await request(**cmd, contract=strategy.CATALOG, **identity))["ok"]
+        async with asyncio.timeout(6):
+            while True:
+                live = await settled(request)
+                assert live["state"] == "running", live.get("fault")
+                if not live["pending"] and len(live["account"]["positions"]) == 1:
+                    break
+                await asyncio.sleep(0.03)
+        assert live["strategy"]["digest"] == identity["strategySha256"]
+        assert len(venues.posts) == 1 and live["portfolio"]["limit"] == 1
+        assert (await request(op="demoEnd", revision=live["revision"], confirmed=True))["ok"]
+        clock[0] += three.STEP
+        assert (await settled(request))["state"] == "ended"
+        assert len(venues.posts) == 2 and venues.posts[-1][1]["reduceOnly"]
+        page = await request(op="demoObserve", sessionId=live["sessionId"], export={})
+        events = [json.loads(line) for line in page["observation"]["export"]["lines"]]
+        rows = [r for r in events if r.get("predictionKind") == "three_minute"]
+        assert rows and all(
+            r["side"] == "long"
+            and r["comparisonSide"] == "flat"
+            and r["experimentSha256"] == strategy.CATALOG
+            and r["strategySha256"] == identity["strategySha256"]
+            for r in rows
+        )
+        assert all(r["strategyLimit"] == 1 for r in events if r["kind"] == "fill")
+
+
+@pytest.mark.postgres
+def test_catalog_restart(pg_db, venues, tmp_path, catalog, monkeypatch):
+    import test_strategy_library as lib
+
+    store, identity = catalog
+    monkeypatch.setattr(three, "score", lambda *args: (0.5, 0))
+    with closing(DemoSession(pg_db[0], KEYS, home=tmp_path)) as s:
+        s.connect()
+        v = s.three_minute(Event(), identity=identity)
+        assert v["state"] == "running" and not venues.posts
+        store.execute(lib.action("select", store.execute({"op": "status"}), lib.BASELINE))
+        assert s.tick()["strategy"]["digest"] == identity["strategySha256"]
+    with closing(DemoSession(pg_db[0], KEYS, home=tmp_path)) as s:
+        restored = s.connect()
+        assert restored["sessionId"] == v["sessionId"]
+        assert restored["strategy"] == v["strategy"]
+        with pytest.raises(Rejected):
+            s.three_minute(Event())
+        with pytest.raises(Rejected):
+            s.three_minute(Event(), identity=lib.FrozenStrategy(lib.BASELINE).identity)
+        assert s.three_minute(Event(), identity=identity)["state"] == "running"
+        assert not venues.posts

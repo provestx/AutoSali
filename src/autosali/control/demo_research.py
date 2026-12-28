@@ -192,7 +192,7 @@ def _three(row, event, at, cutoff):
     kind = row["predictionKind"]
     market_source = "fixture" if row["source"] == "fixture" else "okx_public_history_candles_1m"
     contract = row.get("experimentSha256", exploration.OLD_CONTRACT)
-    modern = contract in (exploration.V2_CONTRACT, exploration.CONTRACT)
+    modern = contract in (exploration.V2_CONTRACT, exploration.CONTRACT, exploration.CATALOG)
     if (
         (not modern and (contract != exploration.OLD_CONTRACT or symbol not in three.SYMBOLS))
         or row.get("dataSource") != market_source
@@ -216,6 +216,7 @@ def _three(row, event, at, cutoff):
             exploration.OLD_CONTRACT: exploration.OLD_RULE,
             exploration.V2_CONTRACT: exploration.V2_RULE,
             exploration.CONTRACT: exploration.RULE,
+            exploration.CATALOG: exploration.CATALOG_RULE,
         }[contract],
         experimentSha256=contract,
         modelDomain=market.domain(symbol),
@@ -292,7 +293,9 @@ def _three(row, event, at, cutoff):
         inputSha256=digest(row["inputSha256"]),
         probabilityUp=amount(row, "probabilityUp"),
         expectedReturnBps=amount(row, "expectedReturnBps"),
-        side=exploration.direction(p, r),
+        side=exploration.from_fields(row).compare(p, r)[0]
+        if contract == exploration.CATALOG
+        else exploration.direction(p, r),
         comparisonSide=exploration.direction(p, r, comparison=True),
         labelStatus="pending" if cutoff < end else "missing",
     )
@@ -309,6 +312,8 @@ def record(conn, key, at, row, cutoff, through=None):
         "sessionId": stable_id("session", row["sessionId"]),
         "eventId": stable_id("event", row["sessionId"], key),
     }
+    if "strategySha256" in row:
+        event.update(exploration.frozen_fields(exploration.from_fields(row)))
     if kind in ("decision", "order", "fill"):
         event.update(
             a13Issues=demo_a13.issues(row),
@@ -326,6 +331,10 @@ def record(conn, key, at, row, cutoff, through=None):
         event["ordId"] = stable_id("order", symbol, row.get("ordId"))
     if row.get("unifiedBuild") == unified.BUILD and row.get("unifiedSha256") == unified.PACKAGE:
         event.update(unifiedBuild=unified.BUILD, unifiedSha256=unified.PACKAGE)
+    if kind == "error":
+        from autosali import demo_fault
+
+        event.update(demo_fault.export(row))
     if kind in ("session", "risk", "error", "decision", "order"):
         event["reason"] = reason(row)
     if kind == "risk" and row.get("scanAt"):
@@ -334,7 +343,8 @@ def record(conn, key, at, row, cutoff, through=None):
         status = row["scanStatus"]
         names = row.get("scanSymbols", [])
         if (
-            row["experimentSha256"] not in (exploration.V2_CONTRACT, exploration.CONTRACT)
+            row["experimentSha256"]
+            not in (exploration.V2_CONTRACT, exploration.CONTRACT, exploration.CATALOG)
             or status not in market.STATUSES
             or not isinstance(names, list)
             or len(names) > 32
@@ -392,6 +402,7 @@ def record(conn, key, at, row, cutoff, through=None):
                     or result["instId"] != symbol
                     or result["dataSource"] != event["dataSource"]
                     or result["experimentSha256"] != event["experimentSha256"]
+                    or label[0].get("strategySha256") != event.get("strategySha256")
                     or result.get("spreadBps") != event.get("spreadBps")
                     or result["targetClose"]
                     and result["referencePx"] != event["referencePx"]
@@ -569,7 +580,11 @@ def record(conn, key, at, row, cutoff, through=None):
         if "portfolio" in row:
             book = row["portfolio"]
             legs = objects(book["items"])
-            if len(legs) > 3 or book["limit"] != 3 or type(book["verified"]) is not bool:
+            if (
+                len(legs) > event.get("strategyLimit", 3)
+                or book["limit"] != event.get("strategyLimit", 3)
+                or type(book["verified"]) is not bool
+            ):
                 raise Rejected("组合快照异常")
             event.update(portfolioItems=[], portfolioVerified=book["verified"])
             for k in (

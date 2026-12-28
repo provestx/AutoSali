@@ -66,6 +66,9 @@ public enum DemoResearch {
 
   /// 即使本机后台意外带上额外的私有列，也不能将未经审查的字段原封不动写入文件。
   private static let fields: Set<String> = [
+    "faultKind","faultStage","faultEndpoint","faultFirst","faultLast","faultCount","faultRecovered","faultRequestId",
+    "faultCode","faultHTTP","faultCheck","faultPending",
+    "strategyId","strategyVersion","strategySha256","strategyLong","strategyShort","strategyLimit","strategyFloor","strategyMin","strategyMax",
     "unifiedBuild", "unifiedSha256", "gapReason", "portfolioItems", "portfolioVerified", "riskNormal", "riskBackup", "gross",
     "reservedMargin", "grossLimit", "normalLimit", "backupLimit",
     "scanAt", "scanDone", "scanStatus", "scanSymbols", "scanEligible", "scanVisited", "scanRemaining",
@@ -98,6 +101,10 @@ public enum DemoResearch {
     func scalar(_ value: Any) -> Bool {
       value is NSNull || value is NSNumber || value is String
     }
+    if event.keys.contains(where: { $0.hasPrefix("fault") }) {
+      guard kind == "error", let raw = try? JSONSerialization.data(withJSONObject:event),
+        let diagnostic = try? JSONDecoder().decode(RunDiagnostic.self, from:raw), diagnostic.valid else { return false }
+    }
     return event.allSatisfy { key, value in
       guard fields.contains(key) else { return false }
       if key == "portfolioItems" {
@@ -108,7 +115,7 @@ public enum DemoResearch {
       }
       if key == "scanSymbols" {
         guard kind == "risk", event["predictionKind"] as? String == "three_scan",
-          [DemoSessionStatus.exploreContract, DemoSessionStatus.v2ExploreContract].contains(event["experimentSha256"] as? String ?? ""),
+          [DemoSessionStatus.catalogContract, DemoSessionStatus.exploreContract, DemoSessionStatus.v2ExploreContract].contains(event["experimentSha256"] as? String ?? ""),
           let names = value as? [String], names.count <= 32 else { return false }
         return names.allSatisfy { $0.range(of: #"\A[A-Z0-9]{1,40}-USDT-SWAP\z"#, options: .regularExpression) != nil }
       }
@@ -136,7 +143,7 @@ public enum DemoResearch {
         guard let numbers = value as? [String], numbers.count == 31,
           event["model"] as? String == DemoSessionStatus.threeName,
           event["modelExecutionEnabled"] as? Bool == false, event["trainingEligible"] as? Bool == false,
-          [DemoSessionStatus.exploreContract, DemoSessionStatus.v2ExploreContract, DemoSessionStatus.oldExploreContract].contains(event["experimentSha256"] as? String ?? ""),
+          [DemoSessionStatus.catalogContract, DemoSessionStatus.exploreContract, DemoSessionStatus.v2ExploreContract, DemoSessionStatus.oldExploreContract].contains(event["experimentSha256"] as? String ?? ""),
           event["horizonMs"] as? Int == 180_000 else { return false }
         return numbers.allSatisfy {
           $0.range(of: #"\A[0-9]{1,32}(?:\.[0-9]{1,32})?\z"#, options: .regularExpression) != nil

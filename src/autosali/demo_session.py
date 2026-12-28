@@ -19,6 +19,7 @@ import psycopg
 
 from . import demo_assessment as assessment
 from . import demo_experiment as xp
+from . import demo_fault as fault
 from . import demo_portfolio as portfolio
 from . import demo_scan as market
 from . import demo_session_a13 as a13
@@ -50,7 +51,6 @@ from .updates.payload import PIN
 
 INVALID_DATA = (Rejected, ValueError, TypeError, KeyError, AttributeError, ArithmeticError, OSError)
 UNRESOLVED = "委托结果待核实，保留原编号。仅查询委托、成交和持仓，禁止重发。"
-ACCOUNT_ERROR = "模拟专户或回执核对未通过，已暂停。请检查账户、网络及委托状态。"
 PROTECTION_ERROR = "已核实余仓的保护不足，暂停新增并优先处理只减仓退出。"
 MODEL_ERROR = "无法核验已安装的 ProvMO 0.1，请先检查模型包。未提交委托。"
 PAUSED = "已暂停新增。暂停不代表撤单或平仓，已有委托和仓位仍须核对。"
@@ -150,6 +150,11 @@ class DemoSession:
         self._assess_at = 0
         self._scan = None
         self._last_scan = {}
+        self._strategy = None
+        self._stage = "session"
+        self._deferred_fault = None
+        self._review = False
+        self._rechecks = None
 
     def snapshot(self) -> dict:
         view = deepcopy(self._view)
@@ -176,6 +181,7 @@ class DemoSession:
         )
         if view["finishing"]:
             view["state"] = "finishing"
+        view["reviewRequired"] = self._review
         view["contract"] = xp.CONTRACT
         view["threeContract"] = exploration.CONTRACT
         view["canExperiment"] = bool(
@@ -224,6 +230,12 @@ class DemoSession:
         records = []
         for data in events:
             item = dict(data)
+            if self._strategy:
+                item.update(exploration.frozen_fields(self._strategy))
+                if "experimentSha256" in item:
+                    item["experimentSha256"] = exploration.CATALOG
+                if item["kind"] == "session":
+                    item["ruleVersion"] = exploration.CATALOG_RULE
             if self._view.get("unifiedBuild") and (
                 item["kind"] == "session" or "modelSha256" in item
             ):
@@ -245,7 +257,10 @@ class DemoSession:
                 )
                 checkpoint["hasPosition"] = bool(item["positions"])
             records.append(item)
+        before = self._stage
+        self._stage = "database"
         self._journal.record(at, checkpoint, *records)
+        self._stage = before
         self._state = checkpoint
         view = {
             **self._view,
@@ -286,6 +301,70 @@ class DemoSession:
         if self._view.get("threeMinute"):
             event.update(**three.IDENTITY, experimentSha256=exploration.CONTRACT, ruleVersion="3.0")
         self._save(*events, event)
+
+    def _fault(self, exc, stage, *, pending=False, blocking=False):
+        row = fault.details(exc, stage, now_ms(), self._view.get("fault"), pending=pending)
+        if row["faultPending"] and self._view.get("threeMinute"):
+            self._review = True
+        # 不能让附属账单/行情的警告覆盖仍须手工处理的阻断。
+        if (
+            blocking
+            or self._view["verified"]
+            and self._rechecks is None
+            and self._view["state"] != "blocked"
+        ):
+            self._view["fault"] = row
+        self._save({"kind": "error", "reason": fault.message(row), **row})
+        return row
+
+    def _flat_before(self):
+        return (
+            not self._closing.is_set()
+            and not self._view["pending"]
+            and not self._view["hasPosition"]
+            and not any(
+                self._state.get(k)
+                for k in (
+                    "pending",
+                    "holding",
+                    "openOrders",
+                    "hasPosition",
+                    "book",
+                    "exitBlocked",
+                    "finishing",
+                )
+            )
+        )
+
+    def _read_account(self):
+        self._stage = "account"
+        if self._rechecks is not None:
+            self._stage = "recheck"
+            proof = self._binding.api.verify()
+            self._binding.validate(proof)
+            self._offset = proof["at_ms"] - now_ms()
+            if abs(self._offset) > 1000:
+                raise DemoError("clock", "校时失败")
+            self._stage = "account"
+        account = Account.read(self._binding.api, self._now, self._binding.source)
+        if self._rechecks is not None:
+            if not self._flat_before() or not account.flat():
+                self._rechecks = None
+                self._block("复核发现未认领仓位或委托，须手动核对。")
+            else:
+                self._rechecks += 1
+                if self._rechecks >= 2:
+                    self._rechecks = None
+                    row = dict(self._view["fault"], faultRecovered=now_ms())
+                    self._view.update(verified=True, verifiedAt=proof["at_ms"], fault=row)
+                    self.request_pause()
+                    self._status(
+                        "paused",
+                        "连续两次只读核验通过。新增仍暂停，须重新确认启动。",
+                        {"kind": "error", "reason": "只读核验已恢复，未恢复执行授权。", **row},
+                    )
+        self._stage = "receipt"
+        return account
 
     def _block(self, reason):
         self._active.clear()
@@ -376,7 +455,29 @@ class DemoSession:
             self._status("running", "已确认仅使用模拟虚拟资金。立即评估，未满足日频条件不下单。")
             return self.tick()
 
-    def three_minute(self, cancelled):
+    @property
+    def _capacity(self):
+        return self._strategy.rule.maxPositions if self._strategy else portfolio.MAX_COINS
+
+    def _freeze(self, identity):
+        from .strategies.library import StrategyLibrary
+
+        previous = self._state.get("strategyRecord")
+        if self._view["startedAt"] and (previous or {}).get("strategy") != identity:
+            raise Rejected("恢复时须确认原策略")
+        if identity is None:
+            return None
+        account = Account.read(self._binding.api, self._now, self._binding.source)
+        return StrategyLibrary(self._home or data_home()).freeze(
+            identity=identity,
+            view=dict(self.snapshot(), environment="demo", orderAccess=False),
+            confirmed=True,
+            risk_verified=account.flat() and self._flat_before() and not self._binding.api._running,
+            horizon_seconds=180,
+            resume_record=previous,
+        )
+
+    def three_minute(self, cancelled, *, identity=None):
         with self._lock:
             binding = self._binding
             resume = self.snapshot()["resumeExits"]
@@ -390,7 +491,10 @@ class DemoSession:
                     three.load(self._home or data_home())
             except INVALID_DATA:
                 raise DemoError("three_model", "三分钟研究包未核实") from None
-            proof = binding.api.start()
+            frozen = self._strategy if resume else self._freeze(identity)
+            proof = (
+                binding.api.start(strategy=frozen) if frozen and not resume else binding.api.start()
+            )
             binding.validate(proof)
             self._offset = proof["at_ms"] - now_ms()
             if abs(self._offset) > 1000:
@@ -402,6 +506,16 @@ class DemoSession:
                 return self.pause()
             if not self._view["startedAt"]:
                 self._view.update(startedAt=now_ms(), series=[], decisions=[])
+            self._strategy = frozen
+            if not resume:
+                self._review = False
+            if frozen:
+                self._view["strategy"] = frozen.rule.entry()
+                self._state["strategyRecord"] = {
+                    "startedAt": self._view["startedAt"],
+                    "strategy": frozen.identity,
+                    "entry": frozen.rule.entry(),
+                }
             self._assess_at = 0
             self._view.update(
                 threeMinute=True,
@@ -417,6 +531,7 @@ class DemoSession:
             return self.tick()
 
     def _three_step(self, account):
+        self._stage = "market"
         at = now_ms()
 
         def active():
@@ -436,7 +551,11 @@ class DemoSession:
             ):
                 labels = list(
                     three.closing_labels(
-                        self._binding.api, self._journal, at, pending=self._scan.due
+                        self._binding.api,
+                        self._journal,
+                        at,
+                        pending=self._scan.due,
+                        on_fault=self._fault,
                     )
                 )
                 if labels:
@@ -451,7 +570,8 @@ class DemoSession:
             self._view.update(threePoints=[], nextThreeAt=self._assess_at, threeScan=None)
         try:
             model = three.load(self._home or data_home())
-        except INVALID_DATA:
+        except INVALID_DATA as exc:
+            self._fault(exc, "model")
             self._scan = None
             self._skip("模型校验失败，暂停新增，保留原仓退出检查。")
             return
@@ -462,6 +582,7 @@ class DemoSession:
             except DemoError as exc:
                 if exc.kind not in ("validation", "protocol", "network", "timeout", "rate_limit"):
                     raise
+                self._fault(exc, "market")
                 message = market.STATUSES["unavailable"]
                 self._save(
                     {
@@ -498,6 +619,7 @@ class DemoSession:
                 self._binding.fixture,
                 due=due,
                 extrapolate=True,
+                on_fault=self._fault,
             )
             row.update(
                 modelDomain=market.domain(symbol),
@@ -510,11 +632,18 @@ class DemoSession:
                 _, spread, quoted = scan.prices[symbol]
                 row.update(
                     decisionId=uuid4().hex,
-                    side=exploration.direction(p, r),
+                    side=self._strategy.compare(p, r)[0]
+                    if self._strategy
+                    else exploration.direction(p, r),
                     comparisonSide=exploration.direction(p, r, comparison=True),
                     spreadBps=format(spread, ".10f"),
                     quoteAt=quoted,
                 )
+                if self._strategy:
+                    row.update(
+                        **exploration.frozen_fields(self._strategy),
+                        experimentSha256=exploration.CATALOG,
+                    )
                 row.update(market.shadows(r, Decimal(row["spreadBps"])))
                 if row["side"] == "flat":
                     row.update(reason="概率或收益方向未达条件，目标空仓。")
@@ -522,7 +651,7 @@ class DemoSession:
                     row.update(reason="已暂停或收尾，不再入场。")
                 elif symbol in self._state.get("book", {}):
                     row.update(reason="本币已有仓位或在途委托，不加仓。")
-                elif len(self._state.get("book", {})) >= portfolio.MAX_COINS:
+                elif len(self._state.get("book", {})) >= self._capacity:
                     row.update(reason=portfolio.NO_CAPACITY)
                 elif stamp < max(
                     self._state.get("threeCooldown", 0),
@@ -546,17 +675,18 @@ class DemoSession:
             symbol = row["instId"]
             if not active():
                 reason = "已暂停或收尾，不再入场。"
+            elif self._review:
+                reason = "原回执或余仓出现异常，仅管理已有仓位。请复核后重新确认。"
             elif now_ms() >= row["targetStart"] + three.BAR:
                 reason = "入场时间窗已过，未提交。"
             elif symbol in self._state.get("book", {}):
                 reason = "本币已有仓位或在途委托，不加仓。"
             elif (
-                len(self._state.get("book", {})) >= portfolio.MAX_COINS
-                or scan.entered >= portfolio.MAX_COINS
+                len(self._state.get("book", {})) >= self._capacity or scan.entered >= self._capacity
             ):
                 reason = portfolio.NO_CAPACITY
             elif self._state["pending"]:
-                if len(scan.waiting) < portfolio.MAX_COINS:
+                if len(scan.waiting) < self._capacity:
                     scan.waiting.append(row)
                     row["reason"] = "等待前笔终态和组合复核。"
                     continue
@@ -637,6 +767,7 @@ class DemoSession:
                 portfolio.UNVERIFIED,
             }:
                 return str(exc)
+            self._fault(exc, "risk")
             return "合约、杠杆、保护或风险预算复核失败。"
         if (
             not self._active.is_set()
@@ -680,6 +811,7 @@ class DemoSession:
 
         if at < self._assess_at or not active() or self._view["state"] != "running":
             return
+        self._stage = "market"
         point, shadow = assessment.evaluate(
             self._binding.api,
             self._journal,
@@ -691,6 +823,7 @@ class DemoSession:
             plan=self._plan,
             active=active,
             offset=self._offset,
+            on_fault=self._fault,
         )
         if not active():
             return
@@ -705,6 +838,7 @@ class DemoSession:
             self._view["experimentStatus"] = point["reason"]
 
     def _experiment_step(self, account):
+        self._stage = "model"
         at = now_ms()
         if self._closing.is_set() or not self._active.is_set():
             return
@@ -724,9 +858,11 @@ class DemoSession:
             except DemoError as exc:
                 if exc.kind not in ("validation", "protocol"):
                     raise
+                self._fault(exc, "risk")
                 self._skip("合约、费率、杠杆或报价未核实，本次不提交。", plan["decisionId"])
                 return
-            except INVALID_DATA:
+            except INVALID_DATA as exc:
+                self._fault(exc, "model")
                 self._skip("模型或风控复核未通过，本次不提交。", plan["decisionId"])
                 return
             if self._closing.is_set() or not self._active.is_set():
@@ -767,7 +903,8 @@ class DemoSession:
             signal, extra = xp.predict(self._home or data_home(), rows, received)
         except DemoError:
             raise
-        except INVALID_DATA:
+        except INVALID_DATA as exc:
+            self._fault(exc, "model")
             self._skip("预测输入未齐、时钟异常或模型不可用，暂不发报。")
             return
         if (
@@ -854,6 +991,10 @@ class DemoSession:
                 raise Rejected("模拟会话已启动")
             self._release()
             self._view = _empty()
+            self._rechecks = None
+            self._stage = "connect"
+            self._review = False
+            self._strategy = None
             self._closing.clear()
             self._attempt = self._retry_at = 0
             self._active.set()
@@ -871,6 +1012,9 @@ class DemoSession:
                 self._journal = Journal(self._conn, binding.account, fixture=binding.fixture)
                 previous = self._journal.acquire()
                 self._stack.callback(self._journal.release)
+                if self._deferred_fault and self._journal.previous_id == self._deferred_fault[0]:
+                    self._journal.record_incident(self._deferred_fault[1])
+                    self._deferred_fault = None
                 self._state = (
                     previous
                     if previous is not None
@@ -886,7 +1030,10 @@ class DemoSession:
                     if model is not None or previous.get("bookContract") != exploration.CONTRACT:
                         raise Rejected(portfolio.UNVERIFIED)
                     restored = self._journal.resume_flat(
-                        exploration.CONTRACT, three.MODEL, now_ms(), portfolio=True
+                        (exploration.CONTRACT, exploration.CATALOG),
+                        three.MODEL,
+                        now_ms(),
+                        portfolio=True,
                     )
                     if not restored:
                         raise Rejected(portfolio.UNVERIFIED)
@@ -912,10 +1059,28 @@ class DemoSession:
                         restored["nextTargetAt"] = xp.target(now_ms())
                     else:
                         restored = self._journal.resume_flat(
-                            exploration.CONTRACT, three.MODEL, now_ms()
+                            (exploration.CONTRACT, exploration.CATALOG), three.MODEL, now_ms()
                         )
                         if restored:
                             restored.update(experiment=False, threeMinute=True)
+                if restored.get("threeMinute"):
+                    from .strategies.contract import FrozenStrategy, Rule
+
+                    contract = restored.pop("runContract")
+                    digest = restored.pop("runStrategy")
+                    record = self._state.get("strategyRecord")
+                    if contract == exploration.CATALOG:
+                        if not record or record["startedAt"] != restored["startedAt"]:
+                            raise Rejected("原策略记录缺失")
+                        frozen = FrozenStrategy(Rule.checked(record["entry"]))
+                        if frozen.identity != record["strategy"] or frozen.rule.digest != digest:
+                            raise Rejected("原策略记录不一致")
+                        self._strategy = frozen
+                        restored["strategy"] = frozen.rule.entry()
+                    elif record or digest:
+                        raise Rejected("原策略契约冲突")
+                else:
+                    self._state.pop("strategyRecord", None)
                 self._view = {
                     **self._view,
                     "model": None if binding.executor else model,
@@ -949,10 +1114,20 @@ class DemoSession:
             except DemoError:
                 self._release()
                 raise
-            except Exception:  # noqa: BLE001  启动失败须释放所有资源且不能回传外部异常。
-                self._view = {**self._view, "state": "blocked", "reason": ACCOUNT_ERROR}
+            except Exception as exc:  # noqa: BLE001  只输出分类，启动失败须释放资源。
+                row = getattr(exc, "session_fault", None) or fault.details(
+                    exc, self._stage, now_ms()
+                )
+                self._view = {
+                    **self._view,
+                    "state": "blocked",
+                    "reason": fault.message(row),
+                    "fault": row,
+                }
                 self._release()
-                raise Rejected("无法启动，请核实独占会话、模拟专户及本机配置") from None
+                error = Rejected("无法启动，请核实独占会话、模拟专户及本机配置")
+                error.session_fault = row
+                raise error from None
 
     def _track(self, current, stamp):
         """只比较启动后同一会话的真实权益，资金构成另取模拟交易账单。"""
@@ -986,10 +1161,12 @@ class DemoSession:
         ):
             return
         try:
+            self._stage = "bills"
             bills = self._binding.api.session_bills(baseline["serverAt"], self._now())
             view["bills"] = bills if bills["source"] == self._binding.source else None
         except DemoError as exc:
             view["bills"] = None
+            self._fault(exc, "bills")
             if exc.kind in (
                 "environment",
                 "permission",
@@ -1002,9 +1179,11 @@ class DemoSession:
                 raise
 
     def _account(self, account: Account):
+        self._stage = "account"
         current = account.view()
         if self._view.get("threeMinute"):
             summary = portfolio.summary(account, self._state.get("book", {}), self._now())
+            summary["limit"] = self._capacity
             self._view["portfolio"] = summary
             current["portfolio"] = summary
             protection = (
@@ -1035,6 +1214,7 @@ class DemoSession:
                 billsThrough=bills.get("through"),
             )
         self._save({"kind": "account", "source": self._binding.source, **current})
+        self._stage = "protect"
 
     def _check(self):
         check_environment()
@@ -1074,6 +1254,7 @@ class DemoSession:
             self._source(row)
             oid = accepted(row, pending["body"]["clOrdId"])
         except Exception as error:  # noqa: BLE001  发出后未经核实的异常一律按未知处理。
+            self._fault(error, "submit", pending=getattr(error, "unknown", True))
             if getattr(error, "unknown", None) is False and getattr(error, "kind", None) in (
                 "rejected",
                 "validation",
@@ -1129,6 +1310,7 @@ class DemoSession:
         except INVALID_DATA as error:
             if getattr(error, "kind", None) != "not_found":
                 raise
+            self._fault(error, "receipt", pending=True)
             # 即使暂时查不到委托也核查成交，但不凭空列表或持仓推断终态。
             api.fills(order.symbol, order.exchange_id or None)
             return None
@@ -1267,7 +1449,8 @@ class DemoSession:
     def _decide(self, account):
         try:
             decision = self._binding.decision()
-        except (*INVALID_DATA, StopIteration, RuntimeError):
+        except (*INVALID_DATA, StopIteration, RuntimeError) as exc:
+            self._fault(exc, "model")
             self._block(MODEL_ERROR)
             return
         signal = decision.forecast
@@ -1356,11 +1539,13 @@ class DemoSession:
                         "validation",
                     ):
                         raise
-                except (ValueError, ArithmeticError):
-                    pass
-        account = Account.read(self._binding.api, self._now, self._binding.source)
+                    self._fault(exc, "receipt", pending=True)
+                except (ValueError, ArithmeticError) as exc:
+                    self._fault(exc, "receipt", pending=True)
+        account = self._read_account()
         for symbol in sorted(book):
             try:
+                self._stage = "protect"
                 self._portfolio_leg(symbol, portfolio.scoped(account, symbol), evidence.get(symbol))
             except LostControl:
                 raise
@@ -1375,6 +1560,7 @@ class DemoSession:
                     "redirect",
                 ):
                     raise
+                self._fault(exc, "protect", pending=bool(self._state["pending"]))
                 # 局部未知时保留预占，不能据此推定空仓或重复执行。
                 self._leg_issue(symbol, "本币回执、余仓或保护待核实，禁止重发。")
 
@@ -1382,7 +1568,11 @@ class DemoSession:
         book = self._state.get("book", {})
         if self._state.get("finishing"):
             if not book and account.flat() and self._view["verified"]:
-                labels = list(three.closing_labels(self._binding.api, self._journal, now_ms()))
+                labels = list(
+                    three.closing_labels(
+                        self._binding.api, self._journal, now_ms(), on_fault=self._fault
+                    )
+                )
                 if labels:
                     self._save(*labels)
                 return self.end(confirmed=True)
@@ -1396,9 +1586,11 @@ class DemoSession:
         self._view["portfolio"] = portfolio.summary(
             account, self._state.get("book", {}), self._now()
         )
+        self._view["portfolio"]["limit"] = self._capacity
         return self.snapshot()
 
     def _leg_issue(self, symbol, reason):
+        self._review = True
         leg = self._state["book"][symbol]
         if leg.get("issue") != reason:
             self._save(
@@ -1513,13 +1705,15 @@ class DemoSession:
             if not self._binding:
                 return self.snapshot()
             try:
+                self._stage = "control"
                 check_environment()
                 self._journal.check()
+                self._stage = "receipt"
                 if self._view.get("threeMinute"):
                     return self._portfolio_tick()
                 pending = self._state["pending"]
                 evidence = self._lookup(pending) if pending else None
-                account = Account.read(self._binding.api, self._now, self._binding.source)
+                account = self._read_account()
                 if pending and evidence:
                     self._settle(pending, evidence, account)
                 self._account(account)
@@ -1571,20 +1765,54 @@ class DemoSession:
                                 self._decide(account)
                 if self._binding and self._binding.experiment:
                     self._assess(account)
-            except (psycopg.Error, LostControl):
+            except (psycopg.Error, LostControl) as exc:
+                row = fault.details(exc, self._stage, now_ms(), pending=self._view["pending"])
+                self._deferred_fault = (self._journal.session_id, row)
                 self.request_pause()
                 self._view = {
                     **self._view,
                     "state": "blocked",
                     "verified": False,
-                    "reason": ACCOUNT_ERROR,
+                    "reason": fault.message(row),
+                    "fault": row,
                 }
                 self._release()
-                raise Rejected("模拟会话失去数据库连接或执行权，已停止执行") from None
-            except (*INVALID_DATA, RuntimeError):
+                error = Rejected("模拟会话失去数据库连接或执行权，已停止执行")
+                error.session_fault = row
+                raise error from None
+            except (*INVALID_DATA, RuntimeError) as exc:
+                retry = self._rechecks is not None or (
+                    self._view["verified"]
+                    and self._view.get("account") is not None
+                    and self._view["state"] in ("running", "observing", "paused")
+                )
+                self.request_pause()
                 self._view = {**self._view, "verified": False, "account": None, "pnl": None}
-                reason = UNRESOLVED if self._state["pending"] else ACCOUNT_ERROR
-                self._block(reason)
+                row = self._fault(
+                    exc, self._stage, pending=bool(self._state["pending"]), blocking=True
+                )
+                self._rechecks = (
+                    0
+                    if (
+                        retry
+                        and self._flat_before()
+                        and self._stage in ("account", "recheck")
+                        and row["faultKind"] in fault.TRANSIENT
+                        and not row["faultPending"]
+                        and row["faultEndpoint"]
+                        in ("TIME", "CONFIG", "BALANCE", "POSITIONS", "ORDERS", "ALGOS")
+                    )
+                    else None
+                )
+                reason = fault.message(row)
+                self._block(
+                    reason
+                    + (
+                        "。仅复核读取，执行已暂停。"
+                        if self._rechecks is not None
+                        else "。已阻断，请手动复核。"
+                    )
+                )
             return self.snapshot()
 
     def request_pause(self):

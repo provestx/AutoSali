@@ -437,3 +437,50 @@ extension DemoSessionTests {
     XCTAssertThrowsError(try status(values))
   }
 }
+
+extension DemoSessionTests {
+  func testFaultAndCatalogConsent() throws {
+    let rev = String(repeating: "f", count: 32)
+    var fault: [String: Any] = [
+      "faultKind":"rate_limit","faultStage":"account","faultRequestId":rev,"faultHTTP":429,
+      "faultFirst":time-500,"faultLast":time,"faultCount":2,"faultEndpoint":"POSITIONS",
+      "faultCode":"50011","faultPending":false,"faultRecovered":time
+    ]
+    let report = try XCTUnwrap(status(["fault":fault]).fault)
+    XCTAssertTrue(report.summary.contains("限频") && report.summary.contains("account/positions"))
+    XCTAssertTrue(report.summary.contains("429") && report.summary.contains("50011"))
+    XCTAssertTrue(report.timeline.contains("只读恢复"))
+    fault["faultEndpoint"] = "private-response"
+    XCTAssertThrowsError(try status(["fault":fault]))
+    let rule: [String:Any] = ["id":"explore","version":"1.0.0","engine":"autosali.direction.3m.v1",
+      "minApp":"0.5.11","maxAppExclusive":"0.6.0","horizonSeconds":180,"longPercent":52,
+      "shortPercent":48,"floorBps":0,"comparisonBps":10,"maxPositions":1]
+    let pick: [String:Any] = ["rule":rule,"digest":rev+rev]
+    let strategy = try JSONDecoder().decode(RunStrategy.self, from:JSONSerialization.data(withJSONObject:pick))
+    let funds: [String:Any] = ["source":"okx_demo","equity":"100","available":"90","upl":"0",
+      "openOrders":0,"stops":0,"positions":[]]
+    let view = try status(["threeContract":DemoSessionStatus.exploreContract,"canThree":true,
+      "sessionId":"sample","revision":rev,"pending":false,"hasPosition":false,"orderAccess":false,
+      "environment":"demo","account":funds,"lastAccountAt":time])
+    var buttons=DemoSessionControls()
+    buttons.receive(view,at:time)
+    buttons.mode = .three
+    buttons.useCatalog=true
+    XCTAssertFalse(buttons.allows(.three,at:time,modelReady:true))
+    buttons.nextStrategy=strategy
+    buttons.prepare(.three,at:time,modelReady:true)
+    let stale=try XCTUnwrap(buttons.confirming)
+    buttons.useCatalog=false
+    XCTAssertNil(buttons.confirm(stale,at:time,modelReady:true))
+    buttons.useCatalog=true
+    buttons.prepare(.three,at:time,modelReady:true)
+    let proposal=try XCTUnwrap(buttons.confirming)
+    XCTAssertEqual(proposal.strategy,strategy)
+    let request=try XCTUnwrap(buttons.confirm(proposal,at:time,modelReady:true))
+    let body=try XCTUnwrap(JSONSerialization.jsonObject(with:request.encode(revision:rev)) as? [String:Any])
+    XCTAssertEqual(body["contract"] as? String,DemoSessionStatus.catalogContract)
+    XCTAssertEqual(body["strategySha256"] as? String,rev+rev)
+    XCTAssertNil(body["rule"])
+    XCTAssertNil(buttons.confirm(proposal,at:time,modelReady:true))
+  }
+}

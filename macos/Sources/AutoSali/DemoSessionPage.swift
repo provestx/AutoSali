@@ -54,6 +54,15 @@
     var body: some View {
       VStack(alignment: .leading, spacing: 16) {
         session
+        if status?.reviewRequired == true {
+          Label("新增已锁定。请复核原委托和余仓，空仓后重新确认。", systemImage: "lock.fill").foregroundStyle(Style.loss)
+        }
+        if let status, let report = status.fault { diagnostic(report, status: status) }
+        if action == .three || status?.threeMinute == true {
+          DisclosureGroup("策略中心 · " + (model.demo.nextStrategy?.label ?? "选择下次策略")) {
+            StrategyLibraryView { model.demo.nextStrategy = $0 }
+          }.accessibilityIdentifier("strategy.center")
+        }
         if let status, let account = status.account, status.verified, status.source == .official {
           DemoHome(status: status, account: account)
           if status.threeMinute == true {
@@ -106,6 +115,23 @@
           Label("公开行情和旧版只读专户供查看。离线演练和研究回放不会产生模拟盘回执。", systemImage: "clock.arrow.circlepath")
         }.foregroundStyle(.secondary)
       }
+    }
+
+    private func diagnostic(_ report: RunDiagnostic, status: DemoSessionStatus) -> some View {
+      let recovered = report.faultRecovered != nil
+      let blocked = status.state == .blocked || !status.verified
+      let state = recovered ? "只读已恢复" : (blocked ? "未恢复 · 需核对" : "最近异常")
+      return VStack(alignment: .leading, spacing: 5) {
+        Label(
+          state + " · " + report.summary,
+          systemImage: recovered ? "checkmark.circle" : "exclamationmark.triangle"
+        )
+        .font(.headline).foregroundStyle(recovered ? Style.teal : Style.loss)
+        if recovered && status.state == .paused { Text("执行仍暂停，继续前须重新确认。") }
+        if !recovered && report.faultPending { Text("发生时回执未决，请核对原委托，勿重发。") }
+        Text(report.timeline).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+          .textSelection(.enabled)
+      }.accessibilityIdentifier("demo.diagnostic")
     }
 
     private func audit(_ value: DemoSessionStatus) -> some View {
@@ -188,7 +214,17 @@
           || (action == .three && status?.canPause != true && status?.experiment != true)
         {
           if status?.state != .running && status?.startedAt == nil {
-            Text("仅限虚拟资金 · 组合探索 v3 · 尚未证明优势 · 10 bp 仅作对照").foregroundStyle(.secondary)
+            Toggle(
+              "使用策略库 · " + (model.demo.nextStrategy?.label ?? "请先在策略中心选择"),
+              isOn: $model.demo.useCatalog
+            )
+            .accessibilityIdentifier("strategy.use")
+            Text(
+              model.demo.useCatalog
+                ? (model.demo.nextStrategy?.rule.thresholds ?? "尚未选择") + " · 限一仓"
+                : "组合探索 v3 · 55/45 · 收益同向 · 最多三仓 · 10 bp 对照"
+            )
+            .foregroundStyle(.secondary)
           }
         } else if status?.experiment == true {
           Label(
@@ -229,7 +265,7 @@
           Text(status?.title ?? "等待后台核实").font(.title2.weight(.semibold))
           if status?.threeMinute == true {
             Tag(name: "ProvMO 0.1 · 180 秒", tint: Style.violet)
-            Tag(name: "组合 v3 · 55/45")
+            Tag(name: status?.strategy?.label ?? "组合 v3 · 55/45")
           } else if let name = status?.model {
             Tag(name: name + " · 24 小时", tint: Style.violet)
           }
@@ -293,6 +329,9 @@
         if status.state == .blocked { return "已阻止新增，请核对专户、原委托和连接状态。" }
         if status.resumeExits == true { return "选择 180 秒模拟探索 并确认恢复收尾，只管理已登记的组合，不再开仓。" }
         if status.unresolved { return "请核对委托、持仓与保护。暂停时不会主动发出退出委托。请勿重复提交。" }
+        if status.state == .running && status.strategy != nil {
+          return "策略库 v1 · 全市场评估，最多一个净仓，策略已冻结。"
+        }
         if status.state == .running { return "全市场分批评估，不同币可同时多空，最多三个币种，单币不加仓。暂停停止策略，结束停止新增并核对余仓。" }
         if status.state == .paused { return "选择 3M 模拟探索继续，或结束后重新验证再切换模式。" }
       }
@@ -441,12 +480,17 @@
           button = "恢复收尾"
           break
         }
+        let rule =
+          proposal.strategy.map {
+            $0.label + " · " + $0.rule.thresholds + " · 摘要 " + String($0.digest.prefix(12))
+              + " · 限一个净仓"
+          } ?? "组合 v3 · 上涨概率至少 55% 且预计收益为正做多，至多 45% 且收益为负做空，否则空仓。最多三个币种，可同时持有不同币的多仓和空仓"
         title = "确认启动三分钟模拟探索？"
         detail = """
-          仅限本人 OKX 官方模拟盘虚拟资金。ProvMO 0.1 的 180 秒实验头仅提供预测，另授权 AutoSali 全市场组合探索规则 v3。
+          仅限本人 OKX 官方模拟盘虚拟资金。ProvMO 0.1 的 180 秒实验头仅提供预测，本次授权以下规则。
           立即读取 31 根完整分钟线，每 180 秒评估一次。目标从最近收盘整分钟起算 180 秒，中途启动时剩余时间更短。
-          分批扫描合格 USDT 永续。BTC、ETH 为原域，其他币种未经验证，同意用外推结果尝试模拟交易。上涨概率至少 55% 且预计收益为正做多，至多 45% 且收益为负做空，否则空仓。10 bp 对照不限制探索，预计收益可能低于成本，尚未证明优势。
-          最多三个币种，可同时持有不同币的多仓和空仓。名义总额与保证金预占各限权益的 25%，多空不抵扣。仅最小张数逐仓 IOC，沿用 1–10 倍杠杆，不加仓。约 1% 本机止损和约 2% 模拟盘兜底，目标到期只减仓。暂停或断网须自行核对余仓。
+          分批扫描合格 USDT 永续。BTC、ETH 为原域，其他币种未经验证，同意用外推结果尝试模拟交易。10 bp 费用对照，预计收益可能低于成本，尚未证明优势。
+          \(rule)。名义总额与保证金预占各限权益的 25%，多空不抵扣。仅最小张数逐仓 IOC，沿用 1–10 倍杠杆，不加仓。约 1% 本机止损和约 2% 模拟盘兜底，目标到期只减仓。暂停或断网须自行核对余仓。
           我确认本人非商业使用，所在地区和数据用途获准，同意独立记录研究反馈，不自动上传。
           """
         button = "确认含外推的全市场探索"

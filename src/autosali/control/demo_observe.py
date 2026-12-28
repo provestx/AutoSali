@@ -153,6 +153,31 @@ def _event(key, at, row):
             event["orderId"] = row["ordId"]
 
     detail = research.reason(row)
+    if "strategySha256" in row:
+        from autosali.demo_three_strategy import from_fields
+
+        strategy = from_fields(row)
+        add("冻结策略", strategy.rule.id + " " + strategy.rule.version)
+        add("策略摘要", strategy.rule.digest)
+    if kind == "error" and "faultKind" in row:
+        from autosali import demo_fault
+
+        safe = demo_fault.export(row)
+        if safe:
+            add("阶段", demo_fault.STAGES[safe["faultStage"]])
+            add("类别", demo_fault.KINDS[safe["faultKind"]])
+            add("接口", demo_fault.ROUTES[safe["faultEndpoint"]])
+            add("本机请求号", safe["faultRequestId"])
+            add("欧易码", safe.get("faultCode"))
+            if safe.get("faultHTTP"):
+                add("HTTP", str(safe["faultHTTP"]))
+            for field, title in (
+                ("faultFirst", "首次"),
+                ("faultLast", "最近"),
+                ("faultRecovered", "只读恢复"),
+            ):
+                if safe.get(field):
+                    add(title + "（UTC）", iso_utc(safe[field]))
     if kind == "decision":
         event["originAt"] = row.get("signalAt")
         title = (
