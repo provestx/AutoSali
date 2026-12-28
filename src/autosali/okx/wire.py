@@ -158,6 +158,12 @@ def iso_utc(ms: int) -> str:
     )
 
 
+class ReceivedCandles(list):
+    def __init__(self, rows, recv):
+        super().__init__(rows)
+        self.recv = recv
+
+
 class Reader:
     """一个同步读会话。只有校时后才能访问私有接口，私有请求从不自动重试。"""
 
@@ -219,6 +225,9 @@ class Reader:
                 }
             )
         response = self.client.send(request, auth=None, follow_redirects=False)
+        if endpoint == Endpoint.CANDLES and query.get("bar") == "1m":
+            recv = time.time_ns(), time.monotonic_ns()
+            return ReceivedCandles(self._decode(response), recv)
         return self._decode(response)
 
     def _decode(self, response: httpx.Response) -> list:

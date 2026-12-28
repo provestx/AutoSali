@@ -3,6 +3,7 @@
 import io
 import json
 import math
+import time
 from datetime import datetime
 from itertools import pairwise
 from zipfile import ZipFile
@@ -250,6 +251,7 @@ def assess(api, model, symbol, at, prior, fixture, *, due=(), extrapolate=False,
         require(not prior or prior["targetStart"] < t)
         rows, received = api.research_minutes(symbol, t)
         c, v = window(rows, t)
+        ready = time.time_ns(), time.monotonic_ns()
         p, r = score(model, t, c, v)
         generated = now_ms()
         require(t <= at <= received <= generated < t + BAR)
@@ -289,6 +291,19 @@ def assess(api, model, symbol, at, prior, fixture, *, due=(), extrapolate=False,
         expectedReturnBps=f"{r:.16f}",
         reason="已记录三分钟模型预测。",
     )
+    recorder = getattr(api, "_research_record", None)
+    if recorder is not None and not fixture:
+        recorder.enqueue(
+            "capture",
+            key,
+            symbol,
+            "public_live" if public else "demo",
+            rows,
+            getattr(rows, "recv", None),
+            ready,
+            p,
+            r,
+        )
     events = [row]
     events.extend(labels(base, t, c, received, due))
     return row, events

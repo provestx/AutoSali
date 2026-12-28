@@ -771,7 +771,13 @@ class DemoAPI:
             if found.setdefault(tid, row) != row:
                 raise DemoError("protocol", "同一合约的成交编号存在冲突")
         ordered = sorted(found.values(), key=lambda r: (int(r["fillTime"]), int(r["tradeId"])))
-        return [self._project(row, fields.FILL) for row in ordered]
+        result = [self._project(row, fields.FILL) for row in ordered]
+        recorder = getattr(self, "_research_record", None)
+        if recorder is not None:
+            for row in ordered:
+                if row.get("execType") in ("M", "T"):
+                    recorder.enqueue("liquidity", symbol, row["tradeId"], row["execType"])
+        return result
 
     @_operation
     def protective_fills(self, holding):
@@ -1323,6 +1329,7 @@ class DemoAPI:
         cash = self._target_percent == FULL
         settled = portfolio.settled_margin(account, book) if cash else Decimal(0)
         side = "buy" if direction == "long" else "sell"
+        self._reader._research_top = None
         order, quote = proposal(
             self._reader,
             funds,
@@ -1355,6 +1362,9 @@ class DemoAPI:
             deepcopy(book),
             order.reservation,
         )
+        recorder = getattr(self, "_research_record", None)
+        if recorder is not None and self._reader._research_top is not None:
+            recorder.enqueue("entry_top", symbol, order.client_id, *self._reader._research_top)
         return order, quote
 
     def _terminal_verified(self, client_id, order_id):

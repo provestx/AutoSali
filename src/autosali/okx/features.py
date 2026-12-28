@@ -45,6 +45,7 @@ class Features:
                 transport=self.transport, timeout=1.4, trust_env=False, follow_redirects=False
             ) as client:
                 reply = client.send(request)
+            recv = time.time_ns(), time.monotonic_ns()
             status = reply.status_code
             if status == 429:
                 with self.lock:
@@ -63,6 +64,8 @@ class Features:
                 or not isinstance(body.get("data"), list)
             ):
                 raise DemoError("protocol", "公开行情结构异常")
+            if route == wire.Endpoint.CANDLES:
+                return wire.ReceivedCandles(body["data"], recv)
             return body["data"]
         except DemoError as exc:
             error = exc

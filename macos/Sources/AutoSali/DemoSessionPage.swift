@@ -221,7 +221,10 @@
             actions
           }
         }
-        DemoDayExport(load: { try await Client().demoObserve($0) })
+        HStack {
+          DemoDayExport(load: { try await Client().demoObserve($0) })
+          ProvMOExport()
+        }
         if let status, status.finishing == true || status.state == .finishing {
           VStack(alignment: .leading, spacing: 5) {
             Label(status.finishSummary, systemImage: "clock.arrow.circlepath").font(.headline)
@@ -617,7 +620,7 @@
           \(feed) 按模拟盘口最多 100 档、入场限价 5 基点和退出侧 20 基点核对深度。
           分批扫描合格 USDT 永续。BTC、ETH 为原域，其他币种未经验证，同意用外推结果尝试模拟交易。10 bp 费用对照，预计收益可能低于成本，尚未证明优势。
           \(rule)。\(limits)。\(proposal.budget)。逐仓 IOC，沿用 1–10 倍杠杆，不加仓。名义超限暂停新增，超出幅度大于 0.5% 时按币只减仓，损失与资金限制不放宽。约 1% 本机止损和约 2% 模拟盘兜底。\(review)暂停或断网须自行核对余仓。
-          我确认本人非商业使用，所在地区和数据用途获准，同意独立记录研究反馈，不自动上传。
+          我确认本人非商业使用，所在地区和数据用途获准，同意本机另记 BTC、ETH 匿名公开现货与永续行情、影子预测及模拟反馈，不自动上传。
           """
         button = "确认含外推的全市场探索"
       case .experiment:

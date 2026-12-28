@@ -136,6 +136,7 @@ class DemoSession:
         self._conn = conn
         self._keys = keys
         self._home = home
+        self._research = None
         self._stack = ExitStack()
         self._model_locked = False
         self._lock = RLock()
@@ -329,6 +330,8 @@ class DemoSession:
         before = self._stage
         self._stage = "database"
         self._journal.record(at, checkpoint, *records)
+        if self._research is not None:
+            self._research.events(records, at)
         if self._results and self._results.sid == self._journal.session_id:
             for row in records:
                 self._results.record(row)
@@ -662,7 +665,7 @@ class DemoSession:
                 self._pin_model()
             try:
                 if not resume:
-                    three.load(self._home or data_home())
+                    observed_model = three.load(self._home or data_home())
             except INVALID_DATA:
                 raise DemoError("three_model", "三分钟研究包未核实") from None
             if (
@@ -725,6 +728,11 @@ class DemoSession:
             )
             if resume:
                 return self.finish()
+            if not binding.fixture and self._research is None:
+                from .provmo3m.capture import start
+
+                self._research = start(self._home or data_home(), observed_model)
+                binding.api._research_record = self._research
             self._status("running", "三分钟组合实验运行中。逐币评估，核对组合预算。")
             return self.tick()
 
@@ -3016,6 +3024,9 @@ class DemoSession:
             return self.snapshot()
 
     def _release(self):
+        if self._research is not None:
+            self._research.close()
+            self._research = None
         self._recovery = None
         self._active.clear()
         self._plan = None
