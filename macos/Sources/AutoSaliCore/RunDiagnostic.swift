@@ -157,6 +157,7 @@ public struct RunDiagnostic: Decodable, Sendable, Equatable {
     "FEES": "account/trade-fee",
     "POSITIONS": "account/positions",
     "ORDER": "trade/order",
+    "HISTORY": "trade/orders-history",
     "ORDERS": "trade/orders-pending",
     "ALGOS": "trade/orders-algo-pending",
     "ALGO": "trade/order-algo",

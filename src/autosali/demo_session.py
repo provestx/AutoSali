@@ -19,6 +19,7 @@ import psycopg
 
 from . import demo_assessment as assessment
 from . import demo_experiment as xp
+from . import demo_external_close as external
 from . import demo_fault as fault
 from . import demo_portfolio as portfolio
 from . import demo_results as results
@@ -224,6 +225,8 @@ class DemoSession:
                         and leg["pending"]["body"]["clOrdId"] in self._receipt_faults
                     )
                 ]
+            if self._external_leg():
+                view["canRetire"] = True
             view["finishStep"] = (
                 "receipt"
                 if self._state.get("pending")
@@ -398,9 +401,12 @@ class DemoSession:
                 view[kind + "s"] = [item, *view[kind + "s"]][:20]
         self._view = view
 
-    def _status(self, state, reason, *events):
+    def _status(self, state, reason, *events, retired=None):
+        changes = {}
         if state == "ended":
-            self._state["finishing"] = False
+            changes["finishing"] = False
+            if retired:
+                changes.update(book={}, pending=None, holding=None, externalClose=retired)
         elif self._state.get("finishing"):
             state = "finishing"
         event = {"kind": "session", "state": state, "reason": reason, "model": self._view["model"]}
@@ -417,7 +423,7 @@ class DemoSession:
             )
         if self._view.get("threeMinute"):
             event.update(**three.IDENTITY, experimentSha256=exploration.CONTRACT, ruleVersion="3.0")
-        self._save(*events, event)
+        self._save(*events, event, **changes)
 
     def _fault(self, exc, stage, *, pending=False, blocking=False, read_hold=False):
         previous = self._view.get("fault")
@@ -524,6 +530,84 @@ class DemoSession:
                     )
         self._stage = "receipt"
         return account
+
+    def _external_leg(self):
+        view, state = self._view, self._state
+        acct = view.get("account") or {}
+        book = state.get("book", {})
+        if (
+            not self._binding
+            or type(self._binding.api) is not DemoAPI
+            or self._active.is_set()
+            or self._binding.api._running
+            or self._recovery
+            or not view.get("verified")
+            or not view.get("threeMinute")
+            or not state.get("finishing")
+            or len(book) != 1
+            or state.get("bookContract") != exploration.CONTRACT
+            or state["pending"] is not True
+            or state["holding"] is not True
+            or state.get("exitBlocked")
+            or acct.get("positions") != []
+            or acct.get("openOrders") != 0
+            or acct.get("stops") != 0
+        ):
+            return None
+        symbol, leg = next(iter(book.items()))
+        p = leg.get("pending") or {}
+        body = p.get("body") or {}
+        report = self._receipt_faults.get(body.get("clOrdId"), {})
+        if (
+            p.get("state") == "unknown"
+            and not p.get("ordId")
+            and leg.get("holding")
+            and body.get("instId") == symbol
+            and body.get("reduceOnly") is True
+            and report.get("faultCode") == "51603"
+            and report.get("faultEndpoint") == "ORDER"
+        ):
+            return leg
+        return None
+
+    def retire(self, *, confirmed=False):
+        """本人确认手动平仓后，仅只读核对并归档。不可恢复执行或补发。"""
+        with self._lock:
+            leg = self._external_leg()
+            if confirmed is not True or not leg:
+                raise Rejected("不具备只读结案条件")
+            self._journal.check()
+            try:
+                first = external.proof(self._binding, leg, self._journal.session_id)
+                if first != external.proof(self._binding, leg, self._journal.session_id):
+                    raise external.Incomplete("两次独立核验结果不一致。")
+            except external.Incomplete as exc:
+                self._view["retireIssue"] = str(exc)
+                self._save({"kind": "risk", "instId": leg["holding"]["instId"], "reason": str(exc)})
+                return self.snapshot()
+            self._journal.check()
+            if self._external_leg() is not leg:
+                raise Rejected("收尾状态已变化")
+            reason = "已核实独立手动平仓，原请求结果仍未知。仅结束本机场次，不重发。"
+            # 唯一事务包含原编号审计、结束事件和检查点。原 API 未决标记随关闭释放，
+            # 不调用 _terminal_verified，不产生策略成交，不授予新会话执行权。
+            self._status(
+                "ended",
+                reason,
+                {
+                    "kind": "risk",
+                    "instId": first["instId"],
+                    "decisionId": leg["pending"]["decisionId"],
+                    "reason": reason,
+                },
+                retired=first,
+            )
+            self._release()
+            self._view.update(
+                verified=False, portfolio=None, protection=None, experimentStatus=reason
+            )
+            self._view.pop("retireIssue", None)
+            return self.snapshot()
 
     def _outstanding(self):
         return bool(
@@ -2029,8 +2113,19 @@ class DemoSession:
                 raise Rejected("同一原委托的成交编号冲突") from None
             oid = order.exchange_id or next(iter(ids), None)
             if not oid:
-                raise
-            detail = api.order(order.symbol, order.client_id, exchange_id=oid)
+                if not (
+                    type(api) is DemoAPI
+                    and order.reduce_only
+                    and pending["state"] == "unknown"
+                    and self._now() - order.created_ms >= external.WAIT
+                ):
+                    raise
+                detail = api.historical_order(order.symbol, order.client_id, order.created_ms)
+                if detail is None:
+                    raise
+                fills = api.fills(order.symbol, detail["ordId"])
+            else:
+                detail = api.order(order.symbol, order.client_id, exchange_id=oid)
         else:
             fills = api.fills(order.symbol, detail["ordId"])
         self._source(detail)

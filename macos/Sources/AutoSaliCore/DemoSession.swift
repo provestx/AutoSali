@@ -100,6 +100,13 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
   public var rolling: Bool { reviewSha256 != nil && state == .running }
   public let sizingSha256: String?
   public let recoveryChecks, readOnlyChecks, notionalPercent: Int?
+  public let canRetire: Bool?
+  public let retireIssue: String?
+  public var permitsRetirement: Bool {
+    canRetire == true && source == .official && configured == true && threeMinute == true
+      && sessionId != nil && verified && orderAccess == false && state == .finishing
+      && finishing == true && recoveryChecks == nil && finishRemaining?.count == 1
+  }
   public let canRecover: Bool?
   public var permitsRecovery: Bool {
     canRecover == true && source == .official && configured == true && threeMinute == true
@@ -874,7 +881,7 @@ public enum DemoSessionRequest: Sendable {
   case catalog(RunStrategy)
   case configuredThree(RunStrategy?, Int, Bool, Bool, Bool, Bool, previousTrial: Bool)
   case sized(RunStrategy?, Int)
-  case verify, recover, delete, start, monitor, experiment, three, pause, end, finishNow, resumeNow
+  case verify, recover, retire, delete, start, monitor, experiment, three, pause, end, finishNow, resumeNow
 
   func encode(revision: String? = nil) throws -> Data {
     struct Body: Encodable {
@@ -917,6 +924,9 @@ public enum DemoSessionRequest: Sendable {
         op: "demoConfigure", uid: input.uid, key: input.key, secret: input.secret,
         passphrase: input.passphrase, confirmed: true)
     case .verify: body = Body(op: "demoVerify")
+    case .retire:
+      guard let revision, revision.range(of: #"\A[a-f0-9]{32}\z"#, options: .regularExpression) != nil else { throw ClientError.mismatch }
+      body = Body(op: "demoRetire", confirmed: true)
     case .recover:
       guard let revision, revision.range(of: #"\A[a-f0-9]{32}\z"#, options: .regularExpression) != nil else { throw ClientError.mismatch }
       body = Body(op:"demoRecover", confirmed:true)
@@ -991,7 +1001,7 @@ public enum DemoSessionRequest: Sendable {
 /// 只在本轮本机快照有效且用户主动选择冻结模型时开放启动。后台仍须再次核验。
 public struct DemoSessionControls: Sendable {
   public enum Action: String, Identifiable, Sendable {
-    case start, monitor, experiment, three, recover, end, delete
+    case start, monitor, experiment, three, recover, retire, end, delete
     public var id: Self { self }
   }
 
@@ -1109,6 +1119,7 @@ public struct DemoSessionControls: Sendable {
       return status.source == .official && status.verified && status.configured == true
         && status.canStart == true && !status.unresolved && selected
         && modelReady && status.problem == nil && fault == nil
+    case .retire: return status.permitsRetirement && submittedRevision != status.revision
     case .recover: return status.permitsRecovery && submittedRevision != status.revision
     case .end: return status.canEnd
     case .delete: return status.canEdit && status.configured == true
@@ -1166,6 +1177,10 @@ public struct DemoSessionControls: Sendable {
       submittedRevision = status.revision
       return .experiment
     case .start: return .start
+    case .retire:
+      guard status.finishRemaining == proposal.status.finishRemaining else { return nil }
+      submittedRevision = status.revision
+      return .retire
     case .recover:
       submittedRevision = status.revision
       return .recover

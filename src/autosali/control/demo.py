@@ -21,6 +21,7 @@ SHAPES = {
     "demoConfigure": {"uid", "key", "secret", "passphrase", "confirmed"},
     "demoVerify": set(),
     "demoRecover": {"confirmed"},
+    "demoRetire": {"confirmed"},
     "demoThree": {"model", "confirmed", "contract"},
     "demoExperiment": {"model", "confirmed", "contract"},
     "demoStart": {"model", "confirmed"},
@@ -274,6 +275,15 @@ class DemoController:
                 _refuse()
             if op == "demoDelete" and not view["configured"]:
                 _refuse()
+        if op == "demoRetire" and (
+            not self.connected
+            or not self._official(view)
+            or not view.get("canRetire")
+            or not view["verified"]
+            or view["state"] != "finishing"
+            or view.get("orderAccess") is not False
+        ):
+            _refuse()
         if op == "demoRecover" and (
             not self.connected
             or not self._official(view)
@@ -444,6 +454,8 @@ class DemoController:
             return self.session.research(self.cancelled, include_model=op == "demoStart")
         if op == "demoPause":
             return self.session.pause()
+        if op == "demoRetire":
+            return self.session.retire(confirmed=True)
         if op == "demoRecover":
             return self.session.recover(confirmed=True)
         if op == "demoEnd":
@@ -541,6 +553,7 @@ class DemoController:
                         "verified",
                         "resumeExits",
                         "canRecover",
+                        "canRetire",
                     )
                 ):
                     self.revision = uuid4().hex

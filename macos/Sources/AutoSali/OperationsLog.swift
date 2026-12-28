@@ -26,7 +26,7 @@
       case .delete: return .delete
       case .monitor: return .monitor
       case .pause: return .pause
-      case .end, .resumeNow, .finishNow: return .end
+      case .end, .resumeNow, .finishNow, .retire: return .end
       default: return .start
       }
     }

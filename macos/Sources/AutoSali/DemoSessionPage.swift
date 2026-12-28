@@ -401,7 +401,10 @@
 
     private var actions: some View {
       HStack(spacing: 10) {
-        if status?.permitsRecovery == true {
+        if status?.permitsRetirement == true {
+          Button("核对手动平仓并结案…") { prepare(.retire) }
+            .buttonStyle(.borderedProminent).accessibilityIdentifier("demo.retire")
+        } else if status?.permitsRecovery == true {
           Button(status?.finishing == true ? "复核并继续收尾…" : "复核并恢复原会话…") { prepare(.recover) }
             .buttonStyle(.borderedProminent).accessibilityIdentifier("demo.recover")
         } else if status?.canPause == true {
@@ -436,6 +439,9 @@
       }
       if status.source == .fixture { return "当前为离线测试数据，所有模拟盘操作已停用。" }
       if status.processing { return "本机后台正在核验，请等待结果，无需重复提交。" }
+      if status.permitsRetirement {
+        return status.retireIssue ?? "账户已空，原只减仓请求仍查无回执。若本人已在欧易模拟盘手动平仓，可只读核对并结案。"
+      }
       if status.permitsRecovery {
         return status.finishing == true ? "只复核原仓与收尾条件，不能恢复新增。" : "保持本场策略和预算，重新核实前不提交。"
       }
@@ -655,6 +661,10 @@
           我确认本人非商业使用，所在地区允许，接受 OKX 数据用途限制和未经验证的实验风险。无盈利承诺。
           """
         button = "接受并启动模拟实验"
+      case .retire:
+        title = "已在欧易模拟盘手动平仓？"
+        detail = "确认本人已手动平仓。只读复核原号、独立平仓记录、逐笔成交及专户空仓。核清后仅结束本机场次，原请求保留未知，不发单、不撤单、不恢复交易。"
+        button = "确认手动平仓并只读核对"
       case .recover:
         title = proposal.exitsOnly ? "复核并继续原场收尾？" : "复核并恢复原模拟会话？"
         detail = "仅限原 OKX 模拟账户。连续两次核对身份、原委托、成交、仓位、保护与预算。不重发原单。"
