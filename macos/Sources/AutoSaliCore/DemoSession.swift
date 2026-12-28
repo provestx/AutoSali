@@ -90,6 +90,12 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
   public var rolling: Bool { reviewSha256 != nil && state == .running }
   public let sizingSha256: String?
   public let recoveryChecks, notionalPercent: Int?
+  public let canRecover: Bool?
+  public var permitsRecovery: Bool {
+    canRecover == true && source == .official && configured == true && threeMinute == true
+      && sessionId != nil && !verified && reviewRequired != true && orderAccess == false
+      && recoveryChecks == nil && (state == .blocked || state == .finishing)
+  }
   public static let percentages = [0, 5, 10, 15, 20, 25]
   public let fullBudget: Bool?
   public static let cashContract = "2a05ff257a1139dbd8cc32ea0ea37339f8552cb4169a0ebd441c09b78557e9fe"
@@ -558,7 +564,8 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
   }
 
   public var title: String {
-    if recoveryChecks != nil { return "正在只读复核 · 暂缓提交" }
+    if permitsRecovery { return finishing == true ? "收尾待复核" : "原会话待复核" }
+    if recoveryChecks != nil { return finishing == true ? "收尾中 · 正在只读复核" : "正在只读复核 · 暂缓提交" }
     if threeMinute == true && state == .running { return verified ? "运行中 · 3M 模拟探索" : "3M 状态待核实" }
     if experiment == true && state == .running {
       return matchesExperiment && verified ? "运行中 · 官方模拟实验" : "实验状态待核实"
@@ -594,7 +601,7 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
   }
 
   public var canVerify: Bool {
-    source != .fixture && configured == true && !processing && !canPause
+    source != .fixture && configured == true && !processing && !canPause && recoveryChecks == nil && canRecover != true
       && (state != .finishing || !verified)
   }
 
@@ -823,7 +830,7 @@ public enum DemoSessionRequest: Sendable {
   case catalog(RunStrategy)
   case configuredThree(RunStrategy?, Int, Bool, Bool, Bool, Bool, previousTrial: Bool)
   case sized(RunStrategy?, Int)
-  case verify, delete, start, monitor, experiment, three, pause, end
+  case verify, recover, delete, start, monitor, experiment, three, pause, end
 
   func encode(revision: String? = nil) throws -> Data {
     struct Body: Encodable {
@@ -866,6 +873,9 @@ public enum DemoSessionRequest: Sendable {
         op: "demoConfigure", uid: input.uid, key: input.key, secret: input.secret,
         passphrase: input.passphrase, confirmed: true)
     case .verify: body = Body(op: "demoVerify")
+    case .recover:
+      guard let revision, revision.range(of: #"\A[a-f0-9]{32}\z"#, options: .regularExpression) != nil else { throw ClientError.mismatch }
+      body = Body(op:"demoRecover", confirmed:true)
     case .delete: body = Body(op: "demoDelete", confirmed: true)
     case .start: body = Body(op: "demoStart", model: DemoSessionStatus.modelName, confirmed: true)
     case .monitor: body = Body(op: "demoMonitor", confirmed: true)
@@ -928,7 +938,7 @@ public enum DemoSessionRequest: Sendable {
 /// 只在本轮本机快照有效且用户主动选择冻结模型时开放启动。后台仍须再次核验。
 public struct DemoSessionControls: Sendable {
   public enum Action: String, Identifiable, Sendable {
-    case start, monitor, experiment, three, end, delete
+    case start, monitor, experiment, three, recover, end, delete
     public var id: Self { self }
   }
 
@@ -945,7 +955,7 @@ public struct DemoSessionControls: Sendable {
     public let notionalPercent: Int
     public var budget: String { status.targetSummary(notionalPercent, slots: strategy?.capacity ?? 3) }
     public var usesPreviousTrial: Bool { status.reviewSha256 == DemoSessionStatus.trialReview }
-    public var exitsOnly: Bool { status.resumeExits == true }
+    public var exitsOnly: Bool { status.resumeExits == true || (action == .recover && status.finishing == true) }
     public var exitStrategy: RunStrategy? { exitsOnly ? status.strategy : nil }
   }
 
@@ -1045,6 +1055,7 @@ public struct DemoSessionControls: Sendable {
       return status.source == .official && status.verified && status.configured == true
         && status.canStart == true && !status.unresolved && selected
         && modelReady && status.problem == nil && fault == nil
+    case .recover: return status.permitsRecovery && submittedRevision != status.revision
     case .end: return status.canEnd
     case .delete: return status.canEdit && status.configured == true
     }
@@ -1100,6 +1111,9 @@ public struct DemoSessionControls: Sendable {
       submittedRevision = status.revision
       return .experiment
     case .start: return .start
+    case .recover:
+      submittedRevision = status.revision
+      return .recover
     case .end: return .end
     case .delete: return .delete
     }

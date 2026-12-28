@@ -15,6 +15,8 @@ from .okx.wire import Endpoint, Rejected
 CLOCK_FIELDS = ("faultRttMs", "faultOffsetMs", "faultSampleAgeMs")
 CHECKS = (
     {
+        "account_restricted": "模拟专户或持仓受限，须手动复核",
+        "engine_upgrade": "欧易策略引擎升级中",
         "clock_rtt": "校时往返超过两秒，暂不使用此样本",
         "clock_expired": "校时样本已过期，需重新校时",
         "clock_window": "交易所时间超出签名窗口",
@@ -138,6 +140,8 @@ def details(exc, stage, at, previous=None, *, pending=False):
 
 def message(row):
     detail = CHECKS.get(row["faultCheck"]) or KINDS[row["faultKind"]]
+    if row["faultKind"] == "rejected" and row["faultEndpoint"] not in ("PLACE", "CANCEL"):
+        detail = "只读请求被拒"
     return (
         STAGES[row["faultStage"]]
         + " · "

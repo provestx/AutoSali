@@ -52,6 +52,8 @@ public struct RunDiagnostic: Decodable, Sendable, Equatable {
   public let instId: String?
   public let faultRttMs, faultOffsetMs, faultSampleAgeMs: Int?
   private static let checks = [
+    "account_restricted": "模拟专户或持仓受限，须手动复核",
+    "engine_upgrade": "欧易策略引擎升级中",
     "clock_rtt": "校时往返超过两秒，暂不使用此样本",
     "clock_expired": "校时样本已过期，需重新校时",
     "clock_window": "交易所时间超出签名窗口",
@@ -194,7 +196,17 @@ public struct RunDiagnostic: Decodable, Sendable, Equatable {
   }
   public var summary: String {
     let stage = Self.stages[faultStage] ?? "未知阶段"
-    let issue = faultCheck.flatMap { Self.checks[$0] } ?? Self.issues[faultKind] ?? "未知原因"
+    let issue: String
+    if faultKind == "rejected" && !["PLACE", "CANCEL"].contains(faultEndpoint) {
+      // 保留旧记录的原始分类，按交易所错误码解释读取失败。
+      switch faultCode {
+      case "51290": issue = "欧易策略引擎升级中"
+      case "51054": issue = "请求超时"
+      default: issue = "只读请求被拒"
+      }
+    } else {
+      issue = faultCheck.flatMap { Self.checks[$0] } ?? Self.issues[faultKind] ?? "未知原因"
+    }
     let endpoint = Self.endpoints[faultEndpoint] ?? "未知接口"
     var parts = [stage, issue, endpoint]
     if let instId, instId.range(of: #"\A[A-Z0-9]{1,40}-USDT-SWAP\z"#, options: .regularExpression) != nil { parts.insert(instId, at: 0) }

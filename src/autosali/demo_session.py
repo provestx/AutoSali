@@ -169,7 +169,10 @@ class DemoSession:
     def snapshot(self) -> dict:
         view = deepcopy(self._view)
         if self._recovery:
-            view["recoveryChecks"] = self._recovery["checks"]
+            if self._recovery.get("manual"):
+                view["canRecover"] = True
+            else:
+                view["recoveryChecks"] = self._recovery["checks"]
         # 观察日志保留精确阶段，Mac 状态机只接受约定的控制状态。
         view["state"] = {"research_only": "blocked", "recovering": "starting"}.get(
             view["state"], view["state"]
@@ -371,12 +374,12 @@ class DemoSession:
             event.update(**three.IDENTITY, experimentSha256=exploration.CONTRACT, ruleVersion="3.0")
         self._save(*events, event)
 
-    def _fault(self, exc, stage, *, pending=False, blocking=False):
+    def _fault(self, exc, stage, *, pending=False, blocking=False, read_hold=False):
         previous = self._view.get("fault")
         if previous and previous.get("instId") != getattr(exc, "market_symbol", None):
             previous = None
         row = fault.details(exc, stage, now_ms(), previous, pending=pending)
-        if row["faultPending"] and self._view.get("threeMinute"):
+        if row["faultPending"] and self._view.get("threeMinute") and not read_hold:
             self._review = True
         # 不能让附属账单/行情的警告覆盖仍须手工处理的阻断。
         if (
@@ -391,7 +394,8 @@ class DemoSession:
         )
         if symbol:
             row["instId"] = check_symbol(symbol)
-        self._save({"kind": "error", "reason": fault.message(row), **row})
+        if not read_hold or row["faultCount"] in (1, 3) or row["faultCount"] % 10 == 0:
+            self._save({"kind": "error", "reason": fault.message(row), **row})
         return row
 
     def _flat_before(self):
@@ -429,7 +433,7 @@ class DemoSession:
                 raise DemoError("clock", "校时失败")
         self._stage = "account"
         account = Account.read(self._binding.api, self._now, self._binding.source)
-        if proof is not None:
+        if proof is not None and not (self._recovery or {}).get("manual"):
             self._view["verifiedAt"] = proof["at_ms"]
         if self._rechecks is not None:
             if not closing and (not self._flat_before() or not account.flat()):
@@ -2175,6 +2179,62 @@ class DemoSession:
             )
         )
 
+    def _recheckable(self):
+        # 原进程已受理且已绑定两个编号才允许等待读取恢复。未知写入、撤单中或重启认领均不适用。
+        api = self._binding.api
+        if self._review or api._unknown or api._unresolved_ids or self._state.get("openOrders"):
+            return False
+        found = False
+        for leg in self._state.get("book", {}).values():
+            p = leg.get("pending")
+            if leg.get("issue") or (leg.get("exitBlocked") and not p):
+                return False
+            if not p:
+                continue
+            found = True
+            key = p["body"]["clOrdId"]
+            if (
+                p["state"] != "accepted"
+                or p.get("cancelRequested")
+                or p["sessionId"] != self._journal.session_id
+                or key not in api._owned
+                or not p.get("ordId")
+                or p["ordId"] != api._ids.get(key)
+                or bool(p["body"]["reduceOnly"]) != bool(leg.get("exitBlocked"))
+            ):
+                return False
+        return found == bool(self._state["pending"]) == bool(self._view["pending"])
+
+    def _await_confirmation(self):
+        retry = self._recovery
+        if retry.get("manual"):
+            return
+        self._active.clear()
+        self._binding.api.pause()
+        retry.update(generation=retry["generation"] + 1, manual=True, checks=0)
+        self._status("blocked", "只读复核已超时，执行已暂停。请确认后重新复核原会话。")
+
+    def recover(self, *, confirmed=False):
+        with self._lock:
+            retry = self._recovery
+            if (
+                confirmed is not True
+                or not retry
+                or not retry.get("manual")
+                or self._active.is_set()
+                or retry["binding"] is not self._binding
+                or retry["session"] != self._journal.session_id
+                or not self._recheckable()
+                or not self._binding.api.resume_checks(
+                    retry["generation"], self._strategy, self._closing.is_set()
+                )
+            ):
+                raise Rejected("原会话状态有变，不能恢复执行")
+            retry.update(manual=False, failures=0, checks=0, started=now_ms())
+            self._active.set()
+            self._status("recovering", "已确认重新复核，连续两次核实前禁止提交。")
+            return self.tick()
+
     def _hold_read(self, exc):
         if (
             not self._view.get("threeMinute")
@@ -2188,15 +2248,8 @@ class DemoSession:
                 )
             )
             or not self._retryable_read(exc)
-            or not self._active.is_set()
-            or self._review
-            or self._state["pending"]
-            or self._state.get("openOrders")
-            or self._view["pending"]
-            or any(
-                leg.get("pending") or leg.get("issue") or leg.get("exitBlocked")
-                for leg in self._state.get("book", {}).values()
-            )
+            or not (self._active.is_set() or (self._recovery or {}).get("manual"))
+            or not self._recheckable()
         ):
             return False
         if not self._recovery:
@@ -2219,9 +2272,7 @@ class DemoSession:
         retry = self._recovery
         retry["checks"] = 0
         retry["failures"] += 1
-        if retry["failures"] > 12 or not 0 <= now_ms() - retry["started"] <= 90000:
-            exc.diagnostic = "recheck_timeout"
-            return False
+        expired = retry["failures"] > 12 or not 0 <= now_ms() - retry["started"] <= 90000
         self._view.update(
             verified=False,
             account=None,
@@ -2229,10 +2280,45 @@ class DemoSession:
             pnl=None,
             reason="暂缓提交，正在校时并复核账户、仓位及保护。",
         )
-        self._fault(exc, "account", blocking=True)
+        self._fault(
+            exc, "account", pending=bool(self._state["pending"]), blocking=True, read_hold=True
+        )
+        if expired:
+            self._await_confirmation()
         return True
 
-    def _confirm_read(self, account):
+    def _recovery_book(self, account, evidence):
+        # 只读投影，不认领新仓、不写入成交、不撤余单。第二次完整核对通过后由原路径一次性入账。
+        book = self._state.get("book", {}).copy()
+        terminal = {}
+        for symbol, leg in tuple(book.items()):
+            pending = leg.get("pending")
+            if not pending:
+                continue
+            receipt_view = evidence.get(symbol)
+            if not receipt_view or not receipt_view.terminal:
+                return None
+            if receipt_view.order_id != pending["ordId"]:
+                raise Rejected("回执编号不符")
+            scope = portfolio.scoped(account, symbol)
+            updated, held, _ = reconcile(
+                pending, receipt_view, scope, leg.get("holding"), self._binding.source
+            )
+            if updated or (held and pending["body"]["reduceOnly"]):
+                raise Rejected("原委托仍有未核实余量")
+            if held:
+                held["average"] = amount(scope.positions[symbol].average)
+                book[symbol] = dict(leg, holding=held, pending=None)
+            else:
+                del book[symbol]
+            terminal[symbol] = (receipt_view, held["average"] if held else None)
+        retry = self._recovery
+        if "terminal" in retry and terminal != retry["terminal"]:
+            raise Rejected("终态证据发生变化")
+        retry["terminal"] = terminal
+        return book
+
+    def _confirm_read(self, account, evidence):
         def lock(code):
             error = DemoError("validation", "原执行条件未核实")
             error.diagnostic = code
@@ -2241,13 +2327,11 @@ class DemoSession:
         self._stage = "recheck"
         retry = self._recovery
         self._journal.check()
-        book = self._state.get("book", {})
         if not 0 <= now_ms() - retry["started"] <= 90000:
-            lock("recheck_timeout")
+            self._await_confirmation()
         if (
-            not self._active.is_set()
-            or self._review
-            or self._state["pending"]
+            (not self._active.is_set() and not retry.get("manual"))
+            or not self._recheckable()
             or self._binding is not retry["binding"]
             or self._journal.account != self._binding.account
             or self._journal.session_id != retry["session"]
@@ -2276,6 +2360,10 @@ class DemoSession:
         ):
             lock("recheck_auth")
         try:
+            book = self._recovery_book(account, evidence)
+            if book is None:
+                retry["checks"] = 0
+                return False
             budget_state, reductions = portfolio.maintenance(
                 account,
                 book,
@@ -2285,8 +2373,15 @@ class DemoSession:
             )
             if reductions or budget_state == "available":
                 raise Rejected(portfolio.NO_CAPACITY)
+        except ReceiptCheck as exc:
+            if not exc.retry:
+                lock("recheck_book")
+            retry["checks"] = 0
+            return False
         except Rejected as exc:
             lock("recheck_risk" if str(exc) == portfolio.NO_CAPACITY else "recheck_book")
+        if retry.get("manual"):
+            return False
         retry["checks"] += 1
         if retry["checks"] < 2:
             return False
@@ -2373,7 +2468,7 @@ class DemoSession:
                     self._receipt_wait(symbol, pending, exc)
         account = self._read_account()
         recovering = bool(self._recovery)
-        if recovering and not self._confirm_read(account):
+        if recovering and not self._confirm_read(account, evidence):
             return self.snapshot()
         reviews = []
         for symbol in sorted(book):

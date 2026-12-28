@@ -769,3 +769,63 @@ extension DemoSessionTests {
     }
   }
 }
+
+extension DemoSessionTests {
+  func testReadHoldReauthorization() throws {
+    let revision = String(repeating: "c", count: 32)
+    var fault: [String: Any] = [
+      "faultKind":"network", "faultStage":"account", "faultRequestId":revision, "faultHTTP":200,
+      "faultFirst":time-2000, "faultLast":time, "faultCount":3, "faultEndpoint":"ALGOS",
+      "faultCode":"51290", "faultCheck":"engine_upgrade", "faultPending":true
+    ]
+    var values: [String: Any] = [
+      "fault":fault, "revision":revision, "sessionId":"demo", "state":"blocked",
+      "orderAccess":false, "verified":false, "canStart":false, "threeMinute":true, "canRecover":true,
+      "environment":"demo", "threeContract":DemoSessionStatus.exploreContract,
+      "model":DemoSessionStatus.threeName, "startedAt":time-10000, "pending":true
+    ]
+    let original = try status(values)
+    XCTAssertTrue(original.permitsRecovery)
+    XCTAssertFalse(original.canVerify)
+    XCTAssertTrue(original.fault?.summary.contains("引擎升级") == true)
+    XCTAssertTrue(original.fault?.summary.contains("OKX 51290") == true)
+    var controls = DemoSessionControls()
+    controls.receive(original, at: time)
+    controls.prepare(.recover, at: time, modelReady: false)
+    let proposal = try XCTUnwrap(controls.confirming)
+    XCTAssertFalse(proposal.exitsOnly)
+    let request = try XCTUnwrap(controls.confirm(proposal, at: time, modelReady: false))
+    XCTAssertThrowsError(try request.encode())
+    let data = try request.encode(revision: revision)
+    let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+    XCTAssertEqual(payload["op"] as? String, "demoRecover")
+    XCTAssertEqual(payload["confirmed"] as? Bool, true)
+    XCTAssertEqual(payload["revision"] as? String, revision)
+    XCTAssertNil(controls.confirm(proposal, at: time, modelReady: false))
+    fault["faultCode"] = "51054"
+    fault["faultKind"] = "timeout"
+    fault["faultCheck"] = nil
+    values["fault"] = fault
+    values["state"] = "finishing"
+    values["finishing"] = true
+    values["revision"] = String(repeating: "a", count: 32)
+    let closing = try status(values)
+    XCTAssertTrue(closing.fault?.summary.contains("请求超时") == true)
+    controls.receive(closing, at: time)
+    controls.prepare(.recover, at: time, modelReady: false)
+    XCTAssertTrue(try XCTUnwrap(controls.confirming).exitsOnly)
+    fault["faultKind"] = "rejected"
+    values["fault"] = fault
+    XCTAssertTrue(try status(values).fault?.summary.contains("请求超时") == true)
+    fault["faultCode"] = "51290"
+    values["fault"] = fault
+    XCTAssertTrue(try status(values).fault?.summary.contains("引擎升级") == true)
+    values["reviewRequired"] = true
+    XCTAssertFalse(try status(values).permitsRecovery)
+    values["reviewRequired"] = false
+    values["canRecover"] = false
+    values["recoveryChecks"] = 1
+    XCTAssertFalse(try status(values).canVerify)
+    XCTAssertTrue(try status(values).title.contains("收尾"))
+  }
+}
