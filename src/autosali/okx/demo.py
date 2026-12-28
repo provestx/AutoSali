@@ -789,7 +789,7 @@ class DemoAPI:
                 <= self.account_clock()
             ):
                 raise Rejected("历史委托终态或时间不符")
-            record = self._project(row, fields.ORDER)
+            record = self._project(row, fields.ORDER + " tradeId fillTime fillPx fillSz")
             record["ordinary"] = row.get("category") == "normal" and not any(
                 row.get(k) for k in ("algoId", "algoClOrdId", "attachAlgoClOrdId")
             )
@@ -852,7 +852,15 @@ class DemoAPI:
         result = [self._project(row, fields.FILL) for row in ordered]
         if since is not None:
             for item, row in zip(result, ordered, strict=True):
-                item["closeType"] = row.get("subType") if row.get("subType") in ("5", "6") else None
+                # OKX subType 是交易类型。execType 只表示流动性角色。
+                subtype = row.get("subType")
+                item["subType"] = (
+                    None
+                    if subtype in ("", None)
+                    else subtype
+                    if subtype in ("1", "2", "3", "4", "5", "6")
+                    else "other"
+                )
         recorder = getattr(self, "_research_record", None)
         if recorder is not None:
             for row in ordered:

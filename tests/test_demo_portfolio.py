@@ -3446,7 +3446,29 @@ def test_finish_unknown_while_algo_down(pg_db, venues, clock, tmp_path):
 
 
 @pytest.mark.postgres
-@pytest.mark.parametrize("case", ["closed", "incomplete", "original", "duplicate", "other"])
+@pytest.mark.parametrize(
+    "case",
+    [
+        "closed",
+        "incomplete",
+        "original",
+        "duplicate",
+        "other",
+        "cross_time",
+        "prior",
+        "conflict",
+        "missing_type",
+        "direction",
+        "newer",
+        "shortfall",
+        "disagree",
+        "no_last",
+        "pages",
+        "later",
+        "wrong_time",
+        "wrong_client",
+    ],
+)
 def test_external_close_after_lost_exit(pg_db, venues, clock, tmp_path, monkeypatch, case):
     """模拟只减仓超时，原号 51603，用户独立平仓后重启。"""
     venues.products = venues.products[:1]
@@ -3486,24 +3508,73 @@ def test_external_close_after_lost_exit(pg_db, venues, clock, tmp_path, monkeypa
         cTime=str(clock[0] - 2000),
         uTime=str(clock[0] - 1000),
     )
-    trade = dict(
-        instId=symbol,
-        instType="SWAP",
-        posSide="net",
-        ordId="701",
-        tradeId="901",
-        billId="801",
-        clOrdId="",
-        subType="6",
-        side="buy",
-        fillSz=body["sz"],
-        fillPx="99",
-        fee="-0.001",
-        feeCcy="USDT",
-        fillTime=manual["uTime"],
-    )
+    trade = {
+        "instId": symbol,
+        "instType": "SWAP",
+        "posSide": "net",
+        "ordId": "701",
+        "tradeId": "901",
+        "billId": "801",
+        "clOrdId": "",
+        "subType": "6",
+        "side": "buy",
+        "fillSz": body["sz"],
+        "fillPx": "99",
+        "fee": "-0.001",
+        "feeCcy": "USDT",
+        "fillTime": manual["uTime"],
+    }
     venues.data["trade/orders-history"] = [manual]
     venues.data["trade/fills"] = [trade]
+    success = case in {"closed", "prior", "cross_time", "missing_type", "pages", "later"}
+    if case not in {"closed", "no_last"}:
+        manual.update(
+            tradeId="901", fillTime=trade["fillTime"], fillPx="99", fillSz=trade["fillSz"]
+        )
+    if case in ("cross_time", "no_last"):
+        trade["fillTime"] = str(int(manual["cTime"]) - 8)
+        if case != "no_last":
+            manual["fillTime"] = trade["fillTime"]
+    if case == "later":
+        manual["uTime"] = str(int(trade["fillTime"]) - 5)
+    if case == "missing_type":
+        trade.pop("subType")
+        trade.update(execType="T", clOrdId="manualClose")
+    if case == "wrong_client":
+        manual["clOrdId"] = "manualClose"
+        trade["clOrdId"] = "otherClose"
+    if case == "wrong_time":
+        manual["fillTime"] = str(int(trade["fillTime"]) - 1)
+    if case == "direction":
+        trade["side"] = "sell"
+    if case == "shortfall":
+        trade["fillSz"] = manual["fillSz"] = "0.1"
+    if case == "conflict":
+        trade["subType"] = "5"
+    if case in ("prior", "newer", "pages", "disagree"):
+
+        def query(req):
+            q = req.url.params
+            assert q["instId"] == symbol
+            if "ordId" in q:
+                assert q["ordId"] == "701"
+                return response([trade if case != "disagree" else dict(trade, fee="-0.012")])
+            if "after" in q:
+                assert q["after"] == "1001"
+                return response([trade])
+            old = dict(
+                trade,
+                ordId="790",
+                fillTime=str(intent["created"] + (1 if case == "newer" else -25)),
+                ts=str(intent["created"] + 3),
+            )
+            if case == "pages":
+                return response(
+                    [dict(old, billId=str(i), tradeId=str(i)) for i in range(1100, 1000, -1)]
+                )
+            return response([dict(old, billId="777", tradeId="773"), trade])
+
+        venues.data["trade/fills"] = query
     if case == "incomplete":
         venues.data["trade/fills"] = []
     if case == "duplicate":
@@ -3524,14 +3595,68 @@ def test_external_close_after_lost_exit(pg_db, venues, clock, tmp_path, monkeypa
             with pytest.raises(Rejected):
                 s.retire()
             result = s.retire(confirmed=True)
-            assert (result["state"] == "ended") == (case == "closed")
+            assert (result["state"] == "ended") == success
             assert not any(
                 e["kind"] == "fill" and e.get("ordId") == "701" for e in records(pg_db[0])
             )
-            if case == "closed":
+            if success:
                 assert s._state["externalClose"]["original"] == body["clOrdId"]
                 with pytest.raises(Rejected):
                     s.retire(confirmed=True)
             else:
                 assert result["retireIssue"] and result["pending"]
+                expected = {
+                    "conflict": "方向矛盾",
+                    "shortfall": "少于",
+                    "direction": "买卖方向",
+                    "other": "开仓",
+                    "newer": "其他委托号",
+                    "wrong_time": "末笔成交时刻",
+                    "no_last": "早于委托创建",
+                    "duplicate": "其他历史委托",
+                    "wrong_client": "客户编号冲突",
+                    "disagree": "查询的逐笔",
+                    "incomplete": "未查到该平仓",
+                }
+                assert expected[case] in result["retireIssue"]
+                assert "701" not in result["retireIssue"]
     assert len(venues.posts) == posted
+
+
+@pytest.mark.parametrize(
+    "side,subtype", [("buy", "6"), ("sell", "5"), ("buy", None), ("sell", "2")]
+)
+def test_manual_net_close_report_32_contracts(side, subtype):
+    from autosali.demo_external_close import Incomplete, verify_trades
+
+    t = 1_800_000_000_000
+    record = {
+        "instId": "CRV-USDT-SWAP",
+        "posSide": "net",
+        "side": side,
+        "ordId": "730",
+        "cTime": str(t + 1),
+        "uTime": str(t + 3),
+        "tradeId": "82",
+        "fillTime": str(t + 2),
+        "fillSz": "12",
+        "fillPx": "0.33",
+    }
+    a = {
+        "tradeId": "81",
+        "ordId": "730",
+        "execType": "T",
+        "subType": subtype,
+        "fillTime": str(t),
+        "side": side,
+        "fillSz": "20",
+        "fillPx": "0.33",
+    }
+    b = dict(a, tradeId="82", fillTime=str(t + 2), fillSz="12")
+    verify_trades(record, [a, b], side, t - 3_840_000, t + 1000, D(32))
+    with pytest.raises(Incomplete, match="早于委托创建"):
+        verify_trades(
+            record, [dict(a, fillTime=str(t - 2000)), b], side, t - 3_840_000, t + 1000, D(32)
+        )
+    with pytest.raises(Incomplete, match="末笔成交编号"):
+        verify_trades(record, [a], side, t - 3_840_000, t + 1000, D(32))
