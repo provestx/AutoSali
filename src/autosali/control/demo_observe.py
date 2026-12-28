@@ -186,7 +186,7 @@ def _event(key, at, row):
     ):
         labels = {
             "budget": "目标预算",
-            "exposure": "原有敞口",
+            "exposure": "单币或组合名义上限",
             "depth": "入场侧限价内累计深度" if row.get("sizeCaps") else "双向首档深度",
             "exitDepth": "反向保护侧二十基点深度",
             "tier": "风险档位",
@@ -227,6 +227,11 @@ def _event(key, at, row):
             add("本机请求号", safe["faultRequestId"])
             add("欧易码", safe.get("faultCode"))
             add("校验码", safe.get("faultCheck"))
+            for k, label in zip(
+                demo_fault.CLOCK_FIELDS, ("往返毫秒", "时差毫秒", "样本年龄毫秒"), strict=True
+            ):
+                if k in safe:
+                    add(label, str(safe[k]))
             add("校验位置", demo_fault.CHECKS.get(safe.get("faultCheck")))
             add("账单 type", safe.get("faultBillType"))
             add("账单 subType", safe.get("faultBillSubType"))
@@ -382,9 +387,14 @@ def _event(key, at, row):
         detail = research.three.GAPS.get(row.get("gapReason"), detail)
     elif kind == "risk" and row.get("predictionKind") == "three_scan":
         title = "三分钟市场扫描"
+        status = row.get("scanStatus")
+        if status in research.market.PUBLIC_FILTERS:
+            detail = research.market.PUBLIC_FILTERS[status]
+            add("已筛除", "、".join(research.check_symbol(s) for s in row["scanSymbols"]))
         for field, label in (
             ("scanTotal", "发现"),
             ("scanEligible", "初筛通过"),
+            ("scanPublicExcluded", "公开合约规格筛除"),
             ("scanVisited", "已扫描"),
             ("scanPredicted", "有效预测"),
             ("scanRemaining", "未扫描"),

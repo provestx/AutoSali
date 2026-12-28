@@ -24,6 +24,7 @@ class Features:
             raise wire.Rejected("只接受离线夹具")
         self.transport = transport
         self.specs = {}
+        self.excluded = {}
         self.cache = {}
         self.lock = Lock()
         self.after = 0
@@ -65,7 +66,9 @@ class Features:
             return body["data"]
         except DemoError as exc:
             error = exc
-        except (httpx.HTTPError, OSError, ValueError) as exc:
+        except (ValueError, RecursionError):
+            error = DemoError("protocol", "公开行情响应无法解析")
+        except (httpx.HTTPError, OSError) as exc:
             error = DemoError(
                 "timeout" if isinstance(exc, httpx.TimeoutException) else "network",
                 "公开行情未取得",
@@ -76,15 +79,25 @@ class Features:
     def match(self, products, at):
         self.cache.clear()
         self.specs.clear()
-        public = catalog(self._get(wire.Endpoint.PUBLIC, {"instType": "SWAP"}), at).products
+        self.excluded.clear()
+        raw = self._get(wire.Endpoint.PUBLIC, {"instType": "SWAP"})
+        try:
+            public = catalog(raw, at).products
+        except wire.Rejected:
+            error = DemoError("protocol", "公开合约清单结构或内容无效")
+            error.demo_trace = ("PUBLIC", uuid4().hex, 200)
+            error.diagnostic = "public_catalog"
+            raise error from None
         # 同名、同基币、同面值、同结算的线性永续。报价精度及下单步长各用本市场规则。
         for symbol, demo in products.items():
             live = public.get(symbol)
-            if (
-                live
-                and live.contract_value == demo.contract_value
-                and live.listed_ms <= at - 31 * 60000
-            ):
+            if not live:
+                self.excluded[symbol] = "public_missing"
+            elif live.contract_value != demo.contract_value:
+                self.excluded[symbol] = "public_face"
+            elif live.listed_ms > at // 60000 * 60000 - 31 * 60000:
+                self.excluded[symbol] = "public_history"
+            else:
                 self.specs[symbol] = (live, demo, at)
 
     def metadata(self, symbol):
@@ -98,8 +111,10 @@ class Features:
         }
 
     def _load(self, symbol, anchor):
-        if symbol not in self.specs or not 0 <= wire.now_ms() - self.specs[symbol][2] < 240000:
+        if symbol not in self.specs:
             raise DemoError("validation", MISMATCH)
+        if not 0 <= wire.now_ms() - self.specs[symbol][2] < 240000:
+            raise bar_error("public_expired")
         params = {
             "instId": wire.check_symbol(symbol),
             "bar": "1m",

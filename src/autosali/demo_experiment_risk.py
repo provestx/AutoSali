@@ -5,6 +5,7 @@ from uuid import uuid4
 
 from .demo_experiment import SYMBOL
 from .demo_session_orders import QUOTE_MS
+from .demo_three_strategy import FULL
 from .ledger.types import Entry, Order
 from .models import Side
 from .okx.notices import banned_at
@@ -196,10 +197,11 @@ def proposal(
     target_percent=0,
     slots=1,
     sizing=None,
+    settled=0,
 ):
     if (
         type(target_percent) is not int
-        or target_percent not in TARGETS
+        or target_percent not in (*TARGETS, FULL)
         or type(slots) is not int
         or not 1 <= slots <= 5
         or (target_percent and reference is None)
@@ -249,13 +251,26 @@ def proposal(
     )
     requested = product.minimum
     if target_percent:
-        from .demo_portfolio import GROSS
+        from .demo_portfolio import EXIT_RESERVE, GROSS, cash_plan
 
         held = other or Exposure()
-        target_usdt = funds.equity * target_percent / 100
         unit = max(mark, price) * product.contract_value
         margin = unit * (D(1) / leverage + risk_fee)
-        desired = target_usdt / slots / unit
+        if target_percent == FULL:
+            _, seat, left = cash_plan(funds, held, slots, settled)
+            cash_unit = margin + unit * EXIT_RESERVE
+            desired = seat / cash_unit
+            exposure_cap = (
+                min(funds.equity * GROSS, funds.equity / slots, funds.equity - held.notional) / unit
+            )
+            margin_cap = left / cash_unit
+        else:
+            target_usdt = funds.equity * target_percent / 100
+            desired = target_usdt / slots / unit
+            exposure_cap = (target_usdt - held.notional) / unit
+            margin_cap = (
+                min(funds.equity * GROSS / slots, funds.equity * GROSS - held.margin) / margin
+            )
         # 两套风险预算与 allocate 使用同一公式；最终仍由 allocate 复核。
         risk = risk_units(
             funds.equity,
@@ -270,11 +285,11 @@ def proposal(
         )
         caps.update(
             budget=desired,
-            exposure=(target_usdt - held.notional) / unit,
+            exposure=exposure_cap,
             **depths,
             risk=risk,
             available=(funds.available - funds.equity * LIMITS.reserve_rate) / margin,
-            margin=min(funds.equity * GROSS / slots, funds.equity * GROSS - held.margin) / margin,
+            margin=margin_cap,
         )
         reason = min(caps, key=caps.get)
         requested = floor_lot(caps[reason], product.lot)

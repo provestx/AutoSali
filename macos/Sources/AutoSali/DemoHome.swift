@@ -187,12 +187,13 @@
           columns: [GridItem(.adaptive(minimum: 192), alignment: .leading)], alignment: .leading
         ) {
           budget("名义预占", book.gross, book.grossLimit)
-          budget("保证金预占", book.reservedMargin, book.grossLimit)
+          budget("保证金预占", book.reservedMargin, book.cashPool ?? book.grossLimit)
           budget("常规风险", book.riskNormal, book.normalLimit)
           budget("兜底风险", book.riskBackup, book.backupLimit)
         }
         Group {
-          Text(status.targetSummary(status.notionalPercent ?? 0, slots: book.limit))
+          Text(status.targetSummary(status.budgetChoice, slots: book.limit))
+          if let detail = book.cashDetail { Text(detail) }
           Text(status.utilization ?? "名义使用率待仓位核实")
           ForEach(legs) { item in
             if let progress = item.receiptProgress {
@@ -331,6 +332,11 @@
           if scan.scanEligible > 0 {
             ProgressView(value: Double(scan.scanVisited), total: Double(scan.scanEligible))
               .accessibilityLabel("本轮扫描进度").tint(Style.teal)
+          }
+          if let n = scan.scanPublicExcluded, n > 0 {
+            DisclosureGroup("公开合约筛除 · \(n) 币") {
+              ForEach(status.publicDetails, id: \.self) { line in Text(line).font(.caption).textSelection(.enabled) }
+            }
           }
           Text(scan.gapSummary ?? "暂无缺数分类").fontWeight(.medium).monospacedDigit()
           Text(

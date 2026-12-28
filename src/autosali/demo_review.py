@@ -59,7 +59,9 @@ def decision(api, model, leg, plan, prior, due, fixture, on_fault):
     except DemoError as exc:
         if exc.kind not in ("protocol", "validation", "paused", "timeout", "network", "rate_limit"):
             raise
-        on_fault(exc, "market")
+        if exc.kind != "paused" and str(exc) not in market.SAFE_REASONS:
+            exc.market_symbol = symbol
+            on_fault(exc, "market")
         return "market", {}, []
     facts = {
         "holdFeeBps": format(fee, "f"),

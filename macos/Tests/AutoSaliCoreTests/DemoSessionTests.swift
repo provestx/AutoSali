@@ -369,6 +369,16 @@ extension DemoSessionTests {
     let fields = try XCTUnwrap(JSONSerialization.jsonObject(with: sized.encode(revision: rev)) as? [String: Any])
     XCTAssertEqual(fields["notionalPercent"] as? Int, 10)
     XCTAssertEqual(fields["sizingSha256"] as? String, DemoSessionStatus.sizingContract)
+    sizing = controls
+    sizing.notionalPercent = DemoSessionStatus.fullBudgetChoice
+    sizing.prepare(.three, at: time, modelReady: false)
+    let full = try XCTUnwrap(sizing.confirming)
+    XCTAssertTrue(full.budget.contains("满仓探索"))
+    let cash = try XCTUnwrap(sizing.confirm(full, at: time, modelReady: false))
+    let envelope = try XCTUnwrap(JSONSerialization.jsonObject(with: cash.encode(revision: rev)) as? [String: Any])
+    XCTAssertNil(envelope["notionalPercent"])
+    XCTAssertEqual(envelope["fullBudget"] as? Bool, true)
+    XCTAssertEqual(envelope["sizingSha256"] as? String, DemoSessionStatus.cashContract)
     XCTAssertThrowsError(try DemoSessionRequest.sized(nil, 26).encode(revision: rev))
     XCTAssertFalse(controls.allows(.three, at: time + 20_000, modelReady: true))
     controls.prepare(.three, at: time, modelReady: false)
@@ -446,6 +456,28 @@ extension DemoSessionTests {
       "sessionId":"demo", "revision":String(repeating:"d",count:32), "pending":false,
       "hasPosition":true, "resumeExits":true, "threeMinute":true, "portfolio":book,
       "account":account, "lastAccountAt":time, "canStart":false, "threeScan":scan, "nextThreeAt":time+180000]
+    var withPool = values
+    withPool["fullBudget"] = true
+    withPool["sizingSha256"] = DemoSessionStatus.cashContract
+    withPool["notionalPercent"] = 0
+    var pool = book
+    pool["cashPool"] = "70"
+    pool["cashReserve"] = "30"
+    pool["cashRemaining"] = "66.982"
+    pool["usedMargin"] = "1.5"
+    pool["exitReserve"] = "0.018"
+    withPool["portfolio"] = pool
+    withPool["publicFilters"] = ["LIT-USDT-SWAP":"public_face", "MET-USDT-SWAP":"public_missing"]
+    var filtered = scan
+    filtered["scanPublicExcluded"] = 2
+    withPool["threeScan"] = filtered
+    let cash = try status(withPool)
+    XCTAssertTrue(cash.publicDetails.joined().contains("面值不符 · LIT"))
+    XCTAssertEqual(cash.threeScan?.excluded, 70)
+    XCTAssertEqual(cash.budgetChoice, DemoSessionStatus.fullBudgetChoice)
+    XCTAssertTrue(cash.portfolio?.cashDetail?.contains("已占保证金 1.5") == true)
+    withPool["notionalPercent"] = 25
+    XCTAssertThrowsError(try status(withPool))
     let paused = try status(values)
     XCTAssertTrue(paused.permitsThree(at: time))
     XCTAssertFalse(paused.canEnd)
@@ -501,6 +533,15 @@ extension DemoSessionTests {
     XCTAssertTrue(report.summary.contains("限频") && report.summary.contains("account/positions"))
     XCTAssertTrue(report.summary.contains("429") && report.summary.contains("50011"))
     XCTAssertTrue(report.timeline.contains("只读恢复"))
+    var clock = fault
+    clock["faultKind"] = "clock"
+    clock["faultEndpoint"] = "TIME"
+    clock["faultHTTP"] = 200
+    clock["faultCheck"] = "clock_rtt"
+    clock["faultRttMs"] = 2200
+    clock["faultOffsetMs"] = -16
+    let sample = try XCTUnwrap(status(["fault":clock]).fault)
+    XCTAssertTrue(sample.summary.contains("往返 2200 ms") && sample.summary.contains("偏差 -16 ms"))
     var bill = fault
     bill["faultStage"] = "bills"
     bill["faultKind"] = "validation"

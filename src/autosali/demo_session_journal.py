@@ -175,6 +175,7 @@ class Journal:
                     "runLimit": run.get("strategyLimit"),
                     "featureSha256": run.get("featureSha256"),
                     "reviewSha256": run.get("reviewSha256"),
+                    "fullBudget": run.get("fullBudget", False),
                     "notionalPercent": run.get("notionalPercent", 0),
                     "sizingSha256": run.get("sizingSha256"),
                 }

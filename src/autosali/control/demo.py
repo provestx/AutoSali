@@ -205,7 +205,17 @@ class DemoController:
                 _refuse()
             required.add("reviewSha256")
         target = req.get("notionalPercent", 0)
-        if op == "demoThree" and "notionalPercent" in req:
+        if "fullBudget" in req:
+            if (
+                op != "demoThree"
+                or req["fullBudget"] is not True
+                or "notionalPercent" in req
+                or req.get("sizingSha256") != demo_three_strategy.CASH
+            ):
+                _refuse()
+            target = demo_three_strategy.FULL
+            required.update(("fullBudget", "sizingSha256"))
+        elif op == "demoThree" and "notionalPercent" in req:
             if type(target) is not int or target not in TARGETS:
                 _refuse()
             if not target or req.get("sizingSha256") != demo_three_strategy.SIZING:
@@ -264,7 +274,7 @@ class DemoController:
         ):
             _refuse()
         if op == "demoThree" and (
-            (view.get("resumeExits") and (public_input or rolling or "notionalPercent" in req))
+            (view.get("resumeExits") and (public_input or rolling or target))
             or (
                 view.get("startedAt")
                 and not view.get("resumeExits")
@@ -278,7 +288,7 @@ class DemoController:
             or (
                 view.get("startedAt")
                 and not view.get("resumeExits")
-                and target != view.get("notionalPercent", 0)
+                and target != demo_three_strategy.target_of(view)
             )
             or req["model"] != demo_three.MODEL
             or (not catalog and req["contract"] != demo_three_strategy.CONTRACT)

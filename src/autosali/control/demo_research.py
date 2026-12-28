@@ -381,6 +381,10 @@ def record(conn, key, at, row, cutoff, through=None):
         )
 
     target = row.get("notionalPercent")
+    if row.get("fullBudget") is True:
+        if type(target) is not int or target != 0 or row.get("sizingSha256") != exploration.CASH:
+            raise Rejected("满仓预算标识异常")
+        event.update(fullBudget=True, sizingSha256=exploration.CASH)
     if type(target) is int and target in TARGETS:
         event["notionalPercent"] = target
         if target:
@@ -431,6 +435,8 @@ def record(conn, key, at, row, cutoff, through=None):
         from autosali import demo_fault
 
         event.update(demo_fault.export(row))
+        if symbol:
+            event["instId"] = symbol
     if kind in ("session", "risk", "error", "decision", "order"):
         event["reason"] = reason(row)
     if kind == "risk" and row.get("scanAt"):
@@ -461,6 +467,7 @@ def record(conn, key, at, row, cutoff, through=None):
                 for k in (
                     "scanTotal",
                     "scanUnsupported",
+                    "scanPublicExcluded",
                     "scanEligible",
                     "scanVisited",
                     "scanPredicted",
@@ -694,6 +701,16 @@ def record(conn, key, at, row, cutoff, through=None):
                 "backupLimit",
             ):
                 event[k] = amount(book, k)
+            for k in (
+                "cashPool",
+                "cashPerSeat",
+                "cashRemaining",
+                "cashReserve",
+                "exitReserve",
+                "usedMargin",
+            ):
+                if book.get(k) is not None:
+                    event[k] = amount(book, k)
             for leg in legs:
                 if (
                     leg["direction"] not in ("long", "short")
