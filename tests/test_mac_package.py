@@ -1,5 +1,6 @@
 import hashlib
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -37,10 +38,10 @@ def test_only_expected_payload_and_no_overwrite(source):
     (source / "Scripts" / ".env").write_bytes(b"local")
     (source / "Sources" / "report.json").write_bytes(b"local")
     assert build(source).returncode == 0
-    path = source.parent / "dist" / "AutoSali-Mac-0.5.9.zip"
+    path = source.parent / "dist" / "AutoSali-Mac-0.5.10.zip"
     original = path.read_bytes()
     with ZipFile(path) as files:
-        prefix = "AutoSali-Mac-0.5.9/"
+        prefix = "AutoSali-Mac-0.5.10/"
         assert files.testzip() is None
         manifest = files.read(prefix + "SHA256SUMS").decode().splitlines()
         assert len(manifest) + 1 == len(files.namelist())
@@ -62,7 +63,7 @@ def test_no_account_in_review(source, change):
     review = source / "Sources" / "AutoSaliCore" / "Resources" / "review.json"
     review.write_text(json.dumps(json.loads(review.read_text()) | change))
     assert build(source).returncode != 0
-    assert not (source.parent / "dist" / "AutoSali-Mac-0.5.9.zip").exists()
+    assert not (source.parent / "dist" / "AutoSali-Mac-0.5.10.zip").exists()
 
 
 def test_no_links_to_external_swift_files(source):
@@ -70,4 +71,15 @@ def test_no_links_to_external_swift_files(source):
     example.write_text("outside")
     (source / "Scripts" / "link.swift").symlink_to(example)
     assert build(source).returncode != 0
-    assert not (source.parent / "dist" / "AutoSali-Mac-0.5.9.zip").exists()
+    assert not (source.parent / "dist" / "AutoSali-Mac-0.5.10.zip").exists()
+
+
+def test_three_import_works_without_swiftui_state_macro(source):
+    # 仅装 CLT 的 Swift 6.4 / SDK 27 可能不包含 SwiftUIMacros.StateMacro。
+    page = (source / "Sources/AutoSali/DemoSessionPage.swift").read_text()
+    assert not re.search(r"@State\b", page)
+    assert "@StateObject private var importState = ImportState()" in page
+    assert "class ImportState: ObservableObject" in page
+    for field in ("imported", "importIssue"):
+        assert f"@Published var {field} = false" in page
+        assert f"importState.{field} =" in page

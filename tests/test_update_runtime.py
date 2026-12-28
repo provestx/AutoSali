@@ -314,3 +314,20 @@ def test_after_window_ack_no_startup_deadline_is_applied(tmp_path, monkeypatch):
     )
     desktop.wait_for_window(tmp_path, window, [proc], ready=ready)
     assert len(elapsed) == 3
+
+
+def test_native_macro_diagnostic_is_sanitized(tmp_path, capsys):
+    scripts = tmp_path / "Scripts"
+    scripts.mkdir()
+    script = scripts / "build-mac.sh"
+    for message, expected in (
+        ("SwiftUIMacros.StateMacro plugin not found", "状态宏插件"),
+        ("unknown compiler error", "构建失败"),
+    ):
+        script.write_text(f"echo 'private-path {message} sensitive-example' >&2\nexit 1\n")
+        with pytest.raises(Rejected, match=expected) as failure:
+            runtime.run_step(["/bin/bash", "Scripts/build-mac.sh"], tmp_path, 5, "构建失败")
+        assert "sensitive-example" not in str(failure.value) and "private-path" not in str(
+            failure.value
+        )
+        assert capsys.readouterr() == ("", "")

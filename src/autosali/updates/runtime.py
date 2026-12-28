@@ -32,13 +32,15 @@ def run_step(args, cwd, timeout, failure, *, progress=None):
     """仅回收本次独立构建进程组。输出仅转发已知阶段，屏蔽工具原始诊断。"""
     env = {k: os.environ[k] for k in ("HOME", "USER", "LOGNAME", "TMPDIR") if k in os.environ}
     env.update(PATH="/usr/bin:/bin:/usr/sbin:/sbin", LANG="en_US.UTF-8", AUTOSALI_ENV="demo")
+    # 仅识别本机固定构建脚本的已知诊断，不转发或持久化原始输出。
+    native = args == ["/bin/bash", "Scripts/build-mac.sh"]
     with subprocess.Popen(
         args,
         cwd=cwd,
         env=env,
         stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE if progress else subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
+        stdout=subprocess.PIPE if progress or native else subprocess.DEVNULL,
+        stderr=subprocess.STDOUT if native else subprocess.DEVNULL,
         start_new_session=True,
     ) as child:
         end = time.monotonic() + timeout
@@ -53,7 +55,7 @@ def run_step(args, cwd, timeout, failure, *, progress=None):
                 child.wait()
                 raise Rejected(failure + "（准备超时）")
             try:
-                child.communicate(timeout=min(remaining, 1) if progress else remaining)
+                output, _ = child.communicate(timeout=min(remaining, 1) if progress else remaining)
                 break
             except subprocess.TimeoutExpired as exc:
                 if progress:
@@ -64,6 +66,8 @@ def run_step(args, cwd, timeout, failure, *, progress=None):
                             progress(text)
                             sent.add(stage)
         if child.returncode:
+            if native and b"SwiftUIMacros.StateMacro" in output and b"plugin" in output:
+                raise Rejected("当前 Apple 命令行开发工具缺少 SwiftUI 状态宏插件，请检查兼容更新。")
             raise Rejected(ERRORS.get(child.returncode, failure) if progress else failure)
 
 
