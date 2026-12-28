@@ -51,7 +51,8 @@ def _pending(conn):
         if row.get("version") != 1 or not re.fullmatch("[a-f0-9]{64}", row["account"]):
             _refuse()
         if any(
-            state.get(k) for k in ("pending", "holding", "openOrders", "hasPosition", "finishing")
+            state.get(k)
+            for k in ("book", "pending", "holding", "openOrders", "hasPosition", "finishing")
         ):
             if previous is not None:
                 _refuse()
@@ -171,7 +172,10 @@ class DemoController:
             not self._official(view)
             or self.busy
             or not view["verified"]
-            or view["state"] != "paused"
+            or (
+                view["state"] != "paused"
+                and not (view["state"] == "finishing" and view.get("resumeExits"))
+            )
         ):
             view["canExperiment"] = False
             view["canThree"] = False
@@ -354,6 +358,8 @@ class DemoController:
                 if not self.pending:
                     try:
                         delay = PERIOD if self.connected else None
+                        if delay and self.view.get("finishStep") == "second":
+                            delay = min(delay, 1)
                         if delay and self.view.get("threeMinute") and self.view.get("pending"):
                             delay = min(delay, 1.5)
                         scan = self.view.get("threeScan")

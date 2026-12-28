@@ -61,7 +61,7 @@ public enum DemoResearch {
   }
 
   public struct Summary: Sendable {
-    public let count, labels, fills: Int
+    public let count, labels, fills, cutoff: Int
   }
 
   /// 即使本机后台意外带上额外的私有列，也不能将未经审查的字段原封不动写入文件。
@@ -279,6 +279,6 @@ public enum DemoResearch {
     guard link(temp.path, file.path) == 0 else { throw ClientError.unavailable }
     return Summary(
       count: result.counts.values.reduce(0, +),
-      labels: (result.counts["market_label"] ?? 0) + (result.threeMinuteMature ?? 0), fills: result.counts["fill"] ?? 0)
+      labels: (result.counts["market_label"] ?? 0) + (result.threeMinuteMature ?? 0), fills: result.counts["fill"] ?? 0, cutoff: result.cutoffUtcMs)
   }
 }

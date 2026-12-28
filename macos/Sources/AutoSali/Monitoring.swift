@@ -40,7 +40,7 @@
         HStack {
           if let sample = chosen ?? data.last {
             Text(chosen == nil ? "期末" : "选中时点").font(.callout.weight(.medium))
-            Text(sample.at, format: .dateTime.month().day().hour().minute()).foregroundStyle(
+            Text(ShanghaiClock.short(sample.at) + " 北京时间").foregroundStyle(
               .secondary)
             Text(Style.money(sample.y) + (selection.drawdown ? " %" : " USDT")).fontWeight(
               .semibold
@@ -75,9 +75,9 @@
         .chartYScale(domain: (low - pad)...(high + pad))
         .chartYAxis { AxisMarks(position: .leading, values: .automatic(desiredCount: 5)) }
         .chartXAxis {
-          AxisMarks(values: .automatic(desiredCount: 6)) { _ in
+          AxisMarks(values: .automatic(desiredCount: 6)) { mark in
             AxisGridLine().foregroundStyle(.primary.opacity(0.05))
-            AxisValueLabel(format: .dateTime.month(.twoDigits).day(.twoDigits))
+            AxisValueLabel { if let date = mark.as(Date.self) { Text(ShanghaiClock.day(date)) } }
           }
         }
         .chartXSelection(value: $selection.highlight)
@@ -97,7 +97,7 @@
         HStack(alignment: .top) {
           Heading(
             title: "\(study.period) · 组合 \(c.id)",
-            detail: "\(Style.date(study.start)) — \(Style.date(study.end))    本机时间 · 离线组合回放")
+            detail: "\(Style.date(study.start)) — \(Style.date(study.end))    北京时间 · 离线组合回放")
           Tag(name: c.locked ? "期末三级锁定" : "期末无三级锁定", tint: c.locked ? Style.amber : Style.teal)
         }
         LazyVGrid(

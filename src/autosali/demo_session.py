@@ -181,6 +181,25 @@ class DemoSession:
         )
         if view["finishing"]:
             view["state"] = "finishing"
+            acct = view.get("account") or {}
+            view["finishStep"] = (
+                "receipt"
+                if self._state.get("pending")
+                or getattr(getattr(self._binding, "api", None), "_unknown", False)
+                else "orders"
+                if acct.get("openOrders")
+                else "position"
+                if view["hasPosition"] or self._state.get("book")
+                else "stops"
+                if acct.get("stops") or self._state.get("openOrders")
+                else "second"
+                if self._rechecks == 1
+                else "recheck"
+                if self._rechecks == 0
+                else "manual"
+                if not view["verified"]
+                else "checking"
+            )
         view["reviewRequired"] = self._review
         view["contract"] = xp.CONTRACT
         view["threeContract"] = exploration.CONTRACT
@@ -198,7 +217,10 @@ class DemoSession:
             and self._state.get("bookContract") == exploration.CONTRACT
             and view["verified"]
             and view["account"]
-            and view["state"] == "paused"
+            and (
+                view["state"] == "paused"
+                or (view["finishing"] and not self._closing.is_set() and not self._active.is_set())
+            )
         )
         view["canThree"] = bool(
             (view["canStart"] or view["resumeExits"])
@@ -337,34 +359,74 @@ class DemoSession:
         )
 
     def _read_account(self):
-        self._stage = "account"
-        if self._rechecks is not None:
+        closing = bool(self._state.get("finishing"))
+        proof = None
+        if self._rechecks is not None or (
+            closing and not self._state.get("book") and not self._state["pending"]
+        ):
             self._stage = "recheck"
             proof = self._binding.api.verify()
             self._binding.validate(proof)
             self._offset = proof["at_ms"] - now_ms()
             if abs(self._offset) > 1000:
                 raise DemoError("clock", "校时失败")
-            self._stage = "account"
+        self._stage = "account"
         account = Account.read(self._binding.api, self._now, self._binding.source)
+        if proof is not None:
+            self._view["verifiedAt"] = proof["at_ms"]
         if self._rechecks is not None:
-            if not self._flat_before() or not account.flat():
+            if not closing and (not self._flat_before() or not account.flat()):
                 self._rechecks = None
                 self._block("复核发现未认领仓位或委托，须手动核对。")
+            elif closing and (not account.flat() or self._outstanding()):
+                self._rechecks = 0
             else:
                 self._rechecks += 1
                 if self._rechecks >= 2:
                     self._rechecks = None
-                    row = dict(self._view["fault"], faultRecovered=now_ms())
-                    self._view.update(verified=True, verifiedAt=proof["at_ms"], fault=row)
+                    self._view["verified"] = True
                     self.request_pause()
+                    events = []
+                    if self._view.get("fault"):
+                        row = dict(self._view["fault"], faultRecovered=now_ms())
+                        self._view["fault"] = row
+                        events.append(
+                            {"kind": "error", "reason": "只读核验已恢复，未恢复执行授权。", **row}
+                        )
                     self._status(
-                        "paused",
-                        "连续两次只读核验通过。新增仍暂停，须重新确认启动。",
-                        {"kind": "error", "reason": "只读核验已恢复，未恢复执行授权。", **row},
+                        "finishing" if closing else "paused",
+                        "连续两次只读核验通过，执行仍暂停。",
+                        *events,
                     )
         self._stage = "receipt"
         return account
+
+    def _outstanding(self):
+        return bool(
+            self._state.get("book")
+            or self._state["pending"]
+            or self._state["holding"]
+            or getattr(self._binding.api, "_unknown", False)
+            or getattr(self._binding.api, "_unresolved_ids", None)
+        )
+
+    def _finish_flat(self, account):
+        if self._outstanding() or not account.flat() or not self._view["verified"]:
+            return self.snapshot()
+        self._journal.check()
+        self.request_pause()
+        if self._view.get("threeMinute"):
+            # 标签读取没有执行权，绝不等待不受控的网络请求。
+            try:
+                late = three.final_labels(self._binding.api, self._journal, now_ms())
+            except LostControl:
+                raise
+            except (*INVALID_DATA, RuntimeError) as exc:
+                self._fault(exc, "market")
+                late = []
+            if late:
+                self._save(*late)
+        return self.end(confirmed=True)
 
     def _block(self, reason):
         self._active.clear()
@@ -974,6 +1036,13 @@ class DemoSession:
             self._plan = None
             self._interrupt_scan()
             self._state["finishing"] = True
+            # 旧版通用阻断没有可恢复的委托权限。仅在本人结束时触发只读复核。
+            if (
+                not self._view["verified"]
+                and not self._view.get("fault")
+                and not self._outstanding()
+            ):
+                self._rechecks = 0
             if self._binding.experiment:
                 self._view["experimentStatus"] = "收尾中，只核实原单和已有模拟仓位的退出条件。"
             self._status(
@@ -1038,7 +1107,15 @@ class DemoSession:
                     if not restored:
                         raise Rejected(portfolio.UNVERIFIED)
                     restored.update(experiment=False, threeMinute=True)
-                    self._state["finishing"] = False
+                elif previous and previous.get("finishing"):
+                    if model is not None:
+                        raise Rejected("原场次正在收尾，只可验证连接。")
+                    restored = self._journal.resume_closing(now_ms())
+                    self._closing.set()
+                    if not self._outstanding() and not any(
+                        previous.get(k) for k in ("openOrders", "hasPosition")
+                    ):
+                        self._rechecks = 0
                 elif (
                     model is None
                     and previous
@@ -1099,7 +1176,7 @@ class DemoSession:
                 self._view = {
                     **self._view,
                     "source": binding.source,
-                    "verified": True,
+                    "verified": self._rechecks is None,
                     "verifiedAt": proof["at_ms"],
                 }
                 if model is None:
@@ -1330,6 +1407,8 @@ class DemoSession:
                 changes["exitBlocked"] = False
             self._save(*events, pending=updated, holding=holding, **changes)
         if updated is None:
+            if type(self._binding.api) is DemoAPI:
+                self._binding.api._terminal_verified(pending["body"]["clOrdId"], evidence.order_id)
             if self._binding.experiment:
                 self._view["experimentStatus"] = (
                     "已核实模拟仓位，持续检查保护及退出条件。"
@@ -1567,16 +1646,7 @@ class DemoSession:
         self._account(account)
         book = self._state.get("book", {})
         if self._state.get("finishing"):
-            if not book and account.flat() and self._view["verified"]:
-                labels = list(
-                    three.closing_labels(
-                        self._binding.api, self._journal, now_ms(), on_fault=self._fault
-                    )
-                )
-                if labels:
-                    self._save(*labels)
-                return self.end(confirmed=True)
-            return self.snapshot()
+            return self._finish_flat(account)
         if self._active.is_set():
             if not book and not account.flat():
                 self._block("专户存在未认领仓位、挂单或保护单，停止新增。")
@@ -1720,14 +1790,7 @@ class DemoSession:
                 if self._state.get("finishing"):
                     if self._state["holding"] and not self._state["pending"]:
                         self._monitor(account)
-                    if (
-                        not self._state["pending"]
-                        and not self._state["holding"]
-                        and account.flat()
-                        and self._view["verified"]
-                    ):
-                        return self.end(confirmed=True)
-                    return self.snapshot()
+                    return self._finish_flat(account)
                 if (
                     not self._binding.executor
                     and not self._state["pending"]
@@ -1781,10 +1844,14 @@ class DemoSession:
                 error.session_fault = row
                 raise error from None
             except (*INVALID_DATA, RuntimeError) as exc:
-                retry = self._rechecks is not None or (
-                    self._view["verified"]
-                    and self._view.get("account") is not None
-                    and self._view["state"] in ("running", "observing", "paused")
+                retry = (
+                    self._rechecks is not None
+                    or (self._state.get("finishing") and self._view["verified"])
+                    or (
+                        self._view["verified"]
+                        and self._view.get("account") is not None
+                        and self._view["state"] in ("running", "observing", "paused")
+                    )
                 )
                 self.request_pause()
                 self._view = {**self._view, "verified": False, "account": None, "pnl": None}
@@ -1795,10 +1862,10 @@ class DemoSession:
                     0
                     if (
                         retry
-                        and self._flat_before()
+                        and (self._flat_before() or self._state.get("finishing"))
                         and self._stage in ("account", "recheck")
                         and row["faultKind"] in fault.TRANSIENT
-                        and not row["faultPending"]
+                        and (not row["faultPending"] or self._state.get("finishing"))
                         and row["faultEndpoint"]
                         in ("TIME", "CONFIG", "BALANCE", "POSITIONS", "ORDERS", "ALGOS")
                     )
@@ -1839,7 +1906,12 @@ class DemoSession:
         with self._lock:
             if self._binding:
                 self._binding.api.pause()
-                if self._view["pending"] or self._view["hasPosition"] or not self._view["verified"]:
+                if (
+                    self._outstanding()
+                    or self._view["pending"]
+                    or self._view["hasPosition"]
+                    or not self._view["verified"]
+                ):
                     self._status("paused", PAUSED)
                     raise Rejected("尚有待核实委托或余仓，已暂停新增，不能结案")
                 self._status("ended", "模拟会话已结束")

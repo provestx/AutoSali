@@ -17,9 +17,7 @@ from .updates.inference import probability
 from .updates.payload import PIN, decode, read, sha, trusted
 
 MODEL = "ProvMO 0.1"
-RESEARCH_ONLY = (
-    "ProvMO 0.1 当前选择历史研究。展示 UTC 零点起未来 24 小时的历史预测，本模式不生成模拟委托。"
-)
+RESEARCH_ONLY = "ProvMO 0.1 当前选择历史研究。展示北京时间 08 时起未来 24 小时的历史预测，本模式不生成模拟委托。"
 
 
 @dataclass(frozen=True, slots=True)
@@ -116,10 +114,10 @@ def research_decision(home: Path) -> Decision:
 
 
 def closed_hours(symbol: str, at_ms: int, rows: list) -> list[Candle]:
-    """按开盘时间提取每日 UTC 零点的输入。拒绝错位、未来、未确认及冲突数据。"""
+    """按开盘时间提取每日北京时间 08 时的输入。拒绝错位、未来、未确认及冲突数据。"""
     check_symbol(symbol)
     if type(at_ms) is not int or at_ms <= 26 * HOUR or at_ms % DAY:
-        raise Rejected("推理时间须对齐 UTC 零点")
+        raise Rejected("推理时间须对齐北京时间 08 时")
     found = {}
     for row in rows:
         bar = candle(row, symbol, HOUR)

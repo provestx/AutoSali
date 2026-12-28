@@ -394,7 +394,7 @@
   @MainActor struct DemoEquity: View {
     let status: DemoSessionStatus
     var body: some View {
-      Panel("账户权益趋势", "USDT · 实际采集时间（UTC）· 最多 240 个时点") {
+      Panel("账户权益趋势", "USDT · 实际采集时间（北京时间）· 最多 240 个时点") {
         let series = status.trend
         if series.count < 2 {
           Text("等待下一次账户回执").foregroundStyle(.secondary)
@@ -422,7 +422,7 @@
                   ? .topLeading : (mark.index + 1 == mark.count ? .topTrailing : .top)
               ) {
                 if let date = mark.as(Date.self) {
-                  Text(String(date.ISO8601Format().dropFirst(11).prefix(8))).fixedSize()
+                  Text(ShanghaiClock.tick(date)).fixedSize()
                 }
               }
             }

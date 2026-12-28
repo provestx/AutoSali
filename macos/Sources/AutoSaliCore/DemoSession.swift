@@ -30,12 +30,9 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
   public static let experimentContract =
     "b4835bc5f08b8855868b263d948e78871d8294c3edcc3cdb2d6ce4aa8caeea28"
 
-  /// 与观察页同用 UTC。保留原始毫秒，避免秒的小数部分经浮点转换偏差 1 毫秒。
   public static func eventTime(_ ms: Int) -> String {
-    guard ms > 0, ms < 253_402_300_800_000 else { return "时间待核实" }
-    return Date(timeIntervalSince1970: Double(ms / 1000)).ISO8601Format()
-      .replacingOccurrences(of: "T", with: " ")
-      .replacingOccurrences(of: "Z", with: String(format: ".%03d UTC", ms % 1000))
+    let text = ShanghaiClock.event(ms)
+    return text == "时间待核实" ? text : text + " 北京时间"
   }
 
   /// 与当前运行层独立核对同一份冻结包，不能仅凭显示名称选中其他副本。
@@ -77,6 +74,20 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
   public let strategy: RunStrategy?
   public let fault: RunDiagnostic?
   public let reviewRequired: Bool?
+  public let finishStep: String?
+  public var finishSummary: String {
+    if resumeExits == true { return "原组合仍有待办，选择 180 秒并确认恢复收尾。不会开新仓。" }
+    switch finishStep {
+    case "receipt": return "原委托回执待核对，不重发。"
+    case "position": return "仍有余仓或账本持仓，核对保护、退出条件及实际成交。"
+    case "orders": return "普通挂单尚未清零，等待对账。"
+    case "stops": return "保护单或策略单仍在，等待对账。"
+    case "second": return "首次只读核验通过，等待第二次核验。"
+    case "recheck": return "等待连续两次只读复核，执行保持暂停。"
+    case "manual": return "核验未通过，请重新验证原模拟账户。"
+    default: return verified ? "正在核对专户和收尾账本。" : "请验证原模拟账户以继续只读收尾。"
+    }
+  }
   public static let oldExploreContract =
     "47871e2cb1b72b2e8651b728a51c51e5005fdabbe5b44379d98f0c81e6afae51"
   public static let exploreContract =
@@ -216,8 +227,9 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
 
   func permitsThree(at now: Int) -> Bool {
     guard threeContract == Self.exploreContract, canThree == true, verified, configured == true,
-      source == .official, environment == "demo", orderAccess == false, state == .paused,
-      revision != nil, sessionId != nil, finishing != true, experiment != true,
+      source == .official, environment == "demo", orderAccess == false,
+      state == .paused || (state == .finishing && resumeExits == true),
+      revision != nil, sessionId != nil, finishing != true || resumeExits == true, experiment != true,
       startedAt == nil || threeMinute == true, account?.source == .official,
       let stamp = lastAccountAt, stamp > 0, stamp <= now, now - stamp < 20_000,
       problem == nil else { return false }
@@ -228,14 +240,7 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
       && account?.openOrders == 0 && account?.stops == 0 && portfolio?.items.isEmpty != false
   }
 
-  public static func beijingTime(_ ms: Int) -> String {
-    guard ms > 0, ms < 253_402_300_800_000 else { return "时间待核实" }
-    let format = DateFormatter()
-    format.locale = Locale(identifier: "zh_CN")
-    format.timeZone = TimeZone(identifier: "Asia/Shanghai")
-    format.dateFormat = "MM-dd HH:mm:ss"
-    return format.string(from: Date(timeIntervalSince1970: Double(ms / 1000)))
-  }
+  public static func beijingTime(_ ms: Int) -> String { ShanghaiClock.compact(ms) }
 
   public struct Assessment: Decodable, Equatable, Sendable {
     public let assessedAt, nextAt, horizonMs, cadenceMs, barMs, inputCount: Int

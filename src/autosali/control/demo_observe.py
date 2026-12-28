@@ -1,14 +1,25 @@
 """模拟盘会话的只读投影。仅信任运行层 demo_events，绝不读取恢复点或离线账本。"""
 
 import re
-from datetime import UTC, datetime
+from datetime import datetime
 from decimal import Decimal
+from zoneinfo import ZoneInfo
 
 from autosali.okx.contracts import identifier
-from autosali.okx.wire import Rejected, check_symbol, iso_utc, now_ms, number
+from autosali.okx.wire import Rejected, check_symbol, now_ms, number
 
 from . import demo_a13
 from . import demo_research as research
+
+SHANGHAI = ZoneInfo("Asia/Shanghai")
+
+
+def display_time(ms):
+    return (
+        datetime.fromtimestamp(ms // 1000, SHANGHAI).strftime("%Y-%m-%d %H:%M:%S")
+        + f".{ms % 1000:03d}"
+    )
+
 
 PAGE = 40
 SAMPLES = 240
@@ -98,13 +109,14 @@ def _model_facts(row, at, add):
     ]:
         t = research.time_ms(row.get(key))
         if t:
-            add(caption + "（UTC）", iso_utc(t))
+            add(caption + "（北京时间）", display_time(t))
     start, end = row.get("inputStart"), row.get("inputEnd")
     if all(type(t) is int and 0 < t < 253402300800000 for t in (start, end)) and start <= end:
         window = " 至 ".join(
-            datetime.fromtimestamp(t // 1000, UTC).strftime("%Y-%m-%d %H:%M") for t in (start, end)
+            datetime.fromtimestamp(t // 1000, SHANGHAI).strftime("%Y-%m-%d %H:%M")
+            for t in (start, end)
         )
-        add("输入窗口（UTC）", window)
+        add("输入窗口（北京时间）", window)
     else:
         add("输入窗口", "未记录")
     add("规则版本", research.rule_version(row) or "未记录")
@@ -177,7 +189,7 @@ def _event(key, at, row):
                 ("faultRecovered", "只读恢复"),
             ):
                 if safe.get(field):
-                    add(title + "（UTC）", iso_utc(safe[field]))
+                    add(title + "（北京时间）", display_time(safe[field]))
     if kind == "decision":
         event["originAt"] = row.get("signalAt")
         title = (
@@ -225,7 +237,7 @@ def _event(key, at, row):
         add("委托类型", {"ioc": "立即成交并撤销余单", "market": "市价"}.get(row.get("ordType")))
         for field, label in (("createdAt", "委托创建"), ("updatedAt", "回执更新")):
             if t := research.time_ms(row.get(field)):
-                add(label + "（UTC）", iso_utc(t))
+                add(label + "（北京时间）", display_time(t))
         add("只减仓", {True: "是", False: "否"}.get(row.get("reduceOnly")))
         detail = (
             " · ".join(
@@ -320,7 +332,7 @@ def _event(key, at, row):
             "对照目标（10 基点）",
             {"long": "做多", "short": "做空", "flat": "空仓"}[row["comparisonSide"]],
         )
-        add("目标结束", iso_utc(row["targetEnd"]))
+        add("目标结束（北京时间）", display_time(row["targetEnd"]))
     elif kind == "risk" and row.get("predictionKind") == "three_minute_label":
         title = "三分钟市场标签"
         add("市场标签", "缺失" if "labelUp" not in row else "上涨" if row["labelUp"] else "未上涨")
@@ -541,7 +553,7 @@ def observe(conn, req: dict) -> dict:
             event["facts"].append({"label": "市场标签", "value": value})
             if label:
                 event["facts"].append(
-                    {"label": "行情收齐（UTC）", "value": iso_utc(label["availableAt"])}
+                    {"label": "行情收齐（北京时间）", "value": display_time(label["availableAt"])}
                 )
                 event["facts"].append(
                     {"label": "24 小时行情摘要", "value": label["publicBarsSha256"]}

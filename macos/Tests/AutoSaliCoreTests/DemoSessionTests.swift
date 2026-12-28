@@ -6,11 +6,18 @@ import XCTest
 final class DemoSessionTests: XCTestCase {
   private let time = 1_800_000_000_000
 
-  func testUTCDisplaysExactMillisecondsAndMarksMissingTimes() {
-    XCTAssertEqual(DemoSessionStatus.eventTime(time + 123), "2027-01-15 08:00:00.123 UTC")
-    XCTAssertEqual(DemoSessionStatus.eventTime(time + 1), "2027-01-15 08:00:00.001 UTC")
+  func testShanghaiDisplaysExactMillisecondsAndMarksMissingTimes() {
+    XCTAssertEqual(DemoSessionStatus.eventTime(time + 123), "2027-01-15 16:00:00.123 北京时间")
+    XCTAssertEqual(DemoSessionStatus.eventTime(time + 1), "2027-01-15 16:00:00.001 北京时间")
     XCTAssertEqual(DemoSessionStatus.eventTime(0), "时间待核实")
     XCTAssertEqual(DemoSessionStatus.eventTime(.max), "时间待核实")
+  }
+
+  func testShanghaiYearBoundaryAndDailyAnchor() {
+    XCTAssertEqual(ShanghaiClock.instant("2026-12-31T16:00:00Z"), "2027-01-01 00:00:00")
+    XCTAssertEqual(ShanghaiClock.instant("2026-12-31T00:00:00.123Z"), "2026-12-31 08:00:00")
+    XCTAssertEqual(ShanghaiClock.instant("2027-01-01T00:00:00+08:00"), "2027-01-01 00:00:00")
+    XCTAssertEqual(ShanghaiClock.event(1_798_732_800_001), "2027-01-01 00:00:00.001")
   }
 
   private func status(_ changes: [String: Any] = [:]) throws -> DemoSessionStatus {
@@ -426,6 +433,12 @@ extension DemoSessionTests {
     controls.mode = .three
     controls.prepare(.three, at: time, modelReady: false)
     XCTAssertTrue(try XCTUnwrap(controls.confirming).exitsOnly)
+    values["state"] = "finishing"
+    values["finishing"] = true
+    values["finishStep"] = "position"
+    let closing = try status(values)
+    XCTAssertTrue(closing.permitsThree(at: time))
+    XCTAssertFalse(closing.canEnd)
     values["resumeExits"] = false
     XCTAssertFalse(try status(values).permitsThree(at: time))
     scan["scanGaps"] = ["zero_volume":42]

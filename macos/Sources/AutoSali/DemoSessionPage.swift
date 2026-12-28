@@ -182,7 +182,21 @@
             actions
           }
         }
-        if status?.canPause != true && status?.state != .finishing {
+        if let status, status.finishing == true || status.state == .finishing {
+          VStack(alignment: .leading, spacing: 5) {
+            Label(status.finishSummary, systemImage: "clock.arrow.circlepath").font(.headline)
+            if let at = status.lastAccountAt {
+              Text("最近账户快照 " + DemoSessionStatus.eventTime(at)).font(.caption.monospacedDigit())
+            }
+            if let at = status.verifiedAt {
+              Text("最近身份核验 " + DemoSessionStatus.eventTime(at)).font(.caption.monospacedDigit())
+            }
+            if status.canVerify {
+              Button("只读复核原账户") { model.verifyDemo() }.disabled(model.disabled)
+            }
+          }.accessibilityIdentifier("demo.finishing")
+        }
+        if status?.canPause != true && (status?.state != .finishing || status?.resumeExits == true) {
           Picker("运行模式", selection: $model.demo.mode) {
             ForEach(DemoSessionControls.Mode.allCases, id: \.self) { mode in
               Text(mode.rawValue).tag(mode)
@@ -252,7 +266,7 @@
         } else if let issue = model.demo.fault ?? status?.problem {
           Label(issue.guidance, systemImage: "exclamationmark.triangle.fill")
             .foregroundStyle(Style.loss)
-        } else if status?.state != .running {
+        } else if status?.state != .running && status?.state != .finishing {
           Text(guidance).foregroundStyle(.secondary)
         }
       }.padding(14).background(

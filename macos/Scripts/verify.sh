@@ -8,7 +8,7 @@ export TMPDIR="${TMPDIR:-/tmp}"
 if [[ -z "${DEVELOPER_DIR:-}" ]]; then unset DEVELOPER_DIR; fi
 work="$(mktemp -d "${TMPDIR%/}/sali-verify.XXXXXXXX")"
 report="$work/report"
-bundle="$root/AutoSali-report-$(date -u +%Y%m%d-%H%M%S)-${work##*.}.zip"
+bundle="$root/AutoSali-report-$(TZ=Asia/Shanghai date +%Y%m%d-%H%M%S)-${work##*.}.zip"
 mkdir -p "$report" "$work/src" "$work/test" "$work/light/views" "$work/dark/views"
 log_status() {
     printf '%s\n' "$*" | tee -a "$report/result.txt"
@@ -47,7 +47,7 @@ set +eu
     trap 'set +eu; stop_child "${app_pid:-}"; stop_child "${socket_pid:-}"' EXIT
     trap 'exit 130' INT
     trap 'exit 143' TERM
-    log_status "AutoSali 0.5.12 · 本机离线验收 · $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    log_status "AutoSali 0.5.13 · 本机离线验收 · $(TZ=Asia/Shanghai date +%Y-%m-%dT%H:%M:%S) 北京时间"
     log_status "只读取内置历史快照与本机临时服务。不会连接交易所或上传文件。"
     if [[ "$(uname -s)" != Darwin ]]; then
         log_status "当前系统不是 macOS，未运行原生验收。"

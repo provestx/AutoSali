@@ -38,25 +38,9 @@
     }
     static func date(_ ms: Int) -> String {
       guard ms > 0 else { return "—" }
-      let d = Date(timeIntervalSince1970: Double(ms) / 1000)
-      return d.formatted(
-        .dateTime.locale(Locale(identifier: "zh_CN")).month(.twoDigits).day(.twoDigits).hour(
-          .twoDigits(amPM: .omitted)
-        ).minute(.twoDigits))
+      return ShanghaiClock.short(Date(timeIntervalSince1970: Double(ms / 1000))) + " 北京"
     }
-
-    // 事件按 UTC 毫秒核对，研究摘要继续用本机时间。
-    private static let eventClock: DateFormatter = {
-      let formatter = DateFormatter()
-      formatter.locale = Locale(identifier: "en_US_POSIX")
-      formatter.timeZone = TimeZone(secondsFromGMT: 0)
-      formatter.dateFormat = "yyyy-MM-dd HH:mm:ss.SSS"
-      return formatter
-    }()
-    static func eventTime(_ ms: Int) -> String {
-      guard ms > 0 else { return "时间待核实" }
-      return eventClock.string(from: Date(timeIntervalSince1970: Double(ms) / 1000))
-    }
+    static func eventTime(_ ms: Int) -> String { ShanghaiClock.event(ms) }
   }
 
   struct Panel<Content: View>: View {
@@ -141,7 +125,7 @@
           if !relative {
             GridRow {
               Text("行号")
-              Text("时间（UTC）")
+              Text("时间（北京时间）")
               Text("事件")
             }.font(.callout).foregroundStyle(.secondary)
           }

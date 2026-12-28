@@ -338,6 +338,7 @@ class DemoAPI:
         self._client = httpx.Client(
             timeout=10, transport=transport, follow_redirects=False, trust_env=False
         )
+        self._mock_transport = transport
         self._source = "okx_demo" if transport is None else "fixture"
         self._reader = _Reader(self._client, keys)
         self._running = self._verified = False
@@ -929,24 +930,24 @@ class DemoAPI:
         self._scan_products = {s: products[s] for s in prices}
         return products, universe, unsupported, prices
 
+    def public_minutes(self):
+        """仅在已对账空仓后使用。与会话完全分离，不携带身份、权限或私有连接。"""
+        from copy import deepcopy
+
+        if self._source == "fixture" and self._mock_transport is None:
+            raise Rejected("离线传输缺失")
+        reader = _Reader(None, None)
+        reader._offset = self._reader._offset
+        reader._synced_at = self._reader._synced_at
+        reader._calls[Endpoint.CANDLES] = deepcopy(self._reader._calls[Endpoint.CANDLES])
+        reader._until[Endpoint.CANDLES] = self._reader._until.get(Endpoint.CANDLES, 0)
+        return _PublicMinutes(reader, self._mock_transport)
+
     @_operation
     def research_minutes(self, symbol, anchor):
-        from ..demo_three import BAR, COUNT
-
         check_symbol(symbol)
-
         self._ready()
-        at = self._reader.server_ms()
-        if anchor != at // BAR * BAR or abs(now_ms() - at) > 1000:
-            raise Rejected("分钟行情时钟或合约不符")
-        rows = self._reader.get(
-            Endpoint.CANDLES, instId=symbol, bar="1m", after=str(anchor), limit=str(COUNT)
-        )
-        received = now_ms()
-        server = self._reader.server_ms()
-        if not anchor <= server < anchor + BAR or abs(received - server) > 1000:
-            raise Rejected("分钟行情已过期")
-        return rows, received
+        return _minutes(self._reader, symbol, anchor)
 
     @_operation
     def experiment_hours(self, target, *, shadow=False):
@@ -1118,3 +1119,37 @@ class DemoAPI:
         # OKX 优先按 ordId 撤单，防止客户端号在查询后被复用而误撤其他委托。
         body["ordId"] = current["ordId"]
         return self._submit(body, cancel=True)
+
+
+class _PublicMinutes:
+    def __init__(self, reader, transport):
+        self.reader = reader
+        self.transport = transport
+
+    def research_minutes(self, symbol, anchor):
+        try:
+            with httpx.Client(
+                timeout=0.4, transport=self.transport, follow_redirects=False, trust_env=False
+            ) as client:
+                self.reader.client = client
+                return _minutes(self.reader, symbol, anchor)
+        except httpx.HTTPError as exc:
+            raise _transport_error(exc) from None
+
+
+def _minutes(reader, symbol, anchor):
+    from ..demo_three import BAR, COUNT
+
+    check_symbol(symbol)
+
+    at = reader.server_ms()
+    if anchor != at // BAR * BAR or abs(now_ms() - at) > 1000:
+        raise Rejected("分钟行情时钟或合约不符")
+    rows = reader.get(
+        Endpoint.CANDLES, instId=symbol, bar="1m", after=str(anchor), limit=str(COUNT)
+    )
+    received = now_ms()
+    server = reader.server_ms()
+    if not anchor <= server < anchor + BAR or abs(received - server) > 1000:
+        raise Rejected("分钟行情已过期")
+    return rows, received

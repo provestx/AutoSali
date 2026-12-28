@@ -40,7 +40,7 @@ def test_uses_exact_feature_signature_without_latest_close_leakage():
     rows.append([str(T), "130", "130", "130", "130", "0", "0", "0", "0"])
     second = forecast(weights, SYMBOL, T, rows)
     assert second == result
-    with pytest.raises(Rejected, match="零点"):
+    with pytest.raises(Rejected, match="北京时间 08 时"):
         forecast(weights, SYMBOL, T + HOUR, rows[:-1])
     with pytest.raises(Rejected, match="历史研究"):
         forecast({**weights, "purpose": "offline_history_only"}, SYMBOL, T, rows)
