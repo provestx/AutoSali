@@ -4,7 +4,7 @@ from decimal import Decimal
 
 from .demo_experiment_risk import LIMITS
 from .demo_session_orders import Account, amount
-from .demo_three_strategy import CONTRACT
+from .demo_three_strategy import CONTRACT, exit_signal
 from .okx.wire import Rejected, check_symbol, number
 from .risk.portfolio import DEMO_ENTRY_FEE, DEMO_EXIT_COST, Exposure, fits
 from .risk.sizing import SINGLE_BACKUP, SINGLE_NORMAL, TOTAL_BACKUP, TOTAL_NORMAL
@@ -168,9 +168,13 @@ def _inventory(account, book, now, *, limit, reconciling):
     return positions
 
 
-def validate(account, book, now, *, limit=MAX_COINS):
+def validate(account, book, now, *, limit=MAX_COINS, strategy=None):
     """新增意图和提交前两次检查均用严格原上限，绝不使用续持余量。"""
     positions = _inventory(account, book, now, limit=limit, reconciling=False)
+    for pos in account.positions.values():
+        signal = exit_signal(strategy, pos.net, pos.average, pos.mark)
+        if signal:
+            raise PortfolioCheck(signal, "原仓已触及策略退出线，暂缓新增。")
     total = Exposure()
     for own in positions.values():
         total += own

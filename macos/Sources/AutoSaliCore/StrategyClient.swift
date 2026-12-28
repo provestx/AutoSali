@@ -27,14 +27,32 @@ public struct RunStrategy: Decodable, Sendable, Equatable {
     default: return nil
     }
   }
+  static func exitPreset(_ id: String) -> (digest: String, profit: Int, loss: Int)? {
+    switch id {
+    case "conservative": return ("9fae6eecf0b3e44d077562122a8f37ef1a3f185ccb432bd45f514dc9f1e9d25e", 60, 30)
+    case "balanced": return ("e0f4e89e0246d6c06a768e33e11675a5792bc5a6c7b6761af5e820e76b076fc3", 80, 40)
+    case "explore": return ("7208495820c3afb2d55ddb3dfb513d8481396c30f9a19f0c4f53788d21554872", 100, 50)
+    case "aggressive": return ("9322110c9d495bb26f033b54491bd5895832a09afe99881025420aeb4c91d8d5", 120, 60)
+    default: return nil
+    }
+  }
   var valid: Bool {
+    if !rule.exits && (rule.takeProfitBps != nil || rule.stopLossBps != nil || rule.version == "4.0.0") {
+      return false
+    }
     if rule.five {
-      guard let limit, (1...5).contains(limit), rule.version == "3.0.0",
-        rule.schema == "autosali.strategy.v3", rule.minApp == "0.5.16",
+      guard let limit, (1...5).contains(limit),
+        rule.version == (rule.exits ? "4.0.0" : "3.0.0"),
+        rule.schema == (rule.exits ? "autosali.strategy.v4" : "autosali.strategy.v3"),
+        rule.minApp == (rule.exits ? "0.5.28" : "0.5.16"),
         rule.maxAppExclusive == "0.6.0", rule.horizonSeconds == 180,
         rule.comparisonBps == 10, let expected = Self.fivePreset(rule.id)
       else { return false }
-      return digest == expected.digest && rule.longProbBps == expected.long
+      if rule.exits {
+        guard let plan = Self.exitPreset(rule.id), digest == plan.digest,
+          rule.takeProfitBps == plan.profit, rule.stopLossBps == plan.loss else { return false }
+      } else if digest != expected.digest { return false }
+      return rule.longProbBps == expected.long
         && rule.shortProbBps == 10000 - expected.long && rule.floorBps == expected.floor
         && rule.longPercent == nil && rule.shortPercent == nil
     }
@@ -72,7 +90,16 @@ public struct StrategyRule: Decodable, Sendable, Equatable {
   public let schema: String?
   public let longPercent, shortPercent, longProbBps, shortProbBps: Int?
   public let horizonSeconds, floorBps, comparisonBps, maxPositions: Int
-  public var five: Bool { engine == "autosali.direction.3m.v3" && maxPositions == 5 }
+  public let takeProfitBps, stopLossBps: Int?
+  public var exits: Bool { engine == "autosali.direction.3m.v4" && maxPositions == 5 }
+  public var five: Bool { exits || engine == "autosali.direction.3m.v3" && maxPositions == 5 }
+  public var exitSummary: String? {
+    guard exits, let profit = takeProfitBps, let loss = stopLossBps else { return nil }
+    func rate(_ bps: Int) -> String {
+      NSDecimalNumber(decimal: Decimal(bps) / 100).stringValue + "%"
+    }
+    return "止盈 " + rate(profit) + " · 止损 " + rate(loss) + " · 按成交均价与标记价计算"
+  }
 
   public var multi: Bool { five || engine == "autosali.direction.3m.v2" && maxPositions == 3 }
   public var scope: String { five ? "五币组合 · 可选 1–5 币" : multi ? "组合 · 可选 1–3 币" : "旧版 · 限 1 币" }
@@ -91,8 +118,9 @@ public struct StrategyRule: Decodable, Sendable, Equatable {
       return old.map(String.init) ?? "—"
     }
     let negative = floorBps == 0 ? "0" : "−\(floorBps)"
-    return
+    let signal =
       "多头 ≥ \(percent(longProbBps, longPercent))% 且收益 > \(floorBps) bp  ·  空头 ≤ \(percent(shortProbBps, shortPercent))% 且收益 < \(negative) bp"
+    return exitSummary.map { signal + "\n" + $0 } ?? signal
   }
 }
 

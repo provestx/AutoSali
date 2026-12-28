@@ -10,7 +10,20 @@ from autosali.updates.delivery import verified_commit
 from autosali.updates.payload import decode, require, sha
 
 from .contract import MAX_INDEX, MAX_PACK, catalog, matches, verify_pack
-from .portfolio import PACK_V2, PACK_V3, PIN_V2, PIN_V3, ROOT_V2, ROOT_V3, check_v2, check_v3
+from .portfolio import (
+    PACK_V2,
+    PACK_V3,
+    PACK_V4,
+    PIN_V2,
+    PIN_V3,
+    PIN_V4,
+    ROOT_V2,
+    ROOT_V3,
+    ROOT_V4,
+    check_v2,
+    check_v3,
+    check_v4,
+)
 
 REPO = "provestx/AutoSali"
 BRANCH = "strategy-catalog"
@@ -46,9 +59,10 @@ def _get(url, limit):
         raise Rejected(ERROR) from None
 
 
-def _base(commit, *, multi=False, five=False):
+def _base(commit, *, multi=False, five=False, exits=False):
     matches(commit, "[0-9a-f]{40}")
-    return f"https://raw.githubusercontent.com/{REPO}/{commit}/{ROOT_V3 if five else ROOT_V2 if multi else ROOT}"
+    root = ROOT_V4 if exits else ROOT_V3 if five else ROOT_V2 if multi else ROOT
+    return f"https://raw.githubusercontent.com/{REPO}/{commit}/{root}"
 
 
 def check():
@@ -56,29 +70,29 @@ def check():
     require(record.get("name") == BRANCH, ERROR)
     commit, _ = verified_commit(record["commit"])
     body = record["commit"]["commit"]["message"]
-    pins = re.findall(r"^AutoSali-Strategies-SHA256: ([0-9a-f]{64})$", body, re.MULTILINE)
-    require(len(pins) == 1, "策略发布签名中缺少唯一目录摘要")
-    multi = PIN_V2 in body
-    if multi:
-        pins = re.findall(r"^AutoSali-Strategies-V2-SHA256: ([0-9a-f]{64})$", body, re.MULTILINE)
-        require(len(pins) == 1 and body.count(PIN_V2) == 1, "组合目录签名缺失或重复")
-    five = PIN_V3 in body
-    if five:
-        pins = re.findall(r"^AutoSali-Strategies-V3-SHA256: ([0-9a-f]{64})$", body, re.MULTILINE)
-        require(multi and len(pins) == 1 and body.count(PIN_V3) == 1, "五币目录签名缺失或重复")
-    raw = _get(_base(commit, multi=multi, five=five) + "/manifest.json", MAX_INDEX)
+    # 签名必须连续覆盖首版至目标目录，每版只接受一行完整的小写摘要。
+    channels = (
+        ("AutoSali-Strategies-SHA256", ROOT, catalog),
+        (PIN_V2, ROOT_V2, check_v2),
+        (PIN_V3, ROOT_V3, check_v3),
+        (PIN_V4, ROOT_V4, check_v4),
+    )
+    last = max((i for i, (label, _, _) in enumerate(channels) if label in body), default=0)
+    for label, root, validate in channels[: last + 1]:
+        pins = re.findall(rf"^{re.escape(label)}: ([0-9a-f]{{64}})$", body, re.MULTILINE)
+        require(len(pins) == 1 and body.count(label) == 1, "策略发布签名中缺少唯一目录摘要")
+    raw = _get(f"https://raw.githubusercontent.com/{REPO}/{commit}/{root}/manifest.json", MAX_INDEX)
     require(sha(raw) == pins[0], "策略目录与签名摘要不一致")
     index = decode(raw)
-    (check_v3 if five else check_v2 if multi else catalog)(index)
+    validate(index)
     return {"commit": commit, "manifest": index}
 
 
 def download(commit, rule):
-    path = f"{rule.id}/{rule.version}.json"
-    verify_pack(
-        _get(
-            f"{_base(commit, multi=rule.schema == PACK_V2, five=rule.schema == PACK_V3)}/{path}",
-            MAX_PACK,
-        ),
-        rule,
+    base = _base(
+        commit,
+        multi=rule.schema == PACK_V2,
+        five=rule.schema == PACK_V3,
+        exits=rule.schema == PACK_V4,
     )
+    verify_pack(_get(f"{base}/{rule.id}/{rule.version}.json", MAX_PACK), rule)

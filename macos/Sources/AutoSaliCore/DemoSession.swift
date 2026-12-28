@@ -70,6 +70,7 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
   public let nextTargetAt: Int?
   public let assessment: Assessment?
   public static let threeName = "ProvMO-3M 0.1.0"
+  public static let exitContract = "9afe5610fcb1997834f63daa9cc00e606f75d7ebe29672e676331c64ec295fe1"
   public static let fiveContract = "4c0ead74529f10bf2520c4628970688a1bd0201f18cc5c9c4e7e4e72ebc7deba"
   public static let multiContract = "0f07c6cb492185089ac337e3af1679eca76d7cf163355a3a7d751eb4e4e199bc"
   public static let catalogContract = "7870fe8da2fc7391f00600740d8840122ffeb4171b5cad2eea1e1a6eca8d574e"
@@ -89,7 +90,7 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
   public let reviewSha256: String?
   public var rolling: Bool { reviewSha256 != nil && state == .running }
   public let sizingSha256: String?
-  public let recoveryChecks, notionalPercent: Int?
+  public let recoveryChecks, readOnlyChecks, notionalPercent: Int?
   public let canRecover: Bool?
   public var permitsRecovery: Bool {
     canRecover == true && source == .official && configured == true && threeMinute == true
@@ -131,7 +132,28 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
   }
   public let reviewRequired: Bool?
   public let finishStep: String?
+  public let finishRemaining, finishIsolated: [String]?
+  public let finishCount, finishElapsedMs: Int?
+  public let finishImmediate: Bool?
   public var finishSummary: String {
+    guard let remaining = finishRemaining, let count = finishCount, let elapsed = finishElapsedMs
+    else { return finishReason }
+    let progress = "已核清 " + String(count - remaining.count) + "/" + String(count)
+      + String(format: " 币 · 已用 %.1f 秒", Double(elapsed) / 1000)
+    let pending = remaining.isEmpty ? "" : " · 待核 " + remaining.joined(separator: "、")
+    let isolated = (finishIsolated ?? []).map { symbol in
+      let code = portfolio?.items.first(where: { $0.instId == symbol })?.receiptDiagnostic?.faultCode
+      return symbol + (code.map { " (" + $0 + ")" } ?? "")
+    }
+    let detail = isolated.isEmpty ? "" : " · 隔离 " + isolated.joined(separator: "、")
+    return progress + pending + detail + "。 " + finishReason
+  }
+  private var finishReason: String {
+    if let checks = recoveryChecks { return "账户只读复核 \(checks)/2，暂缓提交。" }
+    if canRecover == true { return "账户复核超时，等待本人确认。" }
+    if !verified && finishStep != "second" && finishStep != "recheck" {
+      return "账户核验未通过，执行暂停，请核对故障详情。"
+    }
     if resumeExits == true { return "原组合仍有待办，选择 180 秒并确认恢复收尾。不会开新仓。" }
     switch finishStep {
     case "receipt": return "原委托回执待核对，不重发。"
@@ -565,6 +587,10 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
 
   public var title: String {
     if permitsRecovery { return finishing == true ? "收尾待复核" : "原会话待复核" }
+    if fault?.interruptedRead == true && !verified {
+      if recoveryChecks != nil || readOnlyChecks != nil { return (fault?.readStatus ?? "连接波动") + " · 正在只读复核" }
+      if reviewRequired != true { return "连接暂不可用 · 等待核实" }
+    }
     if recoveryChecks != nil { return finishing == true ? "收尾中 · 正在只读复核" : "正在只读复核 · 暂缓提交" }
     if threeMinute == true && state == .running { return verified ? "运行中 · 3M 模拟探索" : "3M 状态待核实" }
     if experiment == true && state == .running {
@@ -592,7 +618,8 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
 
   public var canPause: Bool {
     source != .fixture
-      && (researchOnly || [.observing, .running, .starting, .recovering].contains(state))
+      && (researchOnly || [.observing, .running, .starting, .recovering].contains(state)
+        || (state == .finishing && finishImmediate == true && resumeExits != true))
   }
 
   public var canEnd: Bool {
@@ -609,6 +636,13 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
     func amount(_ value: String) -> Bool {
       value.range(of: #"\A-?[0-9]{1,70}(?:\.[0-9]{1,32})?\z"#, options: .regularExpression) != nil
     }
+    if let remaining = finishRemaining {
+      guard let count = finishCount, (0...5).contains(count), remaining.count <= count,
+        let elapsed = finishElapsedMs, elapsed >= 0, Set(remaining).count == remaining.count,
+        remaining.allSatisfy({ $0.range(of: #"\A[A-Z0-9]{1,40}-USDT-SWAP\z"#, options: .regularExpression) != nil }),
+        let isolated = finishIsolated, isolated.count <= remaining.count, Set(isolated).isSubset(of: Set(remaining))
+      else { throw ClientError.mismatch }
+    }
     if fault?.valid == false || strategy?.valid == false || (strategy != nil && threeMinute != true) { throw ClientError.mismatch }
     if let portfolio {
       guard portfolio.limit == (strategy?.capacity ?? 3), threeMinute == true, portfolio.valid, account != nil else { throw ClientError.mismatch }
@@ -623,6 +657,7 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
     if fullBudget != true && sizingSha256 == Self.cashContract { throw ClientError.mismatch }
     if let notionalPercent, !Self.percentages.contains(notionalPercent) { throw ClientError.mismatch }
     if (notionalPercent ?? 0) > 0 && (threeMinute != true || sizingSha256 != Self.sizingContract) { throw ClientError.mismatch }
+    if let readOnlyChecks, verified || recoveryChecks != nil || !(0...1).contains(readOnlyChecks) { throw ClientError.mismatch }
     if let recoveryChecks, (threeMinute != true || verified || !(0...1).contains(recoveryChecks)) { throw ClientError.mismatch }
     if resumeExits == true && portfolio?.items.isEmpty != false { throw ClientError.mismatch }
     if threeMinute == true {
@@ -830,7 +865,7 @@ public enum DemoSessionRequest: Sendable {
   case catalog(RunStrategy)
   case configuredThree(RunStrategy?, Int, Bool, Bool, Bool, Bool, previousTrial: Bool)
   case sized(RunStrategy?, Int)
-  case verify, recover, delete, start, monitor, experiment, three, pause, end
+  case verify, recover, delete, start, monitor, experiment, three, pause, end, finishNow, resumeNow
 
   func encode(revision: String? = nil) throws -> Data {
     struct Body: Encodable {
@@ -841,7 +876,7 @@ public enum DemoSessionRequest: Sendable {
       var strategyId, strategyVersion, strategySha256: String?
       var sizingSha256, reviewSha256, featureSha256: String?
       var strategyLimit, notionalPercent: Int?
-      var fullBudget: Bool?
+      var fullBudget, finishNow: Bool?
     }
     var body: Body
     var request = self
@@ -883,7 +918,7 @@ public enum DemoSessionRequest: Sendable {
       guard pick.valid, let revision, revision.range(of: #"\A[a-f0-9]{32}\z"#, options:.regularExpression) != nil
       else { throw ClientError.mismatch }
       body = Body(op:"demoThree",model:DemoSessionStatus.threeName,confirmed:true,
-        contract:pick.rule.five ? DemoSessionStatus.fiveContract : pick.rule.multi ? DemoSessionStatus.multiContract : DemoSessionStatus.catalogContract,
+        contract:pick.rule.exits ? DemoSessionStatus.exitContract : pick.rule.five ? DemoSessionStatus.fiveContract : pick.rule.multi ? DemoSessionStatus.multiContract : DemoSessionStatus.catalogContract,
         strategyId:pick.rule.id,strategyVersion:pick.rule.version,strategySha256:pick.digest, strategyLimit:pick.limit)
     case .three:
       guard let revision, revision.range(of: #"\A[a-f0-9]{32}\z"#, options: .regularExpression) != nil
@@ -899,6 +934,15 @@ public enum DemoSessionRequest: Sendable {
         contract: DemoSessionStatus.experimentContract)
     case .pause: body = Body(op: "demoPause")
     case .end: body = Body(op: "demoEnd", confirmed: true)
+    case .finishNow, .resumeNow:
+      guard let revision, revision.range(of: #"\A[a-f0-9]{32}\z"#, options: .regularExpression) != nil
+      else { throw ClientError.mismatch }
+      if case .resumeNow = request {
+        body = Body(op: "demoThree", model: DemoSessionStatus.threeName, confirmed: true,
+          contract: DemoSessionStatus.exploreContract, finishNow: true)
+      } else {
+        body = Body(op: "demoEnd", confirmed: true, finishNow: true)
+      }
     }
     if target == DemoSessionStatus.fullBudgetChoice {
       body.fullBudget = true
@@ -955,6 +999,7 @@ public struct DemoSessionControls: Sendable {
     public let notionalPercent: Int
     public var budget: String { status.targetSummary(notionalPercent, slots: strategy?.capacity ?? 3) }
     public var usesPreviousTrial: Bool { status.reviewSha256 == DemoSessionStatus.trialReview }
+    public var immediateFinish: Bool { action == .end && status.threeMinute == true }
     public var exitsOnly: Bool { status.resumeExits == true || (action == .recover && status.finishing == true) }
     public var exitStrategy: RunStrategy? { exitsOnly ? status.strategy : nil }
   }
@@ -1101,6 +1146,7 @@ public struct DemoSessionControls: Sendable {
     case .monitor: return .monitor
     case .three:
       submittedRevision = status.revision
+      if proposal.exitsOnly { return .resumeNow }
       if (proposal.rolling || proposal.publicInput) && !proposal.exitsOnly {
         return .configuredThree(proposal.strategy, proposal.notionalPercent, proposal.rolling, proposal.publicInput, proposal.costAware, proposal.strictCost, previousTrial: proposal.usesPreviousTrial)
       }
@@ -1114,7 +1160,7 @@ public struct DemoSessionControls: Sendable {
     case .recover:
       submittedRevision = status.revision
       return .recover
-    case .end: return .end
+    case .end: return status.threeMinute == true ? .finishNow : .end
     case .delete: return .delete
     }
   }

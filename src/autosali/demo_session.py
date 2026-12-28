@@ -7,7 +7,7 @@
 
 import hashlib
 from collections.abc import Callable
-from contextlib import ExitStack
+from contextlib import ExitStack, nullcontext
 from copy import deepcopy
 from dataclasses import dataclass, replace
 from decimal import Decimal, localcontext
@@ -162,6 +162,7 @@ class DemoSession:
         self._deferred_fault = None
         self._original_legs = set()
         self._receipt_faults = {}
+        self._fast_finish = False
         self._proofs = {}
         self._review = False
         self._rechecks = None
@@ -169,6 +170,8 @@ class DemoSession:
 
     def snapshot(self) -> dict:
         view = deepcopy(self._view)
+        if self._rechecks is not None:
+            view["readOnlyChecks"] = self._rechecks
         if self._recovery:
             if self._recovery.get("manual"):
                 view["canRecover"] = True
@@ -198,6 +201,23 @@ class DemoSession:
         if view["finishing"]:
             view["state"] = "finishing"
             acct = view.get("account") or {}
+            if view.get("threeMinute"):
+                book = self._state.get("book", {})
+                view["finishRemaining"] = sorted(book)
+                view["finishCount"] = self._state.get("finishCount", len(book))
+                view["finishElapsedMs"] = max(
+                    0, now_ms() - self._state.get("finishStartedAt", now_ms())
+                )
+                view["finishImmediate"] = self._fast_finish and self._active.is_set()
+                view["finishIsolated"] = [
+                    symbol
+                    for symbol, leg in sorted(book.items())
+                    if leg.get("issue")
+                    or (
+                        leg.get("pending")
+                        and leg["pending"]["body"]["clOrdId"] in self._receipt_faults
+                    )
+                ]
             view["finishStep"] = (
                 "receipt"
                 if self._state.get("pending")
@@ -382,7 +402,12 @@ class DemoSession:
         if previous and previous.get("instId") != getattr(exc, "market_symbol", None):
             previous = None
         row = fault.details(exc, stage, now_ms(), previous, pending=pending)
-        if row["faultPending"] and self._view.get("threeMinute") and not read_hold:
+        if (
+            row["faultPending"]
+            and self._view.get("threeMinute")
+            and not read_hold
+            and not (stage in ("account", "recheck") and self._retryable_read(exc))
+        ):
             self._review = True
         # 不能让附属账单/行情的警告覆盖仍须手工处理的阻断。
         if (
@@ -442,7 +467,15 @@ class DemoSession:
             if not closing and (not self._flat_before() or not account.flat()):
                 self._rechecks = None
                 self._block("复核发现未认领仓位或委托，须手动核对。")
-            elif closing and (not account.flat() or self._outstanding()):
+            elif (
+                closing
+                and (not account.flat() or self._outstanding())
+                and not (
+                    self._view.get("threeMinute")
+                    and self._state.get("book")
+                    and self._state.get("bookContract") == exploration.CONTRACT
+                )
+            ):
                 self._rechecks = 0
             else:
                 self._rechecks += 1
@@ -450,6 +483,9 @@ class DemoSession:
                     self._rechecks = None
                     self._view["verified"] = True
                     self.request_pause()
+                    if closing and self._state.get("book"):
+                        # 仅放开本人重新确认收尾的入口。API 保持暂停，绝不自动恢复写权限。
+                        self._closing.clear()
                     events = []
                     if self._view.get("fault"):
                         row = dict(self._view["fault"], faultRecovered=now_ms())
@@ -616,6 +652,7 @@ class DemoSession:
         cost_aware=False,
         trial=False,
         dynamic=False,
+        fast_finish=False,
     ):
         with self._lock:
             binding = self._binding
@@ -727,7 +764,7 @@ class DemoSession:
                 nextThreeAt=None,
             )
             if resume:
-                return self.finish()
+                return self.finish(immediate=fast_finish)
             if not binding.fixture and self._research is None:
                 from .provmo3m.capture import start
 
@@ -1362,8 +1399,8 @@ class DemoSession:
         self._view["experimentStatus"] = reason
         self._save({"kind": "risk", "reason": reason, "decisionId": decision_id})
 
-    def finish(self) -> dict:
-        """停止新增，持续监测直至确认无持仓和在途事项。不得用结束代替撤单或平仓。"""
+    def finish(self, *, immediate=False) -> dict:
+        """停止新增。仅本人确认的三分钟收尾可立即只减仓，不能撤单或跳过对账。"""
         self.request_finish()
         with self._lock:
             if not self._binding or (
@@ -1374,6 +1411,14 @@ class DemoSession:
                 self._skip("收尾前的信号已作废，本次不再入场。", self._plan["decisionId"])
             self._plan = None
             self._interrupt_scan()
+            self._fast_finish = bool(
+                immediate is True
+                and self._view.get("threeMinute")
+                and self._binding.experiment
+                and self._active.is_set()
+            )
+            self._state.setdefault("finishStartedAt", now_ms())
+            self._state.setdefault("finishCount", len(self._state.get("book", {})))
             self._state["finishing"] = True
             if self._recovery and not self._state.get("book"):
                 self.request_pause()
@@ -1390,7 +1435,9 @@ class DemoSession:
                 self._view["experimentStatus"] = "收尾中，只核实原单和已有模拟仓位的退出条件。"
             self._status(
                 "finishing",
-                "收尾中，停止新增，仅核对原单和已确认的模拟退出条件。"
+                "确认立即收尾，按币核实原仓并只减仓，未决币隔离。"
+                if self._fast_finish
+                else "收尾中，停止新增，仅核对原单和已确认的模拟退出条件。"
                 if self._binding.experiment
                 else "收尾中，持续核对委托、持仓及保护，不新增或代为平仓。",
             )
@@ -1409,6 +1456,7 @@ class DemoSession:
             self._stage = "connect"
             self._review = False
             self._receipt_faults.clear()
+            self._fast_finish = False
             self._proofs.clear()
             self._strategy = None
             self._closing.clear()
@@ -1852,7 +1900,7 @@ class DemoSession:
                     or (restore_leg and not restore_leg.get("pending"))
                 )
                 and type(api) is DemoAPI
-                and self._retryable_read(error)
+                and pending["body"]["clOrdId"] not in api._ids
                 and pending["body"]["clOrdId"] not in api._submitted
                 and api.submitted_at(pending["body"]["clOrdId"]) is None
             ):
@@ -1874,51 +1922,57 @@ class DemoSession:
                 )
                 self._stage = "account"
                 raise
-            issue = self._fault(error, "submit", pending=getattr(error, "unknown", True))
-            if isinstance(self._binding.executor, DemoAPI):
-                pending = dict(
-                    pending,
-                    submittedAt=self._binding.executor.submitted_at(pending["body"]["clOrdId"]),
-                )
-            if getattr(error, "unknown", None) is False and getattr(error, "kind", None) in (
-                "rejected",
-                "validation",
-                "permission",
-                "authentication",
-                "environment",
-                "account",
-                "clock",
-                "balance",
-                "ip",
-                "rate_limit",
-                "paused",
-            ):
-                self._save(
-                    dict(order_event(pending, "rejected"), reason=fault.message(issue)),
-                    leg=leg,
-                    pending=None,
-                    **({"report": "rejected"} if leg else {}),
-                )
-                if leg and error.kind in ("validation", "rejected", "rate_limit", "paused"):
-                    self._view["experimentStatus"] = "本币委托被拒，保留记录，不重发。"
-                else:
-                    self._block("模拟委托被拒，保留意图并暂停。不会再次提交该信号。")
+            sent = (
+                api.submitted_at(pending["body"]["clOrdId"]) if isinstance(api, DemoAPI) else None
+            )
+            return self._submission_failure(leg, pending, error, sent)
+        api = self._binding.executor
+        sent = api.submitted_at(pending["body"]["clOrdId"]) if isinstance(api, DemoAPI) else None
+        self._submission_ack(leg, pending, row, oid, sent)
+
+    def _submission_failure(self, leg, pending, error, sent):
+        issue = self._fault(error, "submit", pending=getattr(error, "unknown", True))
+        pending = dict(pending, submittedAt=sent)
+        if getattr(error, "unknown", None) is False and getattr(error, "kind", None) in (
+            "rejected",
+            "validation",
+            "permission",
+            "authentication",
+            "environment",
+            "account",
+            "clock",
+            "balance",
+            "ip",
+            "rate_limit",
+            "paused",
+        ):
+            self._save(
+                dict(order_event(pending, "rejected"), reason=fault.message(issue)),
+                leg=leg,
+                pending=None,
+                **({"report": "rejected"} if leg else {}),
+            )
+            if leg and error.kind in ("validation", "rejected", "rate_limit", "paused"):
+                self._view["experimentStatus"] = "本币委托被拒，保留记录，不重发。"
             else:
-                if leg:
-                    self._save(
-                        order_event(pending, "unknown"),
-                        leg=leg,
-                        pending={**pending, "state": "unknown"},
-                        issue=UNRESOLVED,
-                    )
-                    self._view["experimentStatus"] = UNRESOLVED
-                else:
-                    self._save(order_event(pending, "unknown"))
-                    self._block(UNRESOLVED)
-            return
+                self._block("模拟委托被拒，保留意图并暂停。不会再次提交该信号。")
+        else:
+            if leg:
+                self._save(
+                    order_event(pending, "unknown"),
+                    leg=leg,
+                    pending={**pending, "state": "unknown"},
+                    issue=UNRESOLVED,
+                )
+                self._view["experimentStatus"] = UNRESOLVED
+            else:
+                self._save(order_event(pending, "unknown"))
+                self._block(UNRESOLVED)
+
+    def _submission_ack(self, leg, pending, row, oid, sent):
         updated = {**pending, "ordId": oid, "state": "accepted"}
-        if isinstance(self._binding.executor, DemoAPI):
-            updated["submittedAt"] = self._binding.executor.submitted_at(pending["body"]["clOrdId"])
+        if sent is not None:
+            updated["submittedAt"] = sent
         if row.get("ts"):
             updated["updatedAt"] = timestamp(row["ts"])
         self._save(order_event(updated, "accepted", remote=True), leg=leg, pending=updated)
@@ -1937,17 +1991,34 @@ class DemoSession:
         except INVALID_DATA as error:
             if getattr(error, "kind", None) != "not_found":
                 raise
-            # 即使暂时查不到委托也核查成交，但不凭空列表或持仓推断终态。
-            api.fills(order.symbol, order.exchange_id or None)
-            if self._view.get("threeMinute"):
+            # 51603 只表示本次查无记录。以原成交找回交易所号，再按双号核实完整回执。
+            rows = api.fills(order.symbol, order.exchange_id or None)
+            if not self._view.get("threeMinute"):
+                self._fault(error, "receipt", pending=True)
+                return None
+            if not self._state.get("finishing"):
                 raise
-            self._fault(error, "receipt", pending=True)
-            return None
+            fills = [
+                r
+                for r in rows
+                if r.get("clOrdId") == order.client_id and r["instId"] == order.symbol
+            ]
+            if order.exchange_id and len(fills) != len(rows):
+                raise Rejected("交易所原号对应的成交归属冲突") from None
+            ids = {r["ordId"] for r in fills}
+            if len(ids) > 1 or (order.exchange_id and ids - {order.exchange_id}):
+                raise Rejected("同一原委托的成交编号冲突") from None
+            oid = order.exchange_id or next(iter(ids), None)
+            if not oid:
+                raise
+            detail = api.order(order.symbol, order.client_id, exchange_id=oid)
+        else:
+            fills = api.fills(order.symbol, detail["ordId"])
         self._source(detail)
-        fills = api.fills(order.symbol, detail["ordId"])
         for trade in fills:
             self._source(trade)
-        return receipt(order, detail, fills, self._now(), number(pending["accFillSz"]))
+        at = api.receipt_clock(detail, fills) if type(api) is DemoAPI else self._now()
+        return receipt(order, detail, fills, at, number(pending["accFillSz"]))
 
     def _settle(self, pending, evidence, account):
         updated, holding, events = reconcile(
@@ -2182,6 +2253,7 @@ class DemoSession:
                         "time_usdt_ahead",
                         "time_other_ahead",
                         "time_position_ahead",
+                        "time_pending_ahead",
                     )
                 )
             )
@@ -2299,19 +2371,31 @@ class DemoSession:
         # 只读投影，不认领新仓、不写入成交、不撤余单。第二次完整核对通过后由原路径一次性入账。
         book = self._state.get("book", {}).copy()
         terminal = {}
+        exits_only = self._fast_finish and self._closing.is_set() and self._binding.api._exits_only
         for symbol, leg in tuple(book.items()):
             pending = leg.get("pending")
             if not pending:
                 continue
             receipt_view = evidence.get(symbol)
             if not receipt_view or not receipt_view.terminal:
+                if exits_only:
+                    # 只减仓复核不释放任何席位。原单未决的币不参与其他币的只读投影。
+                    del book[symbol]
+                    continue
                 return None
             if receipt_view.order_id != pending["ordId"]:
                 raise Rejected("回执编号不符")
             scope = portfolio.scoped(account, symbol)
-            updated, held, _ = reconcile(
-                pending, receipt_view, scope, leg.get("holding"), self._binding.source
-            )
+            try:
+                updated, held, _ = reconcile(
+                    pending, receipt_view, scope, leg.get("holding"), self._binding.source
+                )
+            except ReceiptCheck as exc:
+                if not exits_only or not exc.retry:
+                    raise
+                self._receipt_wait(symbol, pending, exc)
+                del book[symbol]
+                continue
             if updated or (held and pending["body"]["reduceOnly"]):
                 raise Rejected("原委托仍有未核实余量")
             if held:
@@ -2322,7 +2406,9 @@ class DemoSession:
             terminal[symbol] = (receipt_view, held["average"] if held else None)
         retry = self._recovery
         if "terminal" in retry and terminal != retry["terminal"]:
-            raise Rejected("终态证据发生变化")
+            if not (self._fast_finish and retry["terminal"].items() <= terminal.items()):
+                raise Rejected("终态证据发生变化")
+            retry["checks"] = 0
         retry["terminal"] = terminal
         return book
 
@@ -2372,6 +2458,18 @@ class DemoSession:
             if book is None:
                 retry["checks"] = 0
                 return False
+            isolated = {
+                sym
+                for sym, leg in self._state.get("book", {}).items()
+                if leg.get("pending") and sym not in retry["terminal"]
+            }
+            if isolated:
+                account = replace(
+                    account,
+                    positions={s: p for s, p in account.positions.items() if s not in isolated},
+                    orders=[r for r in account.orders if r["instId"] not in isolated],
+                    stops=[r for r in account.stops if r["instId"] not in isolated],
+                )
             budget_state, reductions = portfolio.maintenance(
                 account,
                 book,
@@ -2413,7 +2511,7 @@ class DemoSession:
 
     def _receipt_wait(self, symbol, pending, exc):
         # 只读暂缺由原币的 pending 预占，不能改变会话授权或消除其他原因的硬锁。
-        # 未知提交、身份冲突和撤单结果不明不进入该路径。
+        # 收尾只记录未决原号的只读进度，不解除未知提交、撤单或归属冲突的原有硬锁。
         retry = (isinstance(exc, ReceiptCheck) and exc.retry) or (
             isinstance(exc, DemoError)
             and (exc.kind in fault.TRANSIENT | {"not_found"} or sample_retry(exc))
@@ -2430,7 +2528,7 @@ class DemoSession:
             and not self._review
             and not self._binding.api._unknown
         )
-        if temporary:
+        if temporary or (self._state.get("finishing") and pending and retry):
             key = pending["body"]["clOrdId"]
             if (
                 getattr(exc, "reserved_qty", None)
@@ -2457,8 +2555,26 @@ class DemoSession:
         # 每笔按原合约、原编号对账。一个币暂时查不到，其他币仍要检查只减仓条件。
         evidence = {}
         self._proofs.clear()
+        due = {}
         for symbol, leg in book.items():
             if pending := leg.get("pending"):
+                prior = self._receipt_faults.get(pending["body"]["clOrdId"])
+                if self._fast_finish and prior and not self._recovery:
+                    wait = min(8000, 500 * 2 ** min(4, prior["faultCount"] - 1))
+                    if 0 <= now_ms() - prior["faultLast"] < wait:
+                        continue
+                due[symbol] = pending
+        batch = self._fast_finish and due and self._closing.is_set()
+        operation = (
+            self._binding.api.receipt_reads([restore(p) for p in due.values()])
+            if batch
+            else nullcontext()
+        )
+        if batch:
+            self._stage = "account"
+        with operation:
+            self._stage = "receipt"
+            for symbol, pending in due.items():
                 try:
                     evidence[symbol] = self._lookup(pending)
                 except DemoError as exc:
@@ -2472,19 +2588,20 @@ class DemoSession:
                     ):
                         raise
                     self._receipt_wait(symbol, pending, exc)
-                except (ValueError, ArithmeticError) as exc:
+                except (Rejected, ValueError, ArithmeticError, KeyError) as exc:
                     self._receipt_wait(symbol, pending, exc)
         account = self._read_account()
         recovering = bool(self._recovery)
         if recovering and not self._confirm_read(account, evidence):
             return self.snapshot()
         reviews = []
+        ready = []
         for symbol in sorted(book):
             leg = book[symbol]
             try:
                 self._stage = "protect"
                 if self._portfolio_leg(
-                    symbol, portfolio.scoped(account, symbol), evidence.get(symbol)
+                    symbol, portfolio.scoped(account, symbol), evidence.get(symbol), ready
                 ):
                     reviews.append(symbol)
             except LostControl:
@@ -2548,6 +2665,8 @@ class DemoSession:
         self._proofs = {
             key: value for key, value in self._proofs.items() if key in self._receipt_faults
         }
+        if ready and self._active.is_set():
+            self._finish_wave(ready)
         if self._active.is_set() and self._state.get("book"):
             self._review_positions(account, reviews, recovering)
         self._account(account)
@@ -2728,7 +2847,7 @@ class DemoSession:
             )
         self._view["experimentStatus"] = reason
 
-    def _portfolio_leg(self, symbol, account, evidence):
+    def _portfolio_leg(self, symbol, account, evidence, ready):
         leg = self._state["book"][symbol]
         pending, holding = leg.get("pending"), leg.get("holding")
         if pending:
@@ -2802,6 +2921,13 @@ class DemoSession:
             self._leg_issue(symbol, "原仓保护归属未核实，只观察，须人工核对。")
             return
         stopped = pos.net * (pos.mark - number(holding["normal"], positive=True)) <= 0
+        signal = exploration.exit_signal(self._strategy, pos.net, pos.average, pos.mark)
+        if covered and not stopped and signal:
+            if not self._active.is_set() or not self._binding.executor:
+                self._leg_issue(symbol, "本币触及策略退出线，须确认恢复收尾或自行核实。")
+                return
+            self._close_leg(symbol, account, holding, review.REASONS[signal])
+            return
         expired = now >= holding["exitAt"]
         if (
             covered
@@ -2815,6 +2941,15 @@ class DemoSession:
             and holding["clOrdId"] not in self._original_legs
         ):
             return True
+        if (
+            covered
+            and self._fast_finish
+            and self._active.is_set()
+            and self._closing.is_set()
+            and not stopped
+        ):
+            ready.append((symbol, account, holding))
+            return
         if covered and not stopped and not expired:
             if leg.get("issue"):
                 self._save(leg=symbol, issue=None)
@@ -2832,6 +2967,80 @@ class DemoSession:
             )
         )
         self._close_leg(symbol, account, holding, reason)
+
+    def _finish_wave(self, ready):
+        """先写入各币意图再并发传输。进程中断后只查原号，不恢复这次授权。"""
+        api = self._binding.executor
+        intents = {}
+        for symbol, account, holding in ready:
+            self._check()
+            pos = account.positions[symbol]
+            p = intent(
+                reduce_only(holding, account, self._now()),
+                holding["decisionId"],
+                pos.mark,
+                self._journal.session_id,
+            )
+            p.update(threeExit=True, exitAt=holding["exitAt"])
+            intents[p["body"]["clOrdId"]] = (p, self._state["book"][symbol], pos.average)
+        for pending, _, _ in intents.values():
+            symbol = pending["body"]["instId"]
+            self._save(
+                {
+                    "kind": "risk",
+                    "reason": "已确认立即收尾，仅退出核实的原仓。",
+                    "instId": symbol,
+                    "decisionId": pending["decisionId"],
+                },
+                order_event(pending, "intent"),
+                leg=symbol,
+                pending=pending,
+                exitBlocked=True,
+                quantity=pending["body"]["sz"],
+                filled="0",
+            )
+        self._stage = "account"
+        try:
+            self._check()
+            results = api.finish_exits([(p["body"], avg) for p, _, avg in intents.values()])
+        except INVALID_DATA as exc:
+            if any(k in api._submitted or k in api._ids for k in intents):
+                raise
+            results = dict.fromkeys(intents, (None, exc))
+        fatal = None
+        for key, (p, prior, _) in intents.items():
+            symbol = p["body"]["instId"]
+            sent, result = results[key]
+            if sent is None and key not in api._submitted and key not in api._ids:
+                self._save(
+                    dict(order_event(p, "rejected"), reason="收尾提交前核验未通过，未发送。"),
+                    leg=symbol,
+                    pending=None,
+                    **{k: prior.get(k) for k in ("quantity", "filled", "exitBlocked", "report")},
+                )
+                if isinstance(result, DemoError) and result.kind == "validation":
+                    self._leg_issue(symbol, "收尾前原仓已变化，未提交，须重新核实。")
+                else:
+                    fatal = result
+                continue
+            if isinstance(result, Exception):
+                self._submission_failure(symbol, p, result, sent)
+                if isinstance(result, DemoError) and result.kind in (
+                    "permission",
+                    "authentication",
+                    "account",
+                    "environment",
+                    "redirect",
+                    "ip",
+                    "clock",
+                ):
+                    fatal = result
+                continue
+            self._source(result)
+            self._submission_ack(symbol, p, result, accepted(result, key), sent)
+        if fatal:
+            raise fatal
+        self._stage = "protect"
 
     def _close_leg(self, symbol, account, holding, reason):
         now = self._now()
@@ -2995,8 +3204,12 @@ class DemoSession:
         with self._lock:
             if self._recovery:
                 self._recovery = None
-                if self._flat_before():
+                if self._flat_before() or self._state.get("finishing"):
                     self._rechecks = 0
+            if self._fast_finish:
+                self._fast_finish = False
+                if self._state.get("book"):
+                    self._closing.clear()
             if self._binding:
                 self._binding.api.pause()
                 self._interrupt_scan()
@@ -3018,7 +3231,11 @@ class DemoSession:
                 ):
                     self._status("paused", PAUSED)
                     raise Rejected("尚有待核实委托或余仓，已暂停新增，不能结案")
-                self._status("ended", "模拟会话已结束")
+                message = "模拟会话已结束"
+                if self._fast_finish:
+                    elapsed = max(0, now_ms() - self._state["finishStartedAt"])
+                    message += f" · 收尾用时 {elapsed} 毫秒，空仓与委托已核清。"
+                self._status("ended", message)
                 self._release()
                 self._view["verified"] = False
             return self.snapshot()

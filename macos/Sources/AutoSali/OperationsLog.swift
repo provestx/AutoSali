@@ -26,7 +26,7 @@
       case .delete: return .delete
       case .monitor: return .monitor
       case .pause: return .pause
-      case .end: return .end
+      case .end, .resumeNow, .finishNow: return .end
       default: return .start
       }
     }
@@ -67,6 +67,7 @@
         if let d = status.fault, diagnostic != d {
           let result: OperationsAudit.Result
           if d.faultRecovered != nil { result = .recovered }
+          else if d.interruptedRead && (status.recoveryChecks != nil || status.readOnlyChecks != nil) { result = .retrying }
           else if status.state == .blocked || d.faultPending { result = .blocked }
           else if d.faultRetryAt != nil || status.state == .recovering || status.recoveryChecks != nil { result = .retrying }
           else { result = .failed }

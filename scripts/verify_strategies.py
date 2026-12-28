@@ -12,7 +12,8 @@ from unittest.mock import patch
 
 from autosali.strategies import source
 from autosali.strategies.__main__ import main
-from autosali.strategies.contract import BASELINE, INDEX, catalog, encode, verify_pack
+from autosali.strategies.contract import BASELINE, INDEX, encode, verify_pack
+from autosali.strategies.portfolio import INDEX_V4, PIN_V4, directory
 from autosali.updates.payload import decode, read, require, sha
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -34,7 +35,10 @@ def example():
 
 def validate(folder):
     raw = read(folder / "manifest.json", source.MAX_INDEX)
-    rules = catalog(decode(raw))
+    index = decode(raw)
+    require(index["schema"] in (INDEX, INDEX_V4))
+    rules = directory(index)
+    require(encode(index) == raw)
     files = {"manifest.json"}
     for rule in rules.values():
         name = f"{rule.id}/{rule.version}.json"
@@ -50,16 +54,33 @@ def validate(folder):
         )
     )
     print("已核对", len(rules), "个策略包")
-    print("AutoSali-Strategies-SHA256:", sha(raw))
+    print((PIN_V4 if index["schema"] == INDEX_V4 else "AutoSali-Strategies-SHA256") + ":", sha(raw))
 
 
-def fixture():
+def fixture(folder):
     # 测试专用的模拟 GitHub，禁止改变正式更新入口的来源和认证要求。
     root = Path.cwd()
     require(root.name.startswith("strategy-check-") and (root / "StrategyCheck").is_file())
     require(Path(os.environ["AUTOSALI_HOME"]).resolve() == root / "isolated")
-    files = example()
-    digest = sha(files["manifest.json"])
+    if folder:
+        # 由 verify 在隔离目录外先逐包校验，沙盒子进程只读目标文件。
+        index = read(folder / "manifest.json", source.MAX_INDEX)
+        manifest = decode(index)
+        require(manifest["schema"] == INDEX_V4)
+        files = {"manifest.json": index}
+        for rule in directory(manifest).values():
+            name = f"{rule.id}/{rule.version}.json"
+            files[name] = read(folder / name, source.MAX_PACK)
+        message = "\n".join(
+            (
+                f"AutoSali-Strategies{suffix}-SHA256: "
+                + sha(read(folder.parent / version / "manifest.json", source.MAX_INDEX))
+            )
+            for suffix, version in (("", "v1"), ("-V2", "v2"), ("-V3", "v3"), ("-V4", "v4"))
+        )
+    else:
+        files = example()
+        message = "AutoSali-Strategies-SHA256: " + sha(files["manifest.json"])
     head = "1" * 40
     record = {
         "name": source.BRANCH,
@@ -70,20 +91,24 @@ def fixture():
             "commit": {
                 "tree": {"sha": "2" * 40},
                 "verification": {"verified": True, "reason": "valid"},
-                "message": f"AutoSali-Strategies-SHA256: {digest}",
+                "message": message,
             },
         },
     }
     urls = {
         source.HEAD: encode(record),
-        **{source._base(head) + "/" + k: v for k, v in files.items()},
+        **{source._base(head, exits=bool(folder)) + "/" + k: v for k, v in files.items()},
     }
     with patch.object(source, "_get", lambda url, limit: urls[url]):
         sys.argv = [sys.argv[0]]
         return main()
 
 
-def verify(window):
+def verify(window, folder):
+    if folder:
+        folder = folder.absolute()
+        require(folder.name == "v4")
+        validate(folder)
     subprocess.run(["swift", "build", "--target", "AutoSaliCore", "-j", "3"], cwd=MAC, check=True)
     build = Path(
         subprocess.check_output(["swift", "build", "--show-bin-path"], cwd=MAC, text=True).strip()
@@ -116,24 +141,41 @@ def verify(window):
         dummy.touch()
         wrapper = root / ".venv/bin/python"
         wrapper.parent.mkdir(parents=True)
-        command = shlex.join([sys.executable, "-IB", str(Path(__file__).resolve()), "--fixture"])
+        command = shlex.join(
+            [
+                sys.executable,
+                "-IB",
+                str(Path(__file__).resolve()),
+                "--fixture",
+                *(["--exits", str(folder)] if folder else []),
+            ]
+        )
         wrapper.write_text(
             '#!/bin/sh\n[ "$*" = "-I -B -m autosali.strategies" ] || exit 2\nexec ' + command + "\n"
         )
         wrapper.chmod(0o700)
-        subprocess.run([binary, root, ROOT], check=True, timeout=None if window else 60)
+        subprocess.run(
+            [binary, root, ROOT, *(["v4"] if folder else [])],
+            check=True,
+            timeout=None if window else 60,
+        )
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
+    parser.add_argument(
+        "--exits", type=Path, help="用独立数据分支的 strategies/v4 离线联调分档止盈止损"
+    )
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--window", action="store_true", help="仅 Mac，打开隔离策略组件")
     mode.add_argument("--fixture", action="store_true", help=argparse.SUPPRESS)
-    mode.add_argument("--validate", type=Path, help="核对独立数据分支中的 strategies/v1 目录")
+    mode.add_argument(
+        "--validate", type=Path, help="核对独立数据分支中的 strategies/v1 或 strategies/v4 目录"
+    )
     mode.add_argument("--example", type=Path, help="在新目录生成初版合成测试目录")
     args = parser.parse_args()
     if args.fixture:
-        raise SystemExit(fixture())
+        raise SystemExit(fixture(args.exits))
     if args.validate:
         validate(args.validate)
     elif args.example:
@@ -146,4 +188,4 @@ if __name__ == "__main__":
     else:
         if args.window and sys.platform != "darwin":
             parser.error("原生窗口需要 macOS")
-        verify(args.window)
+        verify(args.window, args.exits)

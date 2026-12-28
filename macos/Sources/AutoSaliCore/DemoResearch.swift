@@ -87,7 +87,7 @@ public enum DemoResearch {
   private static let fields: Set<String> = [
     "faultRttMs","faultOffsetMs","faultSampleAgeMs","faultKind","faultStage","faultEndpoint","faultFirst","faultLast","faultCount","faultRecovered","faultRequestId",
     "tradeAction","submittedAt","positionDecision","faultRetryAt","faultBillType","faultBillSubType","faultCode","faultHTTP","faultCheck","faultPending",
-    "strategyId","strategyVersion","strategySha256","strategyLong","strategyShort","strategyLongProbBps","strategyShortProbBps","strategyLimit","strategyFloor","strategyMin","strategyMax",
+    "strategyId","strategyVersion","strategySha256","strategyLong","strategyShort","strategyLongProbBps","strategyShortProbBps","strategyTakeProfitBps","strategyStopLossBps","strategyLimit","strategyFloor","strategyMin","strategyMax",
     "sizeCaps","featureSha256","featureTick","featureLot","demoTick","demoLot","faceValue","requestedLimit",
     "reductionsPerHour","symbolTotals","predictedLong","predictedShort","predictedFlat","openedLong","openedShort","closedOrders","fillCount","costSkipped",
     "exitProjectionBps","priorProjectionBps","reentryGainBps","edgeBps","switchCostBps","edgeAfterCostBps","futureFeeBps","spreadCostBps","impactCostBps","bufferBps","weakWindows","comparedSymbol","actualFeeBps","fillNet",
@@ -138,7 +138,7 @@ public enum DemoResearch {
       guard kind == "account", allowed.contains(value as? String ?? "") else { return false }
     }
     if let code = event["reviewCode"] {
-      let codes = ["renew","reverse","flat","input","stale","limit","risk","market","cost","depth","stop","finish","recovery",
+      let codes = ["renew","reverse","flat","input","stale","limit","risk","market","cost","depth","stop","strategy_profit","strategy_stop","finish","recovery",
         "manual","unknown_order","pending_order","position_set","open_orders","protection_count","seat_cap","leg_issue","position_size","entry_price","protection","risk_cap","gross_cap","margin_cap","available","risk_data"]
       guard kind == "risk", event["reviewSha256"] != nil, codes.contains(code as? String ?? ""),
         let count = event["extensions"] as? Int, (0...9).contains(count) else { return false }
@@ -151,6 +151,16 @@ public enum DemoResearch {
       guard let percent = value as? Int, DemoSessionStatus.percentages.contains(percent),
         percent == 0 || event["sizingSha256"] as? String == DemoSessionStatus.sizingContract else { return false }
     }
+    let hasExits = event["strategyVersion"] as? String == "4.0.0"
+    if hasExits {
+      guard event["strategyLimit"] != nil, event["strategyLongProbBps"] != nil,
+        event["strategyMin"] as? String == "0.5.28", event["strategyMax"] as? String == "0.6.0"
+      else { return false }
+    } else if event["strategyTakeProfitBps"] != nil || event["strategyStopLossBps"] != nil
+      || event["experimentSha256"] as? String == DemoSessionStatus.exitContract
+      || ["strategy_profit", "strategy_stop"].contains(event["reviewCode"] as? String ?? "") {
+      return false
+    }
     if let limit = event["strategyLimit"] {
       guard let count = limit as? Int, (1...5).contains(count),
         let digest = event["strategySha256"] as? String, digest.count == 64 else { return false }
@@ -158,12 +168,19 @@ public enum DemoResearch {
       let contract = event["experimentSha256"] as? String
       if event["strategyLongProbBps"] != nil || event["strategyShortProbBps"] != nil {
         guard let id = event["strategyId"] as? String, let plan = RunStrategy.fivePreset(id),
-          digest == plan.digest, event["strategyVersion"] as? String == "3.0.0",
           event["strategyLongProbBps"] as? Int == plan.long,
           event["strategyShortProbBps"] as? Int == 10000 - plan.long,
           event["strategyFloor"] as? Int == plan.floor,
-          event["strategyLong"] == nil, event["strategyShort"] == nil,
-          contract == nil || contract == DemoSessionStatus.fiveContract else { return false }
+          event["strategyLong"] == nil, event["strategyShort"] == nil else { return false }
+        if hasExits {
+          guard let exits = RunStrategy.exitPreset(id), digest == exits.digest,
+            event["strategyTakeProfitBps"] as? Int == exits.profit,
+            event["strategyStopLossBps"] as? Int == exits.loss,
+            contract == nil || contract == DemoSessionStatus.exitContract else { return false }
+        } else {
+          guard digest == plan.digest, event["strategyVersion"] as? String == "3.0.0",
+            contract == nil || contract == DemoSessionStatus.fiveContract else { return false }
+        }
       } else {
         guard count <= 3, contract == nil || contract == DemoSessionStatus.multiContract ||
           (contract == DemoSessionStatus.catalogContract && count == 1) else { return false }
@@ -205,7 +222,7 @@ public enum DemoResearch {
       }
       if key == "scanSymbols" {
         guard kind == "risk", event["predictionKind"] as? String == "three_scan",
-          [DemoSessionStatus.fiveContract, DemoSessionStatus.multiContract, DemoSessionStatus.catalogContract, DemoSessionStatus.exploreContract, DemoSessionStatus.v2ExploreContract].contains(event["experimentSha256"] as? String ?? ""),
+          [DemoSessionStatus.exitContract, DemoSessionStatus.fiveContract, DemoSessionStatus.multiContract, DemoSessionStatus.catalogContract, DemoSessionStatus.exploreContract, DemoSessionStatus.v2ExploreContract].contains(event["experimentSha256"] as? String ?? ""),
           let names = value as? [String], names.count <= 32 else { return false }
         return names.allSatisfy { $0.range(of: #"\A[A-Z0-9]{1,40}-USDT-SWAP\z"#, options: .regularExpression) != nil }
       }
@@ -245,7 +262,7 @@ public enum DemoResearch {
         guard let numbers = value as? [String], numbers.count == 31,
           event["model"] as? String == DemoSessionStatus.threeName,
           event["modelExecutionEnabled"] as? Bool == false, event["trainingEligible"] as? Bool == false,
-          [DemoSessionStatus.fiveContract, DemoSessionStatus.multiContract, DemoSessionStatus.catalogContract, DemoSessionStatus.exploreContract, DemoSessionStatus.v2ExploreContract, DemoSessionStatus.oldExploreContract].contains(event["experimentSha256"] as? String ?? ""),
+          [DemoSessionStatus.exitContract, DemoSessionStatus.fiveContract, DemoSessionStatus.multiContract, DemoSessionStatus.catalogContract, DemoSessionStatus.exploreContract, DemoSessionStatus.v2ExploreContract, DemoSessionStatus.oldExploreContract].contains(event["experimentSha256"] as? String ?? ""),
           event["horizonMs"] as? Int == 180_000 else { return false }
         return numbers.allSatisfy {
           $0.range(of: #"\A[0-9]{1,32}(?:\.[0-9]{1,32})?\z"#, options: .regularExpression) != nil

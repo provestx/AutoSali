@@ -94,6 +94,55 @@ FIVE_PRESETS = tuple(
 )
 
 
+INDEX_V4 = "autosali.strategies.v4"
+PACK_V4 = "autosali.strategy.v4"
+ENGINE_V4 = "autosali.direction.3m.v4"
+ROOT_V4 = "strategies/v4"
+PIN_V4 = "AutoSali-Strategies-V4-SHA256"
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ExitRule(FiveRule):
+    takeProfitBps: int
+    stopLossBps: int
+    schema: str = PACK_V4
+    version: str = "4.0.0"
+    engine: str = ENGINE_V4
+    minApp: str = "0.5.28"
+
+
+EXIT_PRESETS = tuple(
+    ExitRule(
+        prior.id,
+        prior.longProbBps,
+        prior.shortProbBps,
+        prior.floorBps,
+        takeProfitBps=profit,
+        stopLossBps=loss,
+    )
+    for prior, (profit, loss) in zip(
+        FIVE_PRESETS, ((60, 30), (80, 40), (100, 50), (120, 60)), strict=True
+    )
+)
+
+
+def check_v4(obj):
+    fields(obj, "schema", "revision", "entries")
+    require(obj["schema"] == INDEX_V4, INVALID)
+    number(obj["revision"], 4, 999999999)
+    entries = obj["entries"]
+    require(type(entries) is list and len(entries) == 14, INVALID)
+    legacy = {"schema": INDEX_V3, "revision": 3, "entries": entries[:10]}
+    # v4 只追加退出预设，不借升级替换原有十个成员。
+    require(
+        sha(encode(legacy)) == "5f8460c6daaf3ea7f46c3b900761807fb27b331b9347f66f6aacaba2b3cab73f",
+        INVALID,
+    )
+    rules = check_v3(legacy)
+    require(encode(entries[10:]) == encode([r.entry() for r in EXIT_PRESETS]), INVALID)
+    return {**rules, **{r.digest: r for r in EXIT_PRESETS}}
+
+
 def check_v3(obj):
     fields(obj, "schema", "revision", "entries")
     require(obj["schema"] == INDEX_V3, INVALID)
@@ -122,8 +171,8 @@ def check_v3(obj):
 def checked_entry(entry):
     fields(entry, "rule", "digest", "bytes")
     number(entry["bytes"], 1, 1024)
-    if type(entry["rule"]) is dict and entry["rule"].get("schema") == PACK_V3:
-        for rule in FIVE_PRESETS:
+    if type(entry["rule"]) is dict and entry["rule"].get("schema") in (PACK_V3, PACK_V4):
+        for rule in EXIT_PRESETS if entry["rule"]["schema"] == PACK_V4 else FIVE_PRESETS:
             if encode(entry) == encode(rule.entry()):
                 return rule
         require(False, INVALID)
@@ -137,6 +186,8 @@ def checked_entry(entry):
 
 def directory(obj):
     require(type(obj) is dict, INVALID)
+    if obj.get("schema") == INDEX_V4:
+        return check_v4(obj)
     if obj.get("schema") == INDEX_V3:
         return check_v3(obj)
     return check_v2(obj) if obj.get("schema") == INDEX_V2 else catalog(obj)
@@ -152,7 +203,7 @@ def check_v2(obj):
     plans = {}
     for entry in entries:
         rule = checked_entry(entry)
-        require(rule.schema != PACK_V3, INVALID)
+        require(rule.schema not in (PACK_V3, PACK_V4), INVALID)
         if rule.schema != PACK_V2:
             legacy.append(entry)
             continue
@@ -182,7 +233,7 @@ class Selection:
         require(
             any(
                 type(self.rule) is type(r) and self.rule.digest == r.digest
-                for r in (*PRESETS, *FIVE_PRESETS)
+                for r in (*PRESETS, *FIVE_PRESETS, *EXIT_PRESETS)
             ),
             INVALID,
         )

@@ -197,7 +197,7 @@ class Reader:
             raise Rejected("请先校验服务器时钟")
         return now_ms() + self._offset
 
-    def get(self, endpoint: Endpoint, **query: str) -> list:
+    def _read_request(self, endpoint: Endpoint, **query: str) -> httpx.Request:
         check_environment()
         if not isinstance(endpoint, Endpoint):
             raise Rejected("接口不在只读白名单")
@@ -224,6 +224,10 @@ class Reader:
                     "Content-Type": "application/json",
                 }
             )
+        return request
+
+    def get(self, endpoint: Endpoint, **query: str) -> list:
+        request = self._read_request(endpoint, **query)
         response = self.client.send(request, auth=None, follow_redirects=False)
         if endpoint == Endpoint.CANDLES and query.get("bar") == "1m":
             recv = time.time_ns(), time.monotonic_ns()

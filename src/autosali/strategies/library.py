@@ -22,11 +22,12 @@ from .contract import (
     matches,
     semver,
 )
-from .portfolio import INDEX_V2, INDEX_V3
+from .portfolio import INDEX_V2, INDEX_V3, INDEX_V4
 from .portfolio import directory as catalog
 
 FILE = "library.json"
 PORTFOLIO_FILE = "library-v2.json"
+EXIT_FILE = "library-v4.json"
 FIVE_FILE = "library-v3.json"
 MAX_STATE = 65536
 STORAGE = "策略库损坏或目录权限异常，已停止操作"
@@ -78,7 +79,9 @@ def _commit(folder, state):
             os.replace(
                 temp,
                 folder
-                / {INDEX_V3: FIVE_FILE, INDEX_V2: PORTFOLIO_FILE}.get(index.get("schema"), FILE),
+                / {INDEX_V4: EXIT_FILE, INDEX_V3: FIVE_FILE, INDEX_V2: PORTFOLIO_FILE}.get(
+                    index.get("schema"), FILE
+                ),
             )
         finally:
             temp.unlink(missing_ok=True)
@@ -146,7 +149,11 @@ class StrategyLibrary:
         try:
             fcntl.flock(fd, fcntl.LOCK_EX)
             # 各代目录分别落盘。更新失败或软件回退不破坏旧选择。
-            for file, schema in ((FIVE_FILE, INDEX_V3), (PORTFOLIO_FILE, INDEX_V2)):
+            for file, schema in (
+                (EXIT_FILE, INDEX_V4),
+                (FIVE_FILE, INDEX_V3),
+                (PORTFOLIO_FILE, INDEX_V2),
+            ):
                 if os.path.lexists(folder / file):
                     state = _load(folder / file)
                     require(

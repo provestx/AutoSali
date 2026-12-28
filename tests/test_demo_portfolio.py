@@ -788,6 +788,16 @@ def multi_catalog(catalog, monkeypatch, request):
         from test_strategy_portfolio_v3 import five_channel as signed_channel
 
         from autosali.strategies.portfolio import FIVE_PRESETS as PRESETS
+    if (
+        getattr(request.node, "callspec", None)
+        and request.node.callspec.params.get("five") == "exits"
+    ):
+        from test_strategy_portfolio_v4 import exit_channel as signed_channel
+
+        from autosali.strategies import portfolio as rules
+        from autosali.strategies.portfolio import EXIT_PRESETS as PRESETS
+
+        monkeypatch.setattr(rules, "APP", "0.5.28")
     store, _ = catalog
     git = lib.GitHub()
     signed_channel(git)
@@ -808,7 +818,8 @@ def multi_catalog(catalog, monkeypatch, request):
     "five,preset,limit",
     [(False, i, n) for i in range(3) for n in range(1, 4)]
     + [(True, 3, n) for n in range(1, 6)]
-    + [(True, i, 5) for i in range(3)],
+    + [(True, i, 5) for i in range(3)]
+    + [("exits", 3, 5)],
 )
 async def test_finder_multi_plan(
     pg_db, venues, clock, monkeypatch, tmp_path, keychain, multi_catalog, five, preset, limit
@@ -818,7 +829,7 @@ async def test_finder_multi_plan(
     )
     monkeypatch.setattr(demo, "PERIOD", 0.1)
     # 两侧到 0.5 的距离须相同，否则按 16 位概率排序会优先选择多个多头。
-    contract = strategy.FIVE if five else strategy.MULTI
+    contract = strategy.EXITS if five == "exits" else strategy.FIVE if five else strategy.MULTI
     maximum = 5 if five else 3
     strength = [(0.5625, 11), (0.54, 6), (0.53, 0.1), (0.505, 0.1)][preset]
 
@@ -901,7 +912,7 @@ async def test_finder_multi_plan(
         assert (
             live["strategy"]["rule"]["version"]
             == identity["strategyVersion"]
-            == ("3.0.0" if five else "2.0.0")
+            == ("4.0.0" if five == "exits" else "3.0.0" if five else "2.0.0")
         )
         assert live["strategy"]["rule"]["id"] == identity["strategyId"]
         assert live["strategy"]["rule"]["maxPositions"] == maximum
@@ -2988,3 +2999,419 @@ def test_research_projection_is_one_way(pg_db, venues, clock, tmp_path):
         assert all(f["decisionMidPx"] and f["midSlippageBps"] is not None for f in fills)
         assert all(x["orderId"] not in venues.orders for x in items)
         assert not db.execute("SELECT count(*) FROM event WHERE kind='prediction'").fetchone()[0]
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize("five", ["exits"])
+@pytest.mark.parametrize("preset", range(4))
+@pytest.mark.parametrize("profit", [True, False])
+def test_portfolio_exits(
+    pg_db, venues, clock, tmp_path, multi_catalog, monkeypatch, five, preset, profit
+):
+    identity = multi_catalog(preset, 5)
+    venues.products = venues.products[:2]
+    monkeypatch.setattr(
+        three, "score", lambda m, t, c, v: (0.375, -45) if c[0] == "99.5" else (0.625, 45)
+    )
+    with closing(DemoSession(pg_db[0], KEYS, home=tmp_path)) as session:
+        session.connect()
+        session.three_minute(
+            Event(), identity=identity, target_percent=10, rolling=True, cost_aware=True
+        )
+        session.tick()
+        live = session.tick()
+        assert len(venues.posts) == 2 and len(venues.positions) == 2
+        rule = live["strategy"]["rule"]
+        move = D(rule["takeProfitBps"] if profit else -rule["stopLossBps"]) / 100
+        assert {D(pos["pos"]) > 0 for pos in venues.positions.values()} == {False, True}
+        multi_catalog((preset + 1) % 4, 1)
+        for pos in venues.positions.values():
+            sign = 1 if D(pos["pos"]) > 0 else -1
+            pos["markPx"] = str(100 + sign * (move - (D(".0001") if profit else D("-.0001"))))
+        session.tick()
+        assert len(venues.posts) == 2
+        for pos in venues.positions.values():
+            pos["markPx"] = str(100 + (move if D(pos["pos"]) > 0 else -move))
+        if preset == 3:
+            clock[0] += three.STEP
+        session.tick()
+        assert len(venues.posts) == 4 and all(o["reduceOnly"] for _, o in venues.posts[2:])
+        assert {o["instId"] for _, o in venues.posts[2:]} == {BTC, ETH}
+        reason = "策略止盈" if profit else "策略止损"
+        assert sum(reason in str(e.get("reason")) for e in records(pg_db[0])) == 2
+        session.tick()
+        assert len([o for _, o in venues.posts if o["reduceOnly"]]) == 2
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize("five", ["exits"])
+def test_exit_one_leg_only(pg_db, venues, clock, tmp_path, multi_catalog, monkeypatch, five):
+    identity = multi_catalog(1, 5)
+    venues.products = venues.products[:2]
+    monkeypatch.setattr(
+        three, "score", lambda m, t, c, v: (0.375, -45) if c[0] == "99.5" else (0.625, 45)
+    )
+    with closing(DemoSession(pg_db[0], KEYS, home=tmp_path)) as session:
+        session.connect()
+        session.three_minute(Event(), identity=identity, target_percent=10, rolling=True)
+        session.tick()
+        session.tick()
+        assert set(venues.positions) == {BTC, ETH}
+        other = dict(venues.protection[ETH])
+        btc = venues.positions[BTC]
+        btc["markPx"] = "100.8" if D(btc["pos"]) > 0 else "99.2"
+        account = session._read_account()
+        with pytest.raises(portfolio.PortfolioCheck, match="策略退出线"):
+            portfolio.validate(
+                account, session._state["book"], clock[0], limit=5, strategy=session._strategy
+            )
+        session.tick()
+        session.tick()
+        assert set(venues.positions) == {ETH} and venues.protection[ETH] == other
+        assert len(venues.posts) == 3
+        assert venues.posts[-1][1]["reduceOnly"] and venues.posts[-1][1]["instId"] == BTC
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize("five", [True])
+@pytest.mark.parametrize(
+    "case",
+    [
+        "speed",
+        "legacy",
+        "missing",
+        "restart",
+        "late",
+        "identity",
+        "drift",
+        "lost_ack",
+        "mismatch",
+        "manual",
+        "read_loss",
+        "read_auth",
+    ],
+)
+def test_finish_wave(pg_db, venues, clock, tmp_path, multi_catalog, monkeypatch, five, case):
+    import time
+    from threading import Barrier
+
+    venues.products = venues.products[:4]
+    identity = multi_catalog(3, 4)
+    monkeypatch.setattr(three, "score", lambda *_: (0.375, -45.0))
+    with closing(DemoSession(pg_db[0], KEYS, home=tmp_path)) as s:
+        s.connect()
+        s.three_minute(Event(), identity=identity)
+        for _ in range(3):
+            s.tick()
+        assert len(venues.positions) == len(venues.protection) == 4
+        last = venues.posts[-1][1]["instId"]
+        assert all(r["side"] == "sell" for _, r in venues.posts)
+        old = venues.transport.handler
+        group = Barrier(4, timeout=3)
+        seen = []
+
+        def await_reply(req):
+            if (
+                req.method == "GET"
+                and req.url.path.endswith(("/trade/order", "/trade/fills"))
+                and case in ("legacy", "speed")
+            ):
+                time.sleep(0.04)
+            return old(req)
+
+        def handler(req):
+            if req.method == "POST":
+                body = json.loads(req.content)
+                assert body["reduceOnly"] is True and body["side"] == "buy"
+                seen.append(body["instId"])
+                if case == "speed":
+                    group.wait()
+                if case in ("legacy", "speed"):
+                    time.sleep(0.04)
+                result = old(req)
+                if case == "lost_ack" and body["instId"] == last:
+                    venues.hide.add(last)
+                    raise httpx.ReadTimeout("fixture")
+                return result
+            if (
+                case in ("read_auth", "read_loss")
+                and len(seen) == 4
+                and req.url.path.endswith("/trade/order")
+                and req.url.params["instId"] == last
+            ):
+                if case == "read_auth":
+                    return response([], code="50111")
+                raise httpx.ReadTimeout("fixture")
+            if (
+                case == "late"
+                and req.url.path.endswith("/trade/order")
+                and req.url.params["instId"] == last
+                and "ordId" not in req.url.params
+            ):
+                return response([], code="51603")
+            return await_reply(req)
+
+        venues.transport.handler = handler
+        if case in ("missing", "restart", "manual"):
+            venues.hide.add(last)
+        if case == "mismatch":
+            venues.positions[BTC]["avgPx"] = "101"
+        if case == "identity":
+            venues.data["account/config"] = [{}]
+        if case == "drift":
+            venues.data["account/balance"] = [{"details": [DETAIL], "uTime": str(clock[0] + 200)}]
+        if case == "missing":
+
+            def down(req):
+                if req.url.path.endswith("/trade/orders-algo-pending"):
+                    raise httpx.ReadTimeout("fixture")
+                return handler(req)
+
+            venues.transport.handler = down
+        initial = clock[0]
+        deadline = max(
+            (item.get("pending") or item["holding"])["exitAt"] for item in s._state["book"].values()
+        )
+        start = time.monotonic()
+        view = s.finish(immediate=case != "legacy")
+        if case == "identity":
+            assert not seen and not view["verified"] and not s._active.is_set()
+            assert not view["pending"]
+            return
+        if case in ("drift", "missing"):
+            assert view["recoveryChecks"] == 0 and not seen
+            venues.transport.handler = handler
+            venues.data["account/balance"] = [{"details": [DETAIL]}]
+            assert s.tick()["recoveryChecks"] == 1 and not seen
+            view = s.tick()
+            assert view["verified"] and view["fault"]["faultRecovered"]
+        if case == "legacy":
+            assert not seen
+            clock[0] = deadline
+            s.tick()
+        if case in ("read_auth", "read_loss"):
+            check = s.tick()
+            assert len(seen) == 4 and check["finishing"]
+            if case == "read_auth":
+                assert not check["verified"] and not s._active.is_set()
+                return
+            assert check["verified"] and not check["reviewRequired"]
+            assert check["finishRemaining"] == check["finishIsolated"] == [last]
+            venues.transport.handler = old
+            clock[0] += 2000
+        if case == "manual":
+            assert s.pause()["resumeExits"]
+            venues.hide.clear()
+            clock[0] += 5000
+            assert s.tick()["resumeExits"] and len(seen) == 3
+            s.three_minute(Event(), fast_finish=True)
+        if case in ("restart", "missing", "mismatch"):
+            pending = BTC if case == "mismatch" else last
+            assert len(seen) == 3 and pending not in seen, view.get("fault")
+            assert set(venues.positions) == set(venues.protection) == {pending}
+            for _ in range(4):
+                clock[0] += 1000
+                view = s.tick()
+                assert view["finishing"] and view["finishIsolated"] == [pending] and len(seen) == 3
+            if case == "mismatch":
+                return
+            if case == "restart":
+                s.close()
+                with closing(DemoSession(pg_db[0], KEYS, home=tmp_path)) as other:
+                    assert other.connect()["resumeExits"]
+                    venues.hide.clear()
+                    assert other.tick()["resumeExits"] and len(seen) == 3
+                    other.three_minute(Event(), fast_finish=True)
+                    assert other.tick()["state"] == "ended"
+                    assert len(set(seen)) == len(seen) == 4
+                return
+            venues.hide.clear()
+            clock[0] += 8100
+            s.tick()
+        if case == "lost_ack":
+            assert not venues.positions and len(seen) == 4
+            for _ in range(3):
+                clock[0] += 2000
+                assert s.tick()["finishing"] and len(seen) == 4
+            venues.hide.clear()
+            clock[0] += 8100
+        done = s.tick()
+        if case in ("legacy", "speed"):
+            print(
+                "finish wave",
+                case,
+                round(time.monotonic() - start, 3),
+                "s, simulated wait",
+                clock[0] - initial,
+            )
+        assert done["state"] == "ended" and not venues.positions and not venues.protection, (
+            done.get("fault"),
+            done.get("finishIsolated"),
+            seen,
+        )
+        assert len(set(seen)) == len(seen) == 4
+        assert not s._receipt_faults
+        assert len([e for e in records(pg_db[0]) if e["kind"] == "fill"]) == 8
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize("five", [True])
+async def test_finder_finish_now(
+    pg_db, venues, clock, tmp_path, multi_catalog, monkeypatch, five, keychain
+):
+    venues.products = venues.products[:4]
+    identity = multi_catalog(3, 4)
+    monkeypatch.setattr(three, "score", lambda *_: (0.375, -45.0))
+    monkeypatch.setattr(
+        demo.DemoController, "_official", staticmethod(lambda v: v["source"] == "fixture")
+    )
+    monkeypatch.setattr(demo, "PERIOD", 0.1)
+    async with socket(pg_db, tmp_path, monkeypatch) as request:
+        assert (await request(**CONFIG, revision=(await settled(request))["revision"]))["ok"]
+        command = dict(
+            op="demoThree",
+            model=three.MODEL,
+            confirmed=True,
+            revision=(await settled(request))["revision"],
+            contract=strategy.FIVE,
+            **identity,
+        )
+        assert not (await request(**command, finishNow=True))["ok"]
+        assert (await request(**command))["ok"]
+        async with asyncio.timeout(8):
+            while True:
+                view = await settled(request)
+                if not view["pending"] and len(view["account"]["positions"]) == 4:
+                    break
+                await asyncio.sleep(0.02)
+        initial = clock[0]
+        finish = {"op": "demoEnd", "revision": view["revision"], "confirmed": True}
+        for value in (1, "true", False, None):
+            assert not (await request(**finish, finishNow=value))["ok"]
+        assert (await request(**finish, finishNow=True))["ok"]
+        assert not (await request(**finish, finishNow=True))["ok"]
+        done = await settled(request)
+        assert done["state"] == "ended" and clock[0] == initial
+        assert not venues.positions and not venues.protection and len(venues.posts) == 8
+        assert all(b["reduceOnly"] for _, b in venues.posts[4:])
+
+
+@pytest.mark.parametrize(
+    "case", ["during", "drift", "future", "rtt", "rollover", "seconds", "position", "order", "algo"]
+)
+def test_demo_response_clock(venues, clock, case):
+    clock[0] = clock[0] // three.BAR * three.BAR + 59000
+    t = clock[0]
+    with venues.api() as api:
+        api.verify()
+        before = venues.paths.count("public/time")
+        if case == "during":
+
+            def changed(_):
+                clock[0] += 1600
+                return response(
+                    [{"uTime": str(t + 1400), "details": [dict(DETAIL, uTime=str(t + 1350))]}]
+                )
+
+            venues.data["account/balance"] = changed
+            assert api.balance()["observedAt"] == t + 1600
+            assert venues.paths.count("public/time") == before
+        elif case == "rollover":
+
+            def crossed(_):
+                clock[0] += 1400
+                return response([])
+
+            venues.data["market/history-candles"] = crossed
+            old = venues.transport.handler
+            venues.transport.handler = lambda req: (
+                crossed(req) if req.url.path.endswith("/history-candles") else old(req)
+            )
+            with pytest.raises(adapter.DemoError) as exc:
+                api.research_minutes(BTC, t // three.BAR * three.BAR)
+            assert exc.value.diagnostic == "bar_rollover"
+        else:
+            api._reader._offset = -750
+            venues.data["public/time"] = [{"ts": str(t + 650)}]
+            venues.data["account/balance"] = [{"uTime": str(t + 500), "details": [DETAIL]}]
+            if case == "drift":
+                assert api.balance()["observedAt"] == t + 650
+            elif case == "position":
+                venues.positions[BTC] = {
+                    "instId": BTC,
+                    "instType": "SWAP",
+                    "mgnMode": "isolated",
+                    "posSide": "net",
+                    "pos": "-2",
+                    "uTime": str(t + 500),
+                }
+                assert api.positions()[0]["observedAt"] == t + 650
+            elif case == "order":
+                assert (
+                    api.receipt_clock({"uTime": str(t + 500)}, [{"fillTime": str(t + 550)}])
+                    == t + 650
+                )
+            elif case == "algo":
+                venues.protection[BTC] = {
+                    "instId": BTC,
+                    "instType": "SWAP",
+                    "algoId": "45",
+                    "uTime": str(t + 500),
+                }
+                assert api.stops()[0]["observedAt"] == t + 650
+            else:
+                if case == "rtt":
+
+                    def slow(_):
+                        clock[0] += 2200
+                        return response([{"ts": str(t + 1100)}])
+
+                    venues.data["public/time"] = slow
+                elif case == "seconds":
+                    venues.data["account/balance"][0]["uTime"] = str(t // 1000)
+                else:
+                    venues.data["account/balance"][0]["uTime"] = str(t + 2500)
+                with pytest.raises(adapter.DemoError) as exc:
+                    api.balance()
+                assert (
+                    exc.value.diagnostic
+                    == {
+                        "future": "time_account_future",
+                        "rtt": "clock_rtt",
+                        "seconds": "time_account_invalid",
+                    }[case]
+                )
+                assert exc.value.demo_trace[0] == ("TIME" if case == "rtt" else "BALANCE")
+            assert venues.paths.count("public/time") == before + (case != "seconds")
+        assert not venues.posts
+
+
+@pytest.mark.postgres
+def test_finish_unknown_while_algo_down(pg_db, venues, clock, tmp_path):
+    venues.products = venues.products[:2]
+    venues.unknown = ETH
+    with closing(DemoSession(pg_db[0], KEYS, home=tmp_path)) as s:
+        s.connect()
+        s.three_minute(Event())
+        assert s.tick()["pending"] and len(venues.posts) == 2
+        old = venues.transport.handler
+
+        def fail(req):
+            if req.url.path.endswith("/trade/orders-algo-pending"):
+                raise httpx.ReadTimeout("fixture")
+            return old(req)
+
+        venues.transport.handler = fail
+        assert not s.finish(immediate=True)["verified"]
+        venues.transport.handler = old
+        clock[0] += 1000
+        assert not s.tick()["verified"]
+        view = s.tick()
+        assert view["resumeExits"] and not s._active.is_set() and len(venues.posts) == 2
+        s.three_minute(Event(), fast_finish=True)
+        assert len(venues.posts) == 3 and venues.posts[-1][1]["instId"] == BTC
+        for _ in range(3):
+            clock[0] += 9000
+            view = s.tick()
+            assert view["finishing"] and view["finishIsolated"] == [ETH]
+        assert not venues.positions and len(venues.posts) == 3

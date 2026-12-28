@@ -152,7 +152,17 @@
         }.textSelection(.enabled)
       } label: {
         VStack(alignment: .leading, spacing: 4) {
-          if let count = status.recoveryChecks {
+          if report.interruptedRead, let count = status.recoveryChecks ?? status.readOnlyChecks {
+            Label(report.readStatus + " · 只读复核 " + String(count) + "/2 · 暂缓提交", systemImage: "wifi.exclamationmark")
+              .font(.callout.monospacedDigit()).foregroundStyle(Style.amber)
+            Text(report.summary + " · 连续 " + String(report.faultCount) + " 次").font(.callout)
+            if let stamp = status.lastAccountAt {
+              Text("最近有效快照 " + DemoSessionStatus.eventTime(stamp)).font(.caption.monospacedDigit())
+            }
+            Text(status.readOnlyChecks != nil ? "只恢复读取，执行仍暂停，未决单不会重发。"
+              : status.finishing == true ? "核实后只继续收尾，未决单不会重发。" : "连续两次核实后才继续原场次，未决单不会重发。")
+              .font(.caption)
+          } else if let count = status.recoveryChecks {
             Label("自动复核中 · \(count)/2 · 暂缓提交", systemImage: icon)
               .font(.callout.monospacedDigit()).foregroundStyle(Style.amber)
             Text(report.summary).font(.callout)
@@ -160,6 +170,9 @@
           } else if status.permitsRecovery {
             Label(report.summary, systemImage: "exclamationmark.circle").foregroundStyle(Style.amber)
             Text("自动复核已超时，执行暂停。请检查网络及模拟盘保护单，再确认复核。").font(.callout)
+          } else if report.interruptedRead {
+            Label(report.summary, systemImage: "wifi.exclamationmark").foregroundStyle(Style.amber)
+            Text(status.verified ? "本次读取未完成，等待下一次核实。" : "暂未取得有效快照。请检查连接并复核，勿重复提交。").font(.caption)
           } else if critical {
             Label(heading, systemImage: icon).foregroundStyle(Style.loss)
             Text(report.faultPending ? "回执未决，请核对原委托，勿重发。" : "请核对模拟专户、持仓和保护状态后再继续。")
@@ -314,7 +327,7 @@
                   Text("逐币核验，按确认的预算执行。未证明优势，可保持空仓。")
                     .font(.callout).foregroundStyle(.secondary)
                 } else {
-                  Text("旧版限 1 币。在策略中心检查新策略，安装并选择 3.0.0 后可选 1–5 币。")
+                  Text("旧版限 1 币。在策略中心检查新策略，安装并选择五币策略后可选 1–5 币。")
                     .foregroundStyle(.secondary)
                 }
               } else {
@@ -348,8 +361,9 @@
             Text(text)
           }
         } else if let issue = model.demo.fault ?? status?.problem {
-          Label(issue.guidance, systemImage: "exclamationmark.triangle.fill")
-            .foregroundStyle(Style.loss)
+          let interrupted = status?.fault?.interruptedRead == true || issue == .timeout || issue == .limited
+          Label(issue.guidance, systemImage: interrupted ? "wifi.exclamationmark" : "exclamationmark.triangle.fill")
+            .foregroundStyle(interrupted ? Style.amber : Style.loss)
         } else if status?.state != .running && status?.state != .finishing {
           Text(guidance).foregroundStyle(.secondary)
         }
@@ -424,6 +438,10 @@
       }
       if status.recoveryChecks != nil { return "暂缓提交，正在按原编号只读复核，不重发委托。" }
       if status.state == .finishing {
+        if status.resumeExits == true { return "执行已暂停。核实原专户后，选择 180 秒并确认恢复收尾。" }
+        if status.finishImmediate == true && status.verified {
+          return "停止新增，逐币核对原单、成交、保护和净仓。仅退出核实的原仓，所有待办核清后结束。"
+        }
         if status.verified
           && (status.threeMinute == true || (status.experiment == true && status.matchesExperiment))
         {
@@ -591,7 +609,7 @@
           } else {
             scope = ""
           }
-          detail = scope + "仅纳管原账本、数量、均价和保护归属可核对的余仓，止损或到期只减仓。未认领仓位和币种余额仅观察，不再开仓。"
+          detail = scope + "仅纳管原账本、数量、均价和保护归属可核对的余仓，立即并行只减仓，不等到期。未决币只查原单，不重发。未认领仓位和币种余额仅观察，不再开仓。"
           button = "恢复收尾"
           break
         }
@@ -642,10 +660,12 @@
       case .end:
         title = "结束本次模拟会话？"
         detail =
-          (model.demoStatus?.experiment == true || model.demoStatus?.threeMinute == true)
+          proposal.immediateFinish
+          ? "停止新增。对原账本、数量、均价和保护已核实的模拟仓位立即并行只减仓，不等到期。未决币隔离核对，不重发。确认空仓且无挂单、保护或未决事项后结束。"
+          : model.demoStatus?.experiment == true
           ? "停止新增，继续监测本会话退出条件并同步回执。结束操作不强制平仓，确认无仓及无未决事项后才结束。"
           : "立即停止新增，继续核对持仓、保护及未决回执。确认空仓且无待处理事项后结束。不会代为撤单或平仓。"
-        button = "开始收尾"
+        button = proposal.immediateFinish ? "确认立即只减仓收尾" : "开始收尾"
       case .delete:
         title = "从本机删除模拟盘凭据？"
         detail = "只移除本机模拟交易钥匙串条目。不会撤销欧易 API、取消委托或删除历史记录。"

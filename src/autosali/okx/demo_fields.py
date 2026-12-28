@@ -73,7 +73,8 @@ def select(row: dict, fields: str) -> dict:
         elif key in ("ordId", "clOrdId", "tradeId", "algoId", "algoClOrdId"):
             identifier(value)
         elif key in ("cTime", "uTime", "fillTime", "ts"):
-            timestamp(value)
+            if 1_000_000_000 <= timestamp(value) < 10_000_000_000:
+                raise Rejected("模拟盘时间疑似 Unix 秒，须使用 UTC 毫秒")
         else:
             number(value, signed=True)
         result[key] = value
