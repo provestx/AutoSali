@@ -182,6 +182,9 @@ def _quote(reader, product, direction, *, daily=False, depths=None):
             )
             if depths is not None:
                 depths.update(depth=depth, exitDepth=exit_depth)
+    # 只复制本次已核清的模拟盘口，供成功生成开仓意图后的本地分析使用。
+    if not daily and hasattr(reader, "_research_top"):
+        reader._research_top = (bid, ask, book["ts"])
     return mark, edge, first, depth, (ask - bid) * 10000 / mark
 
 

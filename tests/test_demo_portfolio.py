@@ -2955,3 +2955,36 @@ async def test_finder_confirm_read_recovery(pg_db, venues, clock, monkeypatch, t
         clock[0] += three.STEP
         await wait_for(lambda v: v["state"] == "ended")
         assert len(venues.posts) == 2 and venues.posts[-1][1]["reduceOnly"]
+
+
+@pytest.mark.postgres
+def test_research_projection_is_one_way(pg_db, venues, clock, tmp_path):
+    from autosali.provmo3m.bridge import Bridge
+    from autosali.provmo3m.capture import Recorder
+    from autosali.provmo3m.tape import Tape, database
+
+    recorder = Recorder(tmp_path, {})
+    with closing(DemoSession(pg_db[0], KEYS, home=tmp_path)) as s:
+        s.connect()
+        # 内存适配器不启动联网采集，只在测试中连接本机单向队列。
+        s._research = s._binding.api._research_record = recorder
+        s.three_minute(Event())
+        for _ in range(4):
+            for row in venues.executions.values():
+                row["execType"] = "T"
+            s.tick()
+        assert len(venues.posts) == len(venues.positions) == 3
+        assert not recorder.worker.is_alive()
+    with closing(database(tmp_path, True)) as db:
+        tape = Tape(db, recorder.books, {}, clock=lambda: clock[0], mode="replay")
+        bridge = Bridge(tape)
+        while not recorder.q.empty():
+            recorder.consume(tape, bridge, recorder.q.get())
+        items = [
+            json.loads(x[0]) for x in db.execute("SELECT body FROM event WHERE kind='execution'")
+        ]
+        fills = [x for x in items if x["event"] == "fill"]
+        assert len(fills) == 3 and all(f["liquidity"] == "taker" for f in fills)
+        assert all(f["decisionMidPx"] and f["midSlippageBps"] is not None for f in fills)
+        assert all(x["orderId"] not in venues.orders for x in items)
+        assert not db.execute("SELECT count(*) FROM event WHERE kind='prediction'").fetchone()[0]
