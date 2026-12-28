@@ -127,7 +127,7 @@ echo build >> "$TOOLS/count"
         assert files.testzip() is None
         log = files.read("window.txt").decode()
         assert log.index("started light") < log.index("started dark")
-        assert "0.5.24 · 本机离线验收" in files.read("result.txt").decode()
+        assert "0.5.25 · 本机离线验收" in files.read("result.txt").decode()
         photos = [p for p in files.namelist() if p.endswith(".png")]
         assert len(photos) == (43 if mode == "missing" else 44)
         assert "views/dark-920x640-1.png" in photos

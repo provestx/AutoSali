@@ -158,9 +158,13 @@
             Label("委托回执核验中 · 该席预占，核实后继续", systemImage: "clock")
               .foregroundStyle(Color.accentColor)
           } else {
-            Label("组合核验未通过，暂缓新增。核对持仓、保护、委托与资金预算。", systemImage: "exclamationmark.triangle")
+            Label(book.verificationMessage, systemImage: "exclamationmark.triangle")
               .foregroundStyle(Style.loss)
           }
+        } else if let note = book.budgetMessage {
+          Label(note, systemImage: book.urgentBudget ? "exclamationmark.triangle" : "info.circle")
+            .foregroundStyle(book.urgentBudget ? Style.loss : Style.amber)
+            .font(.callout.monospacedDigit())
         } else if book.items.count == book.limit && status.state == .running {
           Label("本场 \(book.limit) 席已满 · 继续逐币管理，空出席位后再评估新仓", systemImage: "checkmark.circle")
         }

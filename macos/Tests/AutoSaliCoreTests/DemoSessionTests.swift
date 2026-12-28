@@ -514,6 +514,27 @@ extension DemoSessionTests {
     XCTAssertTrue(cash.portfolio?.items.first?.sizing?.contains("保证金 1.50") == true)
     XCTAssertTrue(cash.portfolio?.cashDetail?.contains("费用与滑点预留 0.024") == true)
     XCTAssertTrue(cash.portfolio?.cashDetail?.contains("已占保证金 1.5") == true)
+    XCTAssertNil(cash.portfolio?.budgetMessage)
+    pool["budgetState"] = "drift"
+    pool["grossExcess"] = "1.234566"
+    withPool["portfolio"] = pool
+    let drift = try XCTUnwrap(try status(withPool).portfolio)
+    XCTAssertTrue(drift.verified)
+    XCTAssertFalse(drift.urgentBudget)
+    XCTAssertTrue(drift.budgetMessage?.contains("1.2346 USDT") == true)
+    for code in ["gross_cap","risk_cap","available","margin_cap"] {
+      pool["budgetState"] = code
+      withPool["portfolio"] = pool
+      let risk = try XCTUnwrap(try status(withPool).portfolio)
+      XCTAssertTrue(risk.urgentBudget)
+      XCTAssertNotNil(risk.budgetMessage)
+    }
+    pool["verified"] = false
+    pool["verificationIssue"] = "protection_count"
+    withPool["portfolio"] = pool
+    let invalid = try XCTUnwrap(try status(withPool).portfolio)
+    XCTAssertTrue(invalid.verificationMessage.contains("保护"))
+    XCTAssertNil(invalid.budgetMessage)
     withPool["notionalPercent"] = 25
     XCTAssertThrowsError(try status(withPool))
     let paused = try status(values)

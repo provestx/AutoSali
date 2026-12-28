@@ -7,12 +7,16 @@ from .demo_session_orders import Account, amount
 from .demo_three_strategy import CONTRACT
 from .okx.wire import Rejected, check_symbol, number
 from .risk.portfolio import DEMO_ENTRY_FEE, DEMO_EXIT_COST, Exposure, fits
-from .risk.sizing import TOTAL_BACKUP, TOTAL_NORMAL
+from .risk.sizing import SINGLE_BACKUP, SINGLE_NORMAL, TOTAL_BACKUP, TOTAL_NORMAL
 
 D = Decimal
 MAX_COINS = 3  # 未选签名策略时保持原上限
 MAX_SIGNED = 5
 GROSS = D(".25")  # 沿用原单仓名义上限作为组合硬上限，禁止用多空互抵。
+# 名义额度的相对比例。开仓留 20 bp 波动余量；持有时只对名义额使用 50 bp 分级线。
+ENTRY_FACTOR = D(".998")
+DRIFT_FACTOR = D("1.005")
+SEATS_FULL = "本场席位已满，核清空席后再评估。"
 NO_CAPACITY = "已达组合上限或风险预算不足。"
 UNVERIFIED = "持仓、保护或在途回执尚未核实，禁止新增。"
 
@@ -131,8 +135,8 @@ class PortfolioCheck(Rejected):
         self.code = code
 
 
-def validate(account, book, now, *, limit=MAX_COINS, reconciling=False):
-    """新增和续持复用同一组核验；不放宽保护、资金或持仓限制。"""
+def _inventory(account, book, now, *, limit, reconciling):
+    """只核实专户、原仓和保护。额度是否充足由具体操作另行判断。"""
     if any(leg.get("pending") for leg in book.values()):
         raise PortfolioCheck("pending_order")
     if set(account.positions) != set(book):
@@ -143,7 +147,7 @@ def validate(account, book, now, *, limit=MAX_COINS, reconciling=False):
         raise PortfolioCheck("protection_count")
     if type(limit) is not int or not 1 <= limit <= MAX_SIGNED or len(book) > limit:
         raise PortfolioCheck("seat_cap")
-    total = Exposure()
+    positions = {}
     for symbol, leg in book.items():
         held = leg.get("holding")
         if not held or leg.get("issue") or leg.get("exitBlocked") or held["instId"] != symbol:
@@ -160,7 +164,15 @@ def validate(account, book, now, *, limit=MAX_COINS, reconciling=False):
             raise PortfolioCheck("stop" if now < held["exitAt"] else "stale")
         if not scoped(account, symbol).covered(held, now):
             raise PortfolioCheck("protection")
-        own = exposure(leg, pos)
+        positions[symbol] = exposure(leg, pos)
+    return positions
+
+
+def validate(account, book, now, *, limit=MAX_COINS):
+    """新增意图和提交前两次检查均用严格原上限，绝不使用续持余量。"""
+    positions = _inventory(account, book, now, limit=limit, reconciling=False)
+    total = Exposure()
+    for own in positions.values():
         total += own
         if not fits(LIMITS, account.balance.equity, own, total):
             raise PortfolioCheck("risk_cap", NO_CAPACITY)
@@ -204,8 +216,9 @@ def budget(funds, held, added, *, slots=1, cash=False, settled=0):
     if cash:
         pool, seat, left = cash_plan(funds, held, slots, settled)
         cost = added.margin + added.notional * DEMO_EXIT_COST
-        if added.notional * slots > funds.equity or total.notional > funds.equity:
-            raise PortfolioCheck("risk_cap", NO_CAPACITY)
+        ceiling = funds.equity * ENTRY_FACTOR
+        if max(added.notional * slots, total.notional, added.notional / GROSS) > ceiling:
+            raise PortfolioCheck("gross_cap", NO_CAPACITY)
         if cost > min(seat, left) or total.margin + total.notional * DEMO_EXIT_COST > pool:
             raise PortfolioCheck("available", NO_CAPACITY)
         return
@@ -215,6 +228,70 @@ def budget(funds, held, added, *, slots=1, cash=False, settled=0):
         raise PortfolioCheck("margin_cap", NO_CAPACITY)
     if added.margin + funds.equity * LIMITS.reserve_rate > funds.available:
         raise PortfolioCheck("available", NO_CAPACITY)
+
+
+def _limits(funds, positions, *, cash, settled):
+    """返回预算状态和需优先退出的具体合约。名义漂移不放宽止损和保证金。"""
+    equity = funds.equity
+    total = sum(positions.values(), Exposure())
+    single = equity * GROSS
+    cap = equity if cash else single
+    pool = cash_plan(funds, total, 1, settled)[0] if cash else single
+    # 真实风险先于名义漂移。单币问题只选择本币；组合超额优先减少占用最大的一仓。
+    exits = {}
+    for symbol, own in positions.items():
+        if own.normal > equity * SINGLE_NORMAL or own.backup > equity * SINGLE_BACKUP:
+            exits[symbol] = "risk_cap"
+        elif own.notional > single * DRIFT_FACTOR:
+            exits[symbol] = "gross_cap"
+    remaining = {s: v for s, v in positions.items() if s not in exits}
+    while remaining:
+        held = sum(remaining.values(), Exposure())
+        if held.normal > equity * TOTAL_NORMAL:
+            code, key = "risk_cap", "normal"
+        elif held.backup > equity * TOTAL_BACKUP:
+            code, key = "risk_cap", "backup"
+        elif not cash and held.margin > single:
+            code, key = "margin_cap", "margin"
+        elif cash and held.margin + held.notional * DEMO_EXIT_COST > pool:
+            code, key = "available", "margin"
+        elif held.notional > cap * DRIFT_FACTOR:
+            code, key = "gross_cap", "notional"
+        else:
+            break
+        chosen = max(remaining, key=lambda s: (getattr(remaining[s], key), s))
+        exits[chosen] = code
+        del remaining[chosen]
+    if exits:
+        return next(
+            code
+            for code in ("risk_cap", "available", "margin_cap", "gross_cap")
+            if code in exits.values()
+        ), exits
+    if not cash and funds.available < equity * LIMITS.reserve_rate:
+        # 常规比例模式保留原门槛，不假设退出一仓能释放多少可用保证金。
+        return "available", {}
+    if any(v.notional > single for v in positions.values()):
+        return "symbol_drift", {}
+    if total.notional > cap:
+        return "drift", {}
+    if (
+        total.notional >= (cap * ENTRY_FACTOR if cash else cap)
+        or (cash and total.margin + total.notional * DEMO_EXIT_COST >= pool)
+        or (
+            not cash and (total.margin >= single or funds.available <= equity * LIMITS.reserve_rate)
+        )
+        or total.normal >= equity * TOTAL_NORMAL
+        or total.backup >= equity * TOTAL_BACKUP
+    ):
+        return "full", {}
+    return "open", {}
+
+
+def maintenance(account, book, now, *, limit, cash, reconciling=True):
+    positions = _inventory(account, book, now, limit=limit, reconciling=reconciling)
+    settled = settled_margin(account, book) if cash else D(0)
+    return _limits(account.balance, positions, cash=cash, settled=settled)
 
 
 def summary(account, book, now, *, limit=MAX_COINS, proofs=None, cash=False):
@@ -296,13 +373,15 @@ def summary(account, book, now, *, limit=MAX_COINS, proofs=None, cash=False):
             if all(p.margin is not None for p in account.positions.values())
             else None,
         }
+    issue = None
+    state = None
     try:
-        validate(account, book, now, limit=limit)
-        budget(account.balance, total, Exposure(), cash=cash, settled=settled)
+        state, _ = maintenance(account, book, now, limit=limit, cash=cash, reconciling=False)
+    except PortfolioCheck as exc:
+        issue = exc.code
     except Rejected:
-        ready = False
-    else:
-        ready = True
+        issue = "risk_data"
+    cap = eq if cash else eq * GROSS
     isolated = False
     if any(item["receiptReserved"] for item in items):
         try:
@@ -344,9 +423,12 @@ def summary(account, book, now, *, limit=MAX_COINS, proofs=None, cash=False):
         "riskBackup": amount(total.backup),
         "reservedMargin": amount(total.margin),
         "gross": amount(total.notional),
-        "grossLimit": amount(eq if cash else eq * GROSS),
+        "grossLimit": amount(cap),
+        "grossExcess": amount(max(D(0), total.notional - cap)),
+        "budgetState": state,
+        "verificationIssue": issue,
         **cash_values,
         "normalLimit": amount(eq * TOTAL_NORMAL),
         "backupLimit": amount(eq * TOTAL_BACKUP),
-        "verified": ready,
+        "verified": issue is None,
     }

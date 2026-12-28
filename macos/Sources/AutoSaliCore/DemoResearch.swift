@@ -95,7 +95,7 @@ public enum DemoResearch {
     "nextReviewAt","holdQuoteAt","holdFeeBps","holdSpreadBps","holdSlippageBps",
     "cashPool","cashPerSeat","cashRemaining","cashReserve","exitReserve","usedMargin","fullBudget","sizingSha256","notionalPercent","targetQty","plannedQty","sizeReason","zeroMinutes","lastZeroAt","volumeField","marketEnvironment",
     "unifiedBuild", "unifiedSha256", "gapReason", "portfolioItems", "portfolioVerified", "riskNormal", "riskBackup", "gross",
-    "reservedMargin", "grossLimit", "normalLimit", "backupLimit",
+    "reservedMargin", "grossLimit", "grossExcess", "budgetState", "normalLimit", "backupLimit",
     "scanPublicExcluded","scanAt", "scanDone", "scanStatus", "scanSymbols", "scanEligible", "scanVisited", "scanRemaining",
     "scanTotal", "scanUnsupported", "scanPredicted", "scanQuoteExcluded", "scanRefused", "scanReused",
     "modelDomain", "quoteAt", "spreadBps", "estimatedCostBps", "shadowLongBps", "shadowShortBps",
@@ -133,6 +133,10 @@ public enum DemoResearch {
         event["dataSource"] as? String == (live ? "okx_anonymous_trade_candles_1m" : "okx_public_history_candles_1m") else { return false }
     }
     if let policy = event["reviewSha256"], ![DemoSessionStatus.dynamicReview,DemoSessionStatus.trialReview,DemoSessionStatus.reviewContract,DemoSessionStatus.legacyReview].contains(policy as? String ?? "") { return false }
+    if let value = event["budgetState"] {
+      let allowed = ["open","full","drift","symbol_drift","risk_cap","gross_cap","margin_cap","available"]
+      guard kind == "account", allowed.contains(value as? String ?? "") else { return false }
+    }
     if let code = event["reviewCode"] {
       let codes = ["renew","reverse","flat","input","stale","limit","risk","market","cost","depth","stop","finish","recovery",
         "manual","unknown_order","pending_order","position_set","open_orders","protection_count","seat_cap","leg_issue","position_size","entry_price","protection","risk_cap","gross_cap","margin_cap","available","risk_data"]
