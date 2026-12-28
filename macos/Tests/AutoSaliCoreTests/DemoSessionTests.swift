@@ -900,3 +900,29 @@ extension DemoSessionTests {
     XCTAssertTrue(try status(values).title.contains("收尾"))
   }
 }
+
+extension DemoSessionTests {
+  func testExternalCloseRequiresFreshReadOnlyConfirmation() throws {
+    let revision = String(repeating: "d", count: 32)
+    let values: [String: Any] = [
+      "revision": revision, "sessionId": "local", "orderAccess": false,
+      "threeContract": DemoSessionStatus.exploreContract, "environment": "demo",
+      "state": "finishing", "finishing": true, "canStart": false, "canRetire": true,
+      "threeMinute": true, "model": DemoSessionStatus.threeName, "pending": true,
+      "finishCount": 4, "finishRemaining": ["CRV-USDT-SWAP"], "finishElapsedMs": 80000,
+      "finishIsolated": ["CRV-USDT-SWAP"], "retireIssue": "逐笔合计少于原仓数量。"
+    ]
+    let state = try status(values)
+    var controls = DemoSessionControls()
+    controls.receive(state, at: time)
+    XCTAssertEqual(state.retireIssue, "逐笔合计少于原仓数量。")
+    controls.prepare(.retire, at: time, modelReady: false)
+    let proposal = try XCTUnwrap(controls.confirming)
+    let command = try XCTUnwrap(controls.confirm(proposal, at: time, modelReady: false))
+    let data = try command.encode(revision: revision)
+    let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+    XCTAssertEqual(payload["op"] as? String, "demoRetire")
+    XCTAssertEqual(Set(payload.keys), ["op", "confirmed", "revision"])
+    XCTAssertNil(controls.confirm(proposal, at: time, modelReady: false))
+  }
+}

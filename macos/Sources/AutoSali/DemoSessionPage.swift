@@ -363,6 +363,10 @@
             ProgressView().controlSize(.small)
             Text(text)
           }
+        } else if status?.permitsRetirement == true {
+          Label(guidance, systemImage: "doc.text.magnifyingglass")
+            .foregroundStyle(Style.amber).fixedSize(horizontal: false, vertical: true)
+            .accessibilityIdentifier("demo.retire.detail")
         } else if let issue = model.demo.fault ?? status?.problem {
           let interrupted = status?.fault?.interruptedRead == true || issue == .timeout || issue == .limited
           Label(issue.guidance, systemImage: interrupted ? "wifi.exclamationmark" : "exclamationmark.triangle.fill")

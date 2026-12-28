@@ -61,39 +61,55 @@ def proof(binding, leg, session_id):
     fills = api.fills(symbol, since=o.created_ms)
     if any(r["source"] != binding.source or r.get("clOrdId") == key for r in (*orders, *fills)):
         raise Incomplete("原编号已有记录或来源不符，须核对原单。")
-    if len(orders) != 1 or not fills:
-        raise Incomplete("需一笔独立的平仓终态及完整逐笔成交，当前记录缺失或有其他委托。")
+    if not orders:
+        raise Incomplete("未查到原意图之后的独立平仓历史委托。")
+    if len(orders) != 1:
+        raise Incomplete("同币还有其他历史委托，无法唯一确认手动平仓。")
     row = orders[0]
     side = leg["pending"]["body"]["side"]
     created, updated = timestamp(row["cTime"]), timestamp(row["uTime"])
+    if not row["ordinary"] or row.get("state") != "filled":
+        raise Incomplete("外部委托不是已完全成交的普通委托。")
+    if row.get("tdMode") != "isolated" or row.get("posSide") != "net":
+        raise Incomplete("外部委托不符合逐仓净持仓模式。")
+    if row.get("side") != side or row.get("reduceOnly") != "true":
+        raise Incomplete("外部委托方向或只减仓标识不符。")
+    if row.get("ordType") not in ("market", "limit", "ioc", "optimal_limit_ioc"):
+        raise Incomplete("外部平仓委托类型不支持。")
     if (
-        not row["ordinary"]
-        or row.get("state") != "filled"
-        or row.get("tdMode") != "isolated"
-        or row.get("posSide") != "net"
-        or row.get("side") != side
-        or row.get("reduceOnly") != "true"
-        or row.get("ordType") not in ("market", "limit", "ioc", "optimal_limit_ioc")
-        or row["ordId"] in api._ids.values()
+        row["ordId"] in api._ids.values()
         or row.get("clOrdId") in api._submitted
         or row.get("clOrdId") == leg["holding"]["clOrdId"]
-        or number(row["sz"], positive=True) != o.quantity
-        or number(row["accFillSz"], positive=True) != o.quantity
-        or not sent < created <= updated <= now
     ):
-        raise Incomplete("外部委托的只减仓标识、模式、时间、方向或总量未核清。")
+        raise Incomplete("平仓编号与本场已有委托冲突。")
     if (
-        any(
-            f["ordId"] != row["ordId"]
-            or f.get("clOrdId") != row.get("clOrdId")
-            or f["side"] != side
-            or f["closeType"] != ("6" if side == "buy" else "5")
-            or not created <= timestamp(f["fillTime"]) <= updated
-            for f in fills
-        )
-        or sum(number(f["fillSz"], positive=True) for f in fills) != o.quantity
+        number(row["sz"], positive=True) != o.quantity
+        or number(row["accFillSz"], positive=True) != o.quantity
     ):
-        raise Incomplete("外部平仓逐笔编号、平仓方向、时间或合计数量不符。")
+        raise Incomplete("平仓委托数量或累计成交与原仓不符。")
+    if not sent < created <= updated <= now:
+        raise Incomplete("平仓创建或更新时间超出原请求后的核验窗口。")
+    # begin 筛选 ts（记录生成），并不保证 fillTime 在窗口内。
+    # 保留同合约查询对原号和并发活动的检查，独立按交易所号再查一遍成交全集。
+    selected = []
+    for f in fills:
+        if f["ordId"] == row["ordId"]:
+            selected.append(f)
+        elif timestamp(f["fillTime"]) >= o.created_ms:
+            raise Incomplete("原意图后出现其他委托号的同币成交，不能归入手动平仓。")
+    if not selected:
+        raise Incomplete("同币明细未查到该平仓委托号的成交。")
+    direct = api.fills(symbol, row["ordId"], since=o.created_ms)
+    if not direct:
+        raise Incomplete("按交易所委托号复查时缺少逐笔成交。")
+
+    def identity(items):
+        return [{k: v for k, v in item.items() if k != "observedAt"} for item in items]
+
+    if identity(selected) != identity(direct):
+        raise Incomplete("按合约与按委托号查询的逐笔明细不一致。")
+    fills = selected
+    verify_trades(row, fills, side, sent, now, o.quantity)
     if not Account.read(api, api.account_clock, binding.source).flat():
         raise Incomplete("专户仍有仓位、挂单或保护单。")
     # 只保留本机检查点的取证字段，不能将外部成交登记为模型成交。
@@ -110,3 +126,54 @@ def proof(binding, leg, session_id):
             for f in fills
         ],
     }
+
+
+def verify_trades(row, fills, side, sent, now, quantity):
+    """确认同一委托的成交集合。时间边界例外必须由独立终态中的末笔信息印证。"""
+    created, updated = timestamp(row["cTime"]), timestamp(row["uTime"])
+    last_time = max(timestamp(f["fillTime"]) for f in fills)
+    last = next((f for f in fills if f["tradeId"] == row.get("tradeId")), None)
+    if row.get("tradeId") and (not last or timestamp(last["fillTime"]) != last_time):
+        raise Incomplete("历史委托的末笔成交编号与逐笔记录不符。")
+    if row.get("fillTime") and timestamp(row["fillTime"]) != last_time:
+        raise Incomplete("历史委托末笔成交时刻与逐笔记录不符。")
+    if last:
+        for field in ("fillPx", "fillSz"):
+            if row.get(field) and number(row[field], positive=True) != number(
+                last[field], positive=True
+            ):
+                raise Incomplete("末笔成交价格或数量与历史委托不符。")
+    corroborated = bool(last and row.get("fillTime"))
+    closing, generic = ("6", "1") if side == "buy" else ("5", "2")
+    for f in fills:
+        if f["ordId"] != row["ordId"]:
+            raise Incomplete("交易所委托号与平仓明细不一致。")
+        if f.get("clOrdId") != row.get("clOrdId"):
+            if f.get("clOrdId") and row.get("clOrdId"):
+                raise Incomplete("平仓明细与历史委托的客户编号冲突。")
+            if not corroborated:
+                raise Incomplete("客户编号单侧缺失，缺少末笔成交编号和时间交叉证明。")
+        if f["side"] != side:
+            raise Incomplete("逐笔买卖方向与只减仓委托不一致。")
+        subtype = f["subType"]
+        if subtype in ("3", "4"):
+            raise Incomplete("逐笔交易类型为开仓，不能认作手动平仓。")
+        if subtype not in (closing, generic, None):
+            raise Incomplete("逐笔交易类型与平仓方向矛盾或不受支持。")
+        if subtype != closing and not corroborated:
+            raise Incomplete("逐笔缺少明确平仓类型，且无末笔编号和时间交叉证明。")
+        at = timestamp(f["fillTime"])
+        if not sent < at <= now:
+            raise Incomplete("逐笔成交时间早于原提交或晚于核验时刻。")
+        # cTime、uTime 属于订单记录。只对末笔有独立印证的轻微跨界放行。
+        if not created <= at <= updated and (
+            not corroborated or max(created - at, at - updated) > 1000
+        ):
+            raise Incomplete(
+                "成交早于委托创建，缺少有效时间证明。"
+                if at < created
+                else "成交晚于委托更新，缺少有效时间证明。"
+            )
+    total = sum(number(f["fillSz"], positive=True) for f in fills)
+    if total != quantity:
+        raise Incomplete("逐笔合计少于原仓数量。" if total < quantity else "逐笔合计超过原仓数量。")

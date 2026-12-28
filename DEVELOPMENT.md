@@ -1,3 +1,9 @@
+# 0.5.32 · 按委托号核对手动平仓
+
+[OKX 近三天成交](https://www.okx.com/docs-v5/en/#order-book-trading-trade-get-transaction-details-last-3-days) 的 begin 按 ts 筛选，成交顺序按 fillTime。subType 表示交易类型，posSide 在净仓模式为 net，execType 只表示挂单或吃单。[历史委托](https://www.okx.com/docs-v5/en/#order-book-trading-trade-get-order-history-last-7-days) 的 cTime 与 uTime 为创建和更新时间，末笔成交另有 tradeId、fillTime、fillPx、fillSz。
+
+0.5.31 将整个同币窗口逐笔当成单笔委托核对，且收尾时隐藏了失败说明。现在核对全窗口与独立委托号两份记录，仅排除原意图前发生且编号无冲突的其他成交。两个客户编号均存在时必须相符。单侧缺失、只有通用买卖类型或缺少类型、订单时刻边界偏差时，必须由历史委托末笔编号与成交时刻共同印证。跨界最多一秒是本机保守限制，非交易所承诺。明确开仓、反向、其他新增成交、未齐或冲突一律保留待核。
+
 # 0.5.31 · 手动平仓后只读结案
 
 新增「模拟盘会话 → 核对手动平仓并结案…」。仅限已暂停执行、正在收尾的三分钟模拟场次。若旧版只剩一笔无交易所编号的只减仓请求，且本人已在欧易模拟盘手动平仓，请先在欧易确认无持仓、普通挂单和保护单，保留旧记录。更新后点击「验证连接」，等待原号复核，再选择只读结案。无需恢复交易授权。
