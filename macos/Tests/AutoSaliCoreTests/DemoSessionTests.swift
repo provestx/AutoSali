@@ -468,6 +468,20 @@ extension DemoSessionTests {
     scan["scanGaps"] = ["zero_volume":42]
     values["threeScan"] = scan
     XCTAssertThrowsError(try status(values))
+    scan["scanGaps"] = ["bar_rollover":40,"bar_skew":1,"bar_anchor":1,"unconfirmed":1]
+    values["threeScan"] = scan
+    XCTAssertTrue(try status(values).threeScan?.gapSummary?.contains("跨分钟过期 40") == true)
+    var checking = legs
+    checking[0]["receiptReserved"] = true
+    checking[0]["receiptDiagnostic"] = ["faultStage":"receipt", "faultKind":"validation",
+      "faultEndpoint":"LOCAL", "faultPending":true, "faultCheck":"receipt_total",
+      "faultFirst":time, "faultLast":time, "faultCount":2, "faultRequestId":String(repeating:"a",count:32)]
+    book["items"] = checking
+    book["independentReview"] = true
+    values["portfolio"] = book
+    let active = try status(values)
+    XCTAssertTrue(active.portfolio?.independentReview == true)
+    XCTAssertTrue(active.portfolio?.items.first?.receiptProgress?.contains("accFillSz") == true)
     values["threeScan"] = nil
     book["items"] = legs + legs
     values["portfolio"] = book

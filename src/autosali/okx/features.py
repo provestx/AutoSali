@@ -8,7 +8,7 @@ from uuid import uuid4
 import httpx
 
 from . import wire
-from .demo import DemoError
+from .demo import DemoError, bar_error
 from .products import catalog
 
 BATCH = 4
@@ -108,11 +108,11 @@ class Features:
         }
         for attempt in range(2):
             if not anchor <= wire.now_ms() < anchor + 60000:
-                raise DemoError("validation", "分钟行情已过期")
+                raise bar_error("bar_rollover")
             rows = self._get(wire.Endpoint.CANDLES, params)
             received = wire.now_ms()
             if not anchor <= received < anchor + 60000:
-                raise DemoError("validation", "分钟行情已过期")
+                raise bar_error("bar_rollover")
             ready = len(rows) == 31 and all(
                 isinstance(r, list)
                 and len(r) == 9

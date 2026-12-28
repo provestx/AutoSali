@@ -6,12 +6,13 @@ from uuid import uuid4
 import psycopg
 
 from .demo_session_journal import LostControl
+from .demo_session_receipts import RECEIPT_CHECKS
 from .okx.account import ACCOUNT_CHECKS
 from .okx.bills import BILL_CHECKS, SUBTYPES, TYPES
 from .okx.demo import DemoError
 from .okx.wire import Endpoint, Rejected
 
-CHECKS = ACCOUNT_CHECKS | BILL_CHECKS
+CHECKS = ACCOUNT_CHECKS | BILL_CHECKS | RECEIPT_CHECKS
 BILL_ENUMS = {"faultBillType": (*TYPES, "unknown"), "faultBillSubType": (*SUBTYPES, "unknown")}
 STAGES = {
     "connect": "连接核验",

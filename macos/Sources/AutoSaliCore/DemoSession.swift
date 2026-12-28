@@ -131,7 +131,7 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
     public let items: [Leg]
     public let limit: Int
     public let verified: Bool
-    public let checkingReceipt: Bool?
+    public let checkingReceipt, independentReview: Bool?
     public let riskNormal, riskBackup, reservedMargin, gross, grossLimit, normalLimit, backupLimit: String
     fileprivate var valid: Bool {
       guard (1...5).contains(limit), items.count <= limit, Set(items.map(\.instId)).count == items.count,
@@ -155,6 +155,13 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
       public let extensions, firstOpenedAt, reviewedAt: Int?
       public let exitAt: Int
       public let covered, reducing: Bool
+      public let receiptReserved: Bool?
+      public let receiptDiagnostic: RunDiagnostic?
+      public var receiptProgress: String? {
+        guard let note = receiptDiagnostic, note.valid, note.faultStage == "receipt" else { return nil }
+        let scope = receiptReserved == true ? "本币风险按原单全额预占" : "等待核对实仓及保护"
+        return instId + " · " + note.summary + " · 第 " + String(note.faultCount) + " 次 · " + scope + " · 按原号自动复核"
+      }
       public let sizeCaps: [String:String]?
       public var capsSummary: String? {
         guard let sizeCaps else { return nil }
@@ -193,6 +200,7 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
     public let scanDone: Int?
     public let scanGaps: [String: Int]?
     private static let categories = ["spec":"两端合约规格不符","zero_volume":"31 分钟窗口含零量分钟", "incomplete":"31 分钟输入不足或未确认",
+      "bar_anchor":"分钟锚点不符", "bar_rollover":"跨分钟过期", "bar_skew":"时差超限", "unconfirmed":"分钟线未确认",
       "discontinuous":"时间缺口", "clock":"时钟或迟到", "transport":"连接中断",
       "rate_limit":"限频", "invalid":"输入异常"]
     public var gapSummary: String? {

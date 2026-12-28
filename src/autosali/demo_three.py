@@ -126,6 +126,10 @@ GAPS = {
     "incomplete": "31 分钟输入不足或尚未收盘确认。",
     "discontinuous": "分钟时间戳缺口、重复或锚点不符。",
     "clock": "读取跨整分钟或时钟异常。",
+    "bar_anchor": "本机与交易所分钟锚点不一致。",
+    "bar_rollover": "跨分钟后原窗口已过期。",
+    "bar_skew": "交易所与本机时差超过一秒。",
+    "unconfirmed": "窗口含未确认的分钟线。",
     "transport": "读取超时或行情连接中断。",
     "rate_limit": "行情接口限频。",
     "invalid": "行情格式或模型输入不符。",
@@ -137,6 +141,9 @@ def diagnose(rows, t, exc):
 
     if isinstance(exc, DemoError) and str(exc) == MISMATCH:
         return "spec"
+    check = getattr(exc, "diagnostic", None)
+    if check in ("bar_anchor", "bar_skew", "bar_rollover"):
+        return check
     kind = getattr(exc, "kind", None)
     if kind in ("network", "timeout"):
         return "transport"
@@ -153,7 +160,7 @@ def diagnose(rows, t, exc):
             if not isinstance(r, list) or len(r) != 9:
                 return "invalid"
             if r[8] != "1":
-                return "incomplete"
+                return "unconfirmed" if r[8] == "0" else "invalid"
             if timestamp(r[0]) != t - (i + 1) * BAR:
                 return "discontinuous"
             o, h, l, c = [number(x, positive=True) for x in r[1:5]]
@@ -164,7 +171,7 @@ def diagnose(rows, t, exc):
         if any(number(r[5]) == 0 for r in rows):
             return "zero_volume"
         if now_ms() >= t + BAR:
-            return "clock"
+            return "bar_rollover"
     except (Rejected, TypeError, ArithmeticError):
         pass
     return "invalid"

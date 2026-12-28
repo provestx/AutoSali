@@ -1562,3 +1562,164 @@ def test_public_feature_isolation(pg_db, venues, clock, tmp_path, monkeypatch, c
         session.tick()
         assert session.tick()["state"] == "ended"
         assert len(venues.posts) == 2 and venues.posts[1][1]["reduceOnly"]
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize("five", [True])
+@pytest.mark.parametrize(
+    "case",
+    ["both", "parallel", "unsafe", "pause", "restart", "clock", "identity", "missing", "stamp"],
+)
+def test_receipt_scope(pg_db, venues, clock, tmp_path, multi_catalog, monkeypatch, five, case):
+    identity = multi_catalog(3, 5)
+    venues.products = venues.products[: 2 if case in ("parallel", "unsafe") else 1]
+    original = venues.data["trade/fills"]
+    delayed = {BTC, ETH}
+
+    def fills(request):
+        q = request.url.params
+        if q["instId"] in delayed:
+            if case == "identity":
+                return response([dict(venues.executions[q["ordId"]], side="sell")])
+            if case == "clock":
+                return response([dict(venues.executions[q["ordId"]], fillTime=str(clock[0] + 50))])
+            return response([])
+        return original(request)
+
+    venues.data["trade/fills"] = fills
+    original_order = venues.data["trade/order"]
+    if case in ("missing", "stamp"):
+
+        def late_order(req):
+            if req.url.params["instId"] in delayed:
+                if case == "missing":
+                    return response([])
+                return response([dict(venues.orders[req.url.params["clOrdId"]], uTime="")])
+            return original_order(req)
+
+        venues.data["trade/order"] = late_order
+    with closing(DemoSession(pg_db[0], KEYS, home=tmp_path)) as s:
+        s.connect()
+        s.three_minute(Event(), identity=identity, rolling=True)
+        assert len(venues.posts) == 1
+        clock[0] += 1000
+        if case == "unsafe":
+            venues.protection.clear()
+        v = s.tick()
+        assert v["pending"] and not v["fills"]
+        if case == "identity":
+            assert v["reviewRequired"]
+            delayed.clear()
+            assert s.tick()["reviewRequired"] and len(venues.posts) == 1
+            return
+        assert not v["reviewRequired"]
+        if case == "unsafe":
+            assert len(venues.posts) == 1 and not v["portfolio"]["checkingReceipt"]
+            return
+        if case in ("missing", "stamp"):
+            note = v["portfolio"]["items"][0]["receiptDiagnostic"]
+            assert note["faultKind"] == ("not_found" if case == "missing" else "validation")
+        elif case == "clock":
+            assert (
+                v["portfolio"]["items"][0]["receiptDiagnostic"]["faultCheck"] == "receipt_fill_time"
+            )
+        else:
+            assert v["portfolio"]["checkingReceipt"], v["portfolio"]
+        if case == "parallel":
+            assert len(venues.posts) == 2 and len(venues.positions) == 2
+            assert all(x["receiptReserved"] for x in s.tick()["portfolio"]["items"])
+            delayed.remove(ETH)
+            one = s.tick()
+            assert one["pending"] and len(one["fills"]) == 1
+            assert [x["instId"] for x in one["portfolio"]["items"] if x["receiptReserved"]] == [BTC]
+        if case == "pause":
+            s.pause()
+            delayed.clear()
+            assert s.tick()["state"] == "paused" and len(venues.posts) == 1
+            return
+        if case == "restart":
+            s.close()
+            delayed.clear()
+            with closing(DemoSession(pg_db[0], KEYS, home=tmp_path)) as other:
+                other.connect()
+                assert other.tick()["state"] != "running" and len(venues.posts) == 1
+            return
+        delayed.clear()
+        clock[0] += 3000
+        v = s.tick()
+        assert v["portfolio"]["verified"] and not v["reviewRequired"] and not v["pending"], v
+        n = len(venues.posts)
+        clock[0] += three.STEP
+        v = s.tick()
+        assert all(r["extensions"] == 1 for r in v["portfolio"]["items"])
+        assert len(venues.posts) == n
+        monkeypatch.setattr(three, "score", lambda *_: (0.50, 0))
+        clock[0] += three.STEP
+        v = s.tick()
+        assert len(venues.posts) == 2 * n and v["pending"]
+        delayed.update({BTC, ETH})
+        clock[0] += 1000
+        v = s.tick()
+        assert v["pending"] and not v["reviewRequired"]
+        delayed.clear()
+        clock[0] += 4000
+        v = s.tick()
+        assert not v["pending"] and not v["reviewRequired"] and not v["portfolio"]["items"]
+        assert v["state"] == "running" and v["portfolio"]["limit"] == 5
+        assert len([x for x in records(pg_db[0]) if x["kind"] == "fill"]) == 2 * n
+        assert (
+            len(
+                [
+                    x
+                    for x in records(pg_db[0])
+                    if x.get("faultStage") == "receipt" and x.get("faultRecovered")
+                ]
+            )
+            == 2 * n
+        )
+        monkeypatch.setattr(three, "score", lambda *_: (0.6, 0.7))
+        clock[0] += three.STEP
+        assert s.tick()["pending"] and len(venues.posts) == 2 * n + 1
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize("case", ["rollover", "edge", "unconfirmed", "skew"])
+def test_minute_retry_scope(pg_db, venues, clock, tmp_path, monkeypatch, case):
+    venues.products = venues.products[:1]
+    origin = DemoAPI.research_minutes
+    attempts = []
+
+    def read(api, symbol, anchor):
+        attempts.append(anchor)
+        rows, received = origin(api, symbol, anchor)
+        if case == "rollover" and len(attempts) == 1:
+            clock[0] = anchor + three.BAR + 100
+            raise adapter.bar_error("bar_rollover")
+        if case == "skew":
+            raise adapter.bar_error("bar_skew")
+        if case == "unconfirmed":
+            rows[0][8] = "0"
+        return rows, received
+
+    monkeypatch.setattr(DemoAPI, "research_minutes", read)
+    if case == "edge":
+        clock[0] = clock[0] // three.BAR * three.BAR + 59900
+    with closing(DemoSession(pg_db[0], KEYS, home=tmp_path)) as s:
+        s.connect()
+        first = s.three_minute(Event())
+        assert not venues.posts
+        if case == "skew":
+            assert first["threeScan"]["scanGaps"] == {"bar_skew": 1}
+            assert first["fault"]["faultCheck"] == "bar_skew"
+            return
+        assert first["threeScan"]["scanVisited"] == 0
+        clock[0] += 2000
+        v = s.tick()
+        if case == "unconfirmed":
+            assert v["threeScan"]["scanGaps"] == {"unconfirmed": 1}
+            s.tick()
+            assert len(attempts) == 2 and not venues.posts
+        else:
+            assert len(attempts) == (1 if case == "edge" else 2)
+            assert attempts[-1] == clock[0] // three.BAR * three.BAR
+            assert v["threeScan"]["scanPredicted"] == len(venues.posts) == 1

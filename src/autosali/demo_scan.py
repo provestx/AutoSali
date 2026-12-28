@@ -134,6 +134,7 @@ class Scan:
     entered: int = 0
     waiting: list = field(default_factory=list)
     gaps: dict = field(default_factory=dict)
+    retried: set = field(default_factory=set)
     refused: int = 0
     reused: int = 0
     done: int | None = None
