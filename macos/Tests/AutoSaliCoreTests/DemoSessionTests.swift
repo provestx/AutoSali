@@ -501,11 +501,16 @@ extension DemoSessionTests {
 extension DemoSessionTests {
   func testV2SelectionAndConsent() throws {
     let revision = String(repeating: "a", count: 32)
-    let digest = "604c3aaf44cfe3abc8630ab276c3db08ebfa0791fca7007a8a88dd3f550591e8"
+    try verifyChoice("explore", 52, 0, "604c3aaf44cfe3abc8630ab276c3db08ebfa0791fca7007a8a88dd3f550591e8", revision)
+    try verifyChoice("balanced", 54, 5, "a25751857351f9387b6b63b252d703a2ce6f7827b0e5e206d2065b48fd9d962c", revision)
+    try verifyChoice("conservative", 55, 10, "970b97057d959bb384a1bb7bacf7597e3f43f006ae5ed716beab72bb92a556f5", revision)
+  }
+
+  private func verifyChoice(_ name: String, _ p: Int, _ floor: Int, _ digest: String, _ revision: String) throws {
     let rule: [String: Any] = [
-      "id": "explore", "version": "2.0.0", "engine": "autosali.direction.3m.v2",
+      "id": name, "version": "2.0.0", "engine": "autosali.direction.3m.v2",
       "minApp": "0.5.14", "maxAppExclusive": "0.6.0", "horizonSeconds": 180,
-      "longPercent": 52, "shortPercent": 48, "floorBps": 0, "comparisonBps": 10, "maxPositions": 3
+      "longPercent": p, "shortPercent": 100 - p, "floorBps": floor, "comparisonBps": 10, "maxPositions": 3
     ]
     let row: [String: Any] = [
       "digest": digest, "rule": rule, "installed": true, "compatible": true,
@@ -539,8 +544,13 @@ extension DemoSessionTests {
       controls.prepare(.three, at: time, modelReady: true)
       let proposal = try XCTUnwrap(controls.confirming)
       XCTAssertEqual(proposal.strategy?.capacity, limit)
+      XCTAssertEqual(proposal.strategy?.allocation, plan.label + " · 最多 \(limit) 币")
+      XCTAssertEqual(proposal.strategy?.fingerprint, "策略摘要 " + String(digest.prefix(12)))
+      XCTAssertEqual(proposal.strategy?.rule.version, "2.0.0")
       let cmd = try XCTUnwrap(controls.confirm(proposal, at: time, modelReady: true))
       let body = try XCTUnwrap(JSONSerialization.jsonObject(with: cmd.encode(revision: revision)) as? [String: Any])
+      XCTAssertEqual(body["strategyVersion"] as? String, "2.0.0")
+      XCTAssertEqual(body["strategyId"] as? String, name)
       XCTAssertEqual(body["strategyLimit"] as? Int, limit)
       XCTAssertEqual(body["strategySha256"] as? String, digest)
       XCTAssertEqual(body["contract"] as? String, DemoSessionStatus.multiContract)

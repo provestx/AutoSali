@@ -184,7 +184,8 @@
           }
         }
         Text(row.rule.thresholds).monospacedDigit()
-        Text(row.rule.scope).font(.caption.bold()).foregroundStyle(Style.teal)
+        Text(row.rule.scope + " · 摘要 " + String(row.digest.prefix(12)))
+          .font(.caption.bold()).foregroundStyle(Style.teal).help(row.digest)
         Text("\(row.source)  ·  \(row.installed ? "已安装" : "未安装")  ·  \(row.rule.horizonSeconds) 秒")
           .foregroundStyle(.secondary).font(.callout)
         DisclosureGroup("版本与校验信息") {

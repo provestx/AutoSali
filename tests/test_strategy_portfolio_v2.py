@@ -75,6 +75,8 @@ def test_signed_upgrade_and_hot_refresh(tmp_path, monkeypatch):
             identity={**lib.FrozenStrategy(lib.EXPLORE).identity, "strategyLimit": 3}, **lib.GATE
         )
     for rule in PRESETS:
+        with pytest.raises(Rejected):
+            store.freeze(identity=lib.FrozenStrategy(rule, 1).identity, **lib.GATE)
         fresh = store.execute(lib.action("install", fresh, rule))
         fresh = store.execute(lib.action("select", fresh, rule))
         for limit in (1, 2, 3):

@@ -700,6 +700,7 @@ public struct DemoSessionControls: Sendable {
     fileprivate let status: DemoSessionStatus
     public let strategy: RunStrategy?
     public var exitsOnly: Bool { status.resumeExits == true }
+    public var exitStrategy: RunStrategy? { exitsOnly ? status.strategy : nil }
   }
 
   public enum Mode: String, CaseIterable, Sendable {

@@ -235,6 +235,8 @@
             .accessibilityIdentifier("strategy.use")
             if model.demo.useCatalog {
               if let pick = model.demo.nextStrategy {
+                Text(pick.fingerprint).font(.caption.monospaced()).help(pick.digest)
+                  .accessibilityIdentifier("strategy.previewDigest")
                 Text(pick.rule.thresholds).foregroundStyle(.secondary)
                 if pick.rule.multi {
                   Picker("本场最多持有", selection: $model.demo.positionLimit) {
@@ -299,6 +301,10 @@
           } else if let name = status?.model {
             Tag(name: name + " · 24 小时", tint: Style.violet)
           }
+        }
+        if let frozen = status?.strategy {
+          Text(frozen.fingerprint).font(.caption.monospaced()).help(frozen.digest)
+            .accessibilityIdentifier("strategy.runDigest")
         }
         if let start = status?.startedAt {
           Text(
@@ -506,7 +512,13 @@
       case .three:
         if proposal.exitsOnly {
           title = "只恢复原模拟组合收尾？"
-          detail = "核对各币在途回执和实仓，保护不足、止损触发或目标到期时只减本会话余仓。不再开仓。"
+          let scope: String
+          if let frozen = proposal.exitStrategy {
+            scope = "\(frozen.allocation) · \(frozen.fingerprint)。"
+          } else {
+            scope = ""
+          }
+          detail = scope + "核对各币在途回执和实仓，保护不足、止损触发或目标到期时只减本会话余仓。不再开仓。"
           button = "恢复收尾"
           break
         }

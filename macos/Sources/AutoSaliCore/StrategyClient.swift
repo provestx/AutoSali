@@ -5,6 +5,7 @@ public struct RunStrategy: Decodable, Sendable, Equatable {
   public let digest: String
   public private(set) var limit: Int?
   public var capacity: Int { limit ?? 1 }
+  public var fingerprint: String { "策略摘要 " + String(digest.prefix(12)) }
   public var allocation: String { "\(label) · 最多 \(capacity) 币" }
   func selecting(_ positions: Int) -> Self {
     var chosen = self
@@ -87,7 +88,9 @@ public struct StrategyState: Decodable, Sendable {
   public let selected, previous: String?
   public let rows: [StrategyEntry]
 
-  public var choice: StrategyEntry? { rows.first { $0.digest == selected } }
+  public var choice: StrategyEntry? {
+    rows.first { $0.digest == selected && $0.installed && $0.compatible }
+  }
   public var available: Int { rows.filter { !$0.installed && $0.compatible }.count }
 
   public func confirmation(_ action: StrategyRequest.Action, row: StrategyEntry) throws

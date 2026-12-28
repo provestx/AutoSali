@@ -679,7 +679,8 @@ def multi_catalog(catalog, monkeypatch):
 
 
 @pytest.mark.postgres
-@pytest.mark.parametrize(("preset", "limit"), [(0, 1), (1, 2), (2, 3)])
+@pytest.mark.parametrize("preset", [0, 1, 2])
+@pytest.mark.parametrize("limit", [1, 2, 3])
 async def test_finder_multi_plan(
     pg_db, venues, clock, monkeypatch, tmp_path, keychain, multi_catalog, preset, limit
 ):
@@ -687,11 +688,12 @@ async def test_finder_multi_plan(
         demo.DemoController, "_official", staticmethod(lambda v: v["source"] == "fixture")
     )
     monkeypatch.setattr(demo, "PERIOD", 0.1)
-    strength = [(0.56, 11), (0.54, 6), (0.53, 0.1)][preset]
+    # 两侧到 0.5 的距离须相同，否则按 16 位概率排序会优先选择多个多头。
+    strength = [(0.5625, 11), (0.54, 6), (0.53, 0.1)][preset]
 
     def scores(_model, _t, c, _v):
         p, r = strength
-        return (round(1 - p, 2), -r) if c[0] == "99.5" else (p, r)
+        return (round(1 - p, 4), -r) if c[0] == "99.5" else (p, r)
 
     monkeypatch.setattr(three, "score", scores)
     identity = multi_catalog(preset, limit)
@@ -718,6 +720,9 @@ async def test_finder_multi_plan(
                 if not live["pending"] and len(live["account"]["positions"]) == limit:
                     break
                 await asyncio.sleep(0.03)
+        assert live["strategy"]["rule"]["version"] == identity["strategyVersion"] == "2.0.0"
+        assert live["strategy"]["rule"]["id"] == identity["strategyId"]
+        assert live["strategy"]["rule"]["maxPositions"] == 3
         assert live["strategy"]["limit"] == live["portfolio"]["limit"] == limit
         assert live["strategy"]["digest"] == identity["strategySha256"]
         assert len(venues.posts) == len({o["instId"] for _, o in venues.posts}) == limit
@@ -744,6 +749,9 @@ async def test_finder_multi_plan(
         if preset > 0:
             assert all(e["comparisonSide"] == "flat" for e in predictions)
         assert len([e for e in events if e["kind"] == "fill"]) == limit * 2
+        assert any(
+            e.get("ruleVersion") == strategy.MULTI_RULE and e["kind"] == "session" for e in events
+        )
         for row in events:
             if row["kind"] in ("order", "fill") or "strategySha256" in row:
                 assert strategy.from_fields(row).identity == identity
