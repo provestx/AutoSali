@@ -111,7 +111,11 @@ def catalog(obj):
 def verify_pack(raw, rule):
     require(rule.compatible, "此策略不适用于当前软件")
     require(len(raw) == rule.entry()["bytes"] and sha(raw) == rule.digest, CHANGED)
-    require(Rule.parse(decode(raw)) == rule, CHANGED)
+    from .portfolio import checked_entry
+
+    require(
+        checked_entry({"rule": decode(raw), "digest": sha(raw), "bytes": len(raw)}) == rule, CHANGED
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -119,10 +123,28 @@ class FrozenStrategy:
     """由会话持有，评估时不再读取策略目录、偏好或网络。"""
 
     rule: Rule
+    positions: int = 1
+
+    def __post_init__(self):
+        from .portfolio import Selection
+
+        if self.rule.schema == PACK:
+            Rule.checked(self.rule.entry())
+            number(self.positions, 1, 1)
+        else:
+            Selection(self.rule, self.positions)
+
+    @property
+    def view(self):
+        return {
+            **self.rule.entry(),
+            **({"limit": self.positions} if self.rule.schema != PACK else {}),
+        }
 
     @property
     def identity(self):
         return {
+            **({"strategyLimit": self.positions} if self.rule.schema != PACK else {}),
             "strategyId": self.rule.id,
             "strategyVersion": self.rule.version,
             "strategySha256": self.rule.digest,

@@ -34,3 +34,96 @@ def test_separate_strategy_versions():
     ):
         with pytest.raises(Rejected):
             check_v2({**index, "entries": [*index["entries"][:-1], bad.entry()]})
+
+
+def signed_channel(git, revision=2):
+    from dataclasses import asdict
+
+    from test_strategy_library import encode, sha, source
+
+    git.release(RULES, revision)
+    payload = encode(
+        {
+            "schema": INDEX_V2,
+            "revision": revision,
+            "entries": [r.entry() for r in (*RULES, *PRESETS)],
+        }
+    )
+    git.record["commit"]["commit"]["message"] += "\nAutoSali-Strategies-V2-SHA256: " + sha(payload)
+    base = source._base(git.record["commit"]["sha"], multi=True)
+    git.files[base + "/manifest.json"] = payload
+    for r in PRESETS:
+        git.files[f"{base}/{r.id}/{r.version}.json"] = encode(asdict(r))
+    return base
+
+
+def test_signed_upgrade_and_hot_refresh(tmp_path, monkeypatch):
+    import test_strategy_library as lib
+
+    git = lib.GitHub()
+    monkeypatch.setattr(lib.source.httpx, "stream", git.stream)
+    store = lib.StrategyLibrary(tmp_path)
+    first = store.execute({"op": "check"})
+    old = store.execute(lib.action("install", first, lib.EXPLORE))
+    store.execute(lib.action("select", old, lib.EXPLORE))
+    prior = (tmp_path / "strategies/library.json").read_bytes()
+    signed_channel(git)
+    fresh = store.execute({"op": "check"})
+    assert len(fresh["rows"]) == 6 and fresh["selected"] == lib.EXPLORE.digest
+    with pytest.raises(Rejected):
+        store.freeze(
+            identity={**lib.FrozenStrategy(lib.EXPLORE).identity, "strategyLimit": 3}, **lib.GATE
+        )
+    for rule in PRESETS:
+        fresh = store.execute(lib.action("install", fresh, rule))
+        fresh = store.execute(lib.action("select", fresh, rule))
+        for limit in (1, 2, 3):
+            chosen = lib.FrozenStrategy(rule, limit)
+            assert store.freeze(identity=chosen.identity, **lib.GATE) == chosen
+        with pytest.raises(Rejected):
+            store.freeze(
+                identity={k: v for k, v in chosen.identity.items() if k != "strategyLimit"},
+                **lib.GATE,
+            )
+    signed_channel(git, 3)
+    refreshed = store.execute({"op": "check"})
+    store.execute(lib.action("rollback", refreshed, PRESETS[1]))
+    assert chosen.rule == PRESETS[2] and chosen.positions == 3
+    assert (tmp_path / "strategies/library.json").read_bytes() == prior
+
+
+@pytest.mark.parametrize(
+    "failure", ["unsigned", "wrong_pin", "duplicate", "substitution", "damaged", "wrong_engine"]
+)
+def test_invalid_portfolio_publication(tmp_path, monkeypatch, failure):
+    import test_strategy_library as lib
+
+    git = lib.GitHub()
+    monkeypatch.setattr(lib.source.httpx, "stream", git.stream)
+    base = signed_channel(git)
+    body = git.record["commit"]["commit"]
+    store = lib.StrategyLibrary(tmp_path)
+    if failure == "unsigned":
+        body["verification"]["verified"] = False
+    elif failure == "duplicate":
+        body["message"] += "\n" + body["message"].splitlines()[-1]
+    elif failure == "wrong_pin":
+        git.files[base + "/manifest.json"] += b" "
+    elif failure == "wrong_engine":
+        data = git.files[base + "/manifest.json"].replace(b"direction.3m.v2", b"direction.3m.v1")
+        git.files[base + "/manifest.json"] = data
+        body["message"] = body["message"][:-64] + lib.sha(data)
+    else:
+        state = store.execute({"op": "check"})
+        path = base + "/explore/2.0.0.json"
+        git.files[path] = (
+            git.files[base + "/balanced/2.0.0.json"]
+            if failure == "substitution"
+            else git.files[path][:-1]
+        )
+        with pytest.raises(Rejected):
+            store.execute(lib.action("install", state, PRESETS[2]))
+        assert state == store.execute({"op": "status"})
+        return
+    with pytest.raises(Rejected):
+        store.execute({"op": "check"})

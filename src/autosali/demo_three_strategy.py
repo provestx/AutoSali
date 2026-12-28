@@ -46,14 +46,24 @@ CATALOG = sha(
 )
 
 
+MULTI_RULE = "autosali.3m.catalog.v2"
+MULTI = sha(
+    (MULTI_RULE + "/" + CONTRACT + "/autosali.direction.3m.v2/limit1-3/explicit-digest").encode()
+)
+CATALOGS = (CATALOG, MULTI)
+
+
+def execution(frozen):
+    return MULTI if frozen.rule.maxPositions == 3 else CATALOG
+
+
 def frozen_fields(frozen):
     rule = frozen.rule
     return dict(
-        **frozen.identity,
+        **{"strategyLimit": frozen.positions, **frozen.identity},
         strategyLong=rule.longPercent,
         strategyShort=rule.shortPercent,
         strategyFloor=rule.floorBps,
-        strategyLimit=rule.maxPositions,
         strategyMin=rule.minApp,
         strategyMax=rule.maxAppExclusive,
     )
@@ -61,22 +71,25 @@ def frozen_fields(frozen):
 
 def from_fields(row):
     from .strategies.contract import ENGINE, PACK, FrozenStrategy, Rule, require
+    from .strategies.portfolio import ENGINE_V2, PACK_V2, PRESETS
 
-    rule = Rule.parse(
-        {
-            "schema": PACK,
-            "id": row["strategyId"],
-            "version": row["strategyVersion"],
-            "engine": ENGINE,
-            "minApp": row["strategyMin"],
-            "maxAppExclusive": row["strategyMax"],
-            "horizonSeconds": 180,
-            "longPercent": row["strategyLong"],
-            "shortPercent": row["strategyShort"],
-            "floorBps": row["strategyFloor"],
-            "comparisonBps": 10,
-            "maxPositions": row["strategyLimit"],
-        }
+    multi = any(row["strategySha256"] == p.digest for p in PRESETS)
+    if "experimentSha256" in row:
+        multi = row["experimentSha256"] == MULTI
+        require(row["experimentSha256"] in CATALOGS, "策略用途不符")
+    rule = Rule(
+        schema=PACK_V2 if multi else PACK,
+        id=row["strategyId"],
+        version=row["strategyVersion"],
+        engine=ENGINE_V2 if multi else ENGINE,
+        minApp=row["strategyMin"],
+        maxAppExclusive=row["strategyMax"],
+        horizonSeconds=180,
+        longPercent=row["strategyLong"],
+        shortPercent=row["strategyShort"],
+        floorBps=row["strategyFloor"],
+        comparisonBps=10,
+        maxPositions=3 if multi else 1,
     )
     require(rule.digest == row["strategySha256"], "策略摘要不一致")
-    return FrozenStrategy(rule)
+    return FrozenStrategy(rule, row["strategyLimit"])

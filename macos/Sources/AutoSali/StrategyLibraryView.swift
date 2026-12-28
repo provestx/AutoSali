@@ -80,7 +80,7 @@
             .buttonStyle(.borderedProminent)
             .accessibilityIdentifier("strategy.check")
         }.padding(12).background(Style.teal.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
-        Text("选择只影响下次新会话。启动前勾选使用策略库并单独确认，原场次始终沿用原策略。")
+        Text("选择 2.0.0 后，回到启动区勾选「使用策略库」并选择本场币种上限。已启动的场次不变。")
           .font(.callout).foregroundStyle(.secondary)
         if !desk.notice.isEmpty {
           Text(desk.notice).foregroundStyle(desk.failed ? Style.loss : Style.teal)
@@ -89,14 +89,21 @@
         if let state = desk.state {
           Text("AutoSali \(state.app)   ·   " + (state.revision.map { "策略目录 v\($0)" } ?? "本机策略库"))
             .font(.caption).foregroundStyle(.secondary)
-          section("本机策略", rows: state.rows.filter { $0.installed }, state: state)
-          section("可安装", rows: state.rows.filter { !$0.installed && $0.compatible }, state: state)
+          let current = state.rows.filter { $0.rule.multi && $0.compatible }
+          let legacy = state.rows.filter { !$0.rule.multi && $0.compatible }
+          if current.isEmpty {
+            Text("检查新策略可获取支持多币的 2.0.0 规则。").font(.callout)
+            section("单仓策略", rows: legacy, state: state)
+          } else {
+            section("组合策略 · 启动前可选 1–3 币", rows: current, state: state)
+            DisclosureGroup("旧版单仓与回退") { section("单仓策略", rows: legacy, state: state) }
+          }
           section("暂不兼容", rows: state.rows.filter { !$0.installed && !$0.compatible }, state: state)
         }
         Divider()
         Label("费用与组合约束", systemImage: "shield.lefthalf.filled").font(.headline)
         Text("双边费用对照 10 bp，不含价差、滑点或资金费。低于费用仍可能出现实验信号。").font(.callout)
-        Text("最多 1 个净仓，逐仓、最小张数、不加仓。正常 / 兜底风险上限为单币 0.5% / 1%，组合 2.5% / 5%。原有风控与熔断优先。")
+        Text("每币一个净仓，逐仓、最小张数、不加仓。正常 / 兜底风险上限为单币 0.5% / 1%，组合 2.5% / 5%。原有风控与熔断优先。")
           .font(.callout).foregroundStyle(.secondary)
       }
       .disabled(desk.busy)
@@ -116,6 +123,7 @@
           Text(approval.verb + " · " + row.label).font(.title2.bold())
           Text(row.source).foregroundStyle(.secondary)
           Text(row.rule.thresholds)
+          Text(row.rule.scope)
           Text("SHA-256 " + row.digest).font(.system(.caption, design: .monospaced))
             .textSelection(.enabled)
           Text(
@@ -176,6 +184,7 @@
           }
         }
         Text(row.rule.thresholds).monospacedDigit()
+        Text(row.rule.scope).font(.caption.bold()).foregroundStyle(Style.teal)
         Text("\(row.source)  ·  \(row.installed ? "已安装" : "未安装")  ·  \(row.rule.horizonSeconds) 秒")
           .foregroundStyle(.secondary).font(.callout)
         DisclosureGroup("版本与校验信息") {

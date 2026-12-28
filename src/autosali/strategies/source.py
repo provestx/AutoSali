@@ -10,6 +10,7 @@ from autosali.updates.delivery import verified_commit
 from autosali.updates.payload import decode, require, sha
 
 from .contract import MAX_INDEX, MAX_PACK, catalog, matches, verify_pack
+from .portfolio import PACK_V2, PIN_V2, ROOT_V2, check_v2
 
 REPO = "provestx/AutoSali"
 BRANCH = "strategy-catalog"
@@ -45,9 +46,9 @@ def _get(url, limit):
         raise Rejected(ERROR) from None
 
 
-def _base(commit):
+def _base(commit, *, multi=False):
     matches(commit, "[0-9a-f]{40}")
-    return f"https://raw.githubusercontent.com/{REPO}/{commit}/{ROOT}"
+    return f"https://raw.githubusercontent.com/{REPO}/{commit}/{ROOT_V2 if multi else ROOT}"
 
 
 def check():
@@ -57,13 +58,17 @@ def check():
     body = record["commit"]["commit"]["message"]
     pins = re.findall(r"^AutoSali-Strategies-SHA256: ([0-9a-f]{64})$", body, re.MULTILINE)
     require(len(pins) == 1, "策略发布签名中缺少唯一目录摘要")
-    raw = _get(_base(commit) + "/manifest.json", MAX_INDEX)
+    multi = PIN_V2 in body
+    if multi:
+        pins = re.findall(r"^AutoSali-Strategies-V2-SHA256: ([0-9a-f]{64})$", body, re.MULTILINE)
+        require(len(pins) == 1 and body.count(PIN_V2) == 1, "组合目录签名缺失或重复")
+    raw = _get(_base(commit, multi=multi) + "/manifest.json", MAX_INDEX)
     require(sha(raw) == pins[0], "策略目录与签名摘要不一致")
     index = decode(raw)
-    catalog(index)
+    (check_v2 if multi else catalog)(index)
     return {"commit": commit, "manifest": index}
 
 
 def download(commit, rule):
     path = f"{rule.id}/{rule.version}.json"
-    verify_pack(_get(f"{_base(commit)}/{path}", MAX_PACK), rule)
+    verify_pack(_get(f"{_base(commit, multi=rule.schema == PACK_V2)}/{path}", MAX_PACK), rule)

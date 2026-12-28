@@ -255,9 +255,13 @@ class DemoSession:
             if self._strategy:
                 item.update(exploration.frozen_fields(self._strategy))
                 if "experimentSha256" in item:
-                    item["experimentSha256"] = exploration.CATALOG
+                    item["experimentSha256"] = exploration.execution(self._strategy)
                 if item["kind"] == "session":
-                    item["ruleVersion"] = exploration.CATALOG_RULE
+                    item["ruleVersion"] = (
+                        exploration.MULTI_RULE
+                        if exploration.execution(self._strategy) == exploration.MULTI
+                        else exploration.CATALOG_RULE
+                    )
             if self._view.get("unifiedBuild") and (
                 item["kind"] == "session" or "modelSha256" in item
             ):
@@ -519,7 +523,7 @@ class DemoSession:
 
     @property
     def _capacity(self):
-        return self._strategy.rule.maxPositions if self._strategy else portfolio.MAX_COINS
+        return self._strategy.positions if self._strategy else portfolio.MAX_COINS
 
     def _freeze(self, identity):
         from .strategies.library import StrategyLibrary
@@ -572,7 +576,7 @@ class DemoSession:
             if not resume:
                 self._review = False
             if frozen:
-                self._view["strategy"] = frozen.rule.entry()
+                self._view["strategy"] = frozen.view
                 self._state["strategyRecord"] = {
                     "startedAt": self._view["startedAt"],
                     "strategy": frozen.identity,
@@ -704,7 +708,7 @@ class DemoSession:
                 if self._strategy:
                     row.update(
                         **exploration.frozen_fields(self._strategy),
-                        experimentSha256=exploration.CATALOG,
+                        experimentSha256=exploration.execution(self._strategy),
                     )
                 row.update(market.shadows(r, Decimal(row["spreadBps"])))
                 if row["side"] == "flat":
@@ -1099,7 +1103,7 @@ class DemoSession:
                     if model is not None or previous.get("bookContract") != exploration.CONTRACT:
                         raise Rejected(portfolio.UNVERIFIED)
                     restored = self._journal.resume_flat(
-                        (exploration.CONTRACT, exploration.CATALOG),
+                        (exploration.CONTRACT, *exploration.CATALOGS),
                         three.MODEL,
                         now_ms(),
                         portfolio=True,
@@ -1111,6 +1115,13 @@ class DemoSession:
                     if model is not None:
                         raise Rejected("原场次正在收尾，只可验证连接。")
                     restored = self._journal.resume_closing(now_ms())
+                    if previous.get("strategyRecord"):
+                        restored = self._journal.resume_flat(
+                            exploration.CATALOGS, three.MODEL, now_ms(), portfolio=True
+                        )
+                        if not restored:
+                            raise Rejected("原组合收尾记录未核实")
+                        restored.update(experiment=False, threeMinute=True)
                     self._closing.set()
                     if not self._outstanding() and not any(
                         previous.get(k) for k in ("openOrders", "hasPosition")
@@ -1136,24 +1147,31 @@ class DemoSession:
                         restored["nextTargetAt"] = xp.target(now_ms())
                     else:
                         restored = self._journal.resume_flat(
-                            (exploration.CONTRACT, exploration.CATALOG), three.MODEL, now_ms()
+                            (exploration.CONTRACT, *exploration.CATALOGS), three.MODEL, now_ms()
                         )
                         if restored:
                             restored.update(experiment=False, threeMinute=True)
                 if restored.get("threeMinute"):
-                    from .strategies.contract import FrozenStrategy, Rule
+                    from .strategies.contract import FrozenStrategy
+                    from .strategies.portfolio import checked_entry
 
                     contract = restored.pop("runContract")
                     digest = restored.pop("runStrategy")
+                    limit = restored.pop("runLimit")
                     record = self._state.get("strategyRecord")
-                    if contract == exploration.CATALOG:
+                    if contract in exploration.CATALOGS:
                         if not record or record["startedAt"] != restored["startedAt"]:
                             raise Rejected("原策略记录缺失")
-                        frozen = FrozenStrategy(Rule.checked(record["entry"]))
+                        frozen = FrozenStrategy(checked_entry(record["entry"]), limit)
+                        if (
+                            exploration.execution(frozen) != contract
+                            or len(self._state.get("book", {})) > frozen.positions
+                        ):
+                            raise Rejected("原组合授权不一致")
                         if frozen.identity != record["strategy"] or frozen.rule.digest != digest:
                             raise Rejected("原策略记录不一致")
                         self._strategy = frozen
-                        restored["strategy"] = frozen.rule.entry()
+                        restored["strategy"] = frozen.view
                     elif record or digest:
                         raise Rejected("原策略契约冲突")
                 else:

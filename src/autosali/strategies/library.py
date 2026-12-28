@@ -17,14 +17,16 @@ from .contract import (
     CHANGED,
     INVALID,
     FrozenStrategy,
-    catalog,
     encode,
     fields,
     matches,
     semver,
 )
+from .portfolio import INDEX_V2
+from .portfolio import directory as catalog
 
 FILE = "library.json"
+PORTFOLIO_FILE = "library-v2.json"
 MAX_STATE = 65536
 STORAGE = "策略库损坏或目录权限异常，已停止操作"
 CONFIRM = "请重新核对并单独确认策略"
@@ -71,7 +73,8 @@ def _commit(folder, state):
             f.write(raw)
             f.flush()
             os.fsync(f.fileno())
-            os.replace(temp, folder / FILE)
+            index = (state["release"] or {}).get("manifest", {})
+            os.replace(temp, folder / (PORTFOLIO_FILE if index.get("schema") == INDEX_V2 else FILE))
         finally:
             temp.unlink(missing_ok=True)
 
@@ -137,7 +140,13 @@ class StrategyLibrary:
         fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         try:
             fcntl.flock(fd, fcntl.LOCK_EX)
-            state = _load(folder / FILE)
+            # v2 另存快照，回退旧软件时原 v1 仍可读。
+            multi = folder / PORTFOLIO_FILE
+            state = _load(multi if os.path.lexists(multi) else folder / FILE)
+            if os.path.lexists(multi):
+                require(
+                    (state["release"] or {}).get("manifest", {}).get("schema") == INDEX_V2, STORAGE
+                )
             rules = _rules(state)
             yield folder, state, rules
         finally:
@@ -238,12 +247,14 @@ class StrategyLibrary:
             )
         else:
             require(view["startedAt"] is None, CONFIRM)
-        fields(identity, "strategyId", "strategyVersion", "strategySha256")
+        require(type(identity) is dict, CONFIRM)
+        extra = ["strategyLimit"] if "strategyLimit" in identity else []
+        fields(identity, "strategyId", "strategyVersion", "strategySha256", *extra)
         digest = identity["strategySha256"]
         matches(digest, "[0-9a-f]{64}")
         with self._locked() as (_, state, rules):
             require(resume_record is not None or digest == state["selected"], CONFIRM)
             require(digest == BASELINE.digest or digest in state["installed"], CHANGED)
-            frozen = FrozenStrategy(rules[digest])
+            frozen = FrozenStrategy(rules[digest], identity.get("strategyLimit", 1))
             require(frozen.rule.compatible and frozen.identity == identity, CHANGED)
             return frozen

@@ -427,6 +427,10 @@ class DemoAPI:
 
     @_operation
     def start(self, *, strategy=None) -> dict:
+        from ..strategies.contract import FrozenStrategy
+
+        if strategy is not None and type(strategy) is not FrozenStrategy:
+            raise Rejected("策略授权类型不符")
         with self._switch:
             self._running = False
             generation = self._generation
@@ -1019,13 +1023,15 @@ class DemoAPI:
         r = number(forecast["expectedReturnBps"], signed=True)
         limit = portfolio.MAX_COINS
         if self._strategy:
-            from ..demo_three_strategy import CATALOG, frozen_fields
+            from ..demo_three_strategy import execution, frozen_fields
 
-            contract = CATALOG
-            if any(forecast.get(k) != v for k, v in frozen_fields(self._strategy).items()):
+            contract = execution(self._strategy)
+            if type(forecast.get("strategyLimit")) is not int or any(
+                forecast.get(k) != v for k, v in frozen_fields(self._strategy).items()
+            ):
                 raise Rejected("策略身份与本场授权不符")
             direction = self._strategy.compare(p, r)[0]
-            limit = self._strategy.rule.maxPositions
+            limit = self._strategy.positions
         else:
             contract = CONTRACT
             direction = classify(p, r)

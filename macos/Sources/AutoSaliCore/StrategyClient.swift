@@ -3,14 +3,39 @@ import Foundation
 public struct RunStrategy: Decodable, Sendable, Equatable {
   public let rule: StrategyRule
   public let digest: String
+  public private(set) var limit: Int?
+  public var capacity: Int { limit ?? 1 }
+  public var allocation: String { "\(label) · 最多 \(capacity) 币" }
+  func selecting(_ positions: Int) -> Self {
+    var chosen = self
+    if rule.multi { chosen.limit = positions }
+    return chosen
+  }
   public init(_ entry: StrategyEntry) {
     rule = entry.rule
     digest = entry.digest
+    limit = rule.multi ? 1 : nil
   }
   public var label: String { rule.title + " · " + rule.version }
   var valid: Bool {
-    rule.engine == "autosali.direction.3m.v1" && rule.horizonSeconds == 180
-      && rule.maxPositions == 1
+    if rule.multi {
+      guard let limit, (1...3).contains(limit), rule.version == "2.0.0",
+        rule.minApp == "0.5.14", rule.maxAppExclusive == "0.6.0" else { return false }
+      let required: (String, Int, Int)
+      switch rule.id {
+      case "conservative":
+        required = ("970b97057d959bb384a1bb7bacf7597e3f43f006ae5ed716beab72bb92a556f5",55,10)
+      case "balanced":
+        required = ("a25751857351f9387b6b63b252d703a2ce6f7827b0e5e206d2065b48fd9d962c",54,5)
+      case "explore":
+        required = ("604c3aaf44cfe3abc8630ab276c3db08ebfa0791fca7007a8a88dd3f550591e8",52,0)
+      default: return false
+      }
+      guard digest == required.0, rule.longPercent == required.1, rule.floorBps == required.2 else { return false }
+    } else if rule.engine != "autosali.direction.3m.v1" || rule.maxPositions != 1 || limit != nil {
+      return false
+    }
+    return rule.horizonSeconds == 180
       && rule.comparisonBps == 10 && (0...10).contains(rule.floorBps)
       && (51...65).contains(rule.longPercent) && rule.shortPercent == 100 - rule.longPercent
       && rule.id.range(
@@ -24,6 +49,9 @@ public struct RunStrategy: Decodable, Sendable, Equatable {
 public struct StrategyRule: Decodable, Sendable, Equatable {
   public let id, version, engine, minApp, maxAppExclusive: String
   public let horizonSeconds, longPercent, shortPercent, floorBps, comparisonBps, maxPositions: Int
+
+  public var multi: Bool { engine == "autosali.direction.3m.v2" && maxPositions == 3 }
+  public var scope: String { multi ? "组合 · 可选 1–3 币" : "旧版 · 限 1 币" }
 
   public var title: String {
     if id == "conservative" { return "保守对照" }

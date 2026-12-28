@@ -188,8 +188,14 @@ class DemoController:
             _refuse()
         fields = SHAPES[op]
         required = fields | {"op"}
-        catalog = op == "demoThree" and req.get("contract") == demo_three_strategy.CATALOG
+        catalog = op == "demoThree" and req.get("contract") in demo_three_strategy.CATALOGS
         identity = {"strategyId", "strategyVersion", "strategySha256"}
+        multi = catalog and req["contract"] == demo_three_strategy.MULTI
+        if multi:
+            limit = req.get("strategyLimit")
+            if type(limit) is not int or not 1 <= limit <= 3:
+                _refuse()
+            required.add("strategyLimit")
         if catalog:
             required |= identity
         if op != "demoPause":
@@ -289,6 +295,8 @@ class DemoController:
         }.get(op, "checking")
         if op == "demoThree" and view.get("resumeExits"):
             op = "resumeThreeExits"
+        if multi:
+            identity.add("strategyLimit")
         self.pending = (op, {k: req[k] for k in identity} if catalog else keys)
         self.wake.set()
         return {}

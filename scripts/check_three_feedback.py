@@ -32,6 +32,7 @@ def inspect_feedback(file, home):
     require(Counter(row["kind"] for row in rows) == meta["counts"])
     count = Counter()
     seen = set()
+    frozen = None
     for row in rows:
         require(
             row["sessionId"] == meta["sessionId"]
@@ -40,6 +41,10 @@ def inspect_feedback(file, home):
             and row["recordedAt"] <= meta["cutoffUtcMs"]
             and row["source"] in (("fixture",) if fixture else ("local", "okx_demo"))
         )
+        if "strategySha256" in row:
+            selected = policy.from_fields(row)
+            require(frozen is None or frozen == selected)
+            frozen = selected
         if row.get("predictionKind") != "three_minute":
             continue
         t = row["targetStart"]
@@ -53,7 +58,7 @@ def inspect_feedback(file, home):
             and row["trainingEligible"] is False
             and row["dataSource"] == ("fixture" if fixture else "okx_public_history_candles_1m")
             and (
-                row["experimentSha256"] in (policy.V2_CONTRACT, policy.CONTRACT, policy.CATALOG)
+                row["experimentSha256"] in (policy.V2_CONTRACT, policy.CONTRACT, *policy.CATALOGS)
                 or (row["experimentSha256"] == policy.OLD_CONTRACT and symbol in m.SYMBOLS)
             )
             and all(row[k] == v for k, v in m.IDENTITY.items())
@@ -78,11 +83,11 @@ def inspect_feedback(file, home):
             abs(p - float(row["probabilityUp"])) < 1e-12
             and abs(r - float(row["expectedReturnBps"])) < 1e-12
         )
-        if row["experimentSha256"] in (policy.V2_CONTRACT, policy.CONTRACT, policy.CATALOG):
+        if row["experimentSha256"] in (policy.V2_CONTRACT, policy.CONTRACT, *policy.CATALOGS):
             prob, ret = Decimal(row["probabilityUp"]), Decimal(row["expectedReturnBps"])
             actual_side = (
                 policy.from_fields(row).compare(prob, ret)[0]
-                if row["experimentSha256"] == policy.CATALOG
+                if row["experimentSha256"] in policy.CATALOGS
                 else policy.direction(prob, ret)
             )
             require(

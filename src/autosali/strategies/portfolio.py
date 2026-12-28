@@ -26,6 +26,22 @@ PRESETS = tuple(
 )
 
 
+def checked_entry(entry):
+    fields(entry, "rule", "digest", "bytes")
+    number(entry["bytes"], 1, 1024)
+    fields(entry["rule"], *Rule.__annotations__)
+    if entry["rule"]["schema"] != PACK_V2:
+        return Rule.checked(entry)
+    rule = Rule(**entry["rule"])
+    require(any(rule.digest == r.digest for r in PRESETS) and entry == rule.entry(), INVALID)
+    return rule
+
+
+def directory(obj):
+    require(type(obj) is dict, INVALID)
+    return check_v2(obj) if obj.get("schema") == INDEX_V2 else catalog(obj)
+
+
 def check_v2(obj):
     fields(obj, "schema", "revision", "entries")
     require(obj["schema"] == INDEX_V2, INVALID)
@@ -35,14 +51,10 @@ def check_v2(obj):
     legacy = []
     plans = {}
     for entry in entries:
-        fields(entry, "rule", "digest", "bytes")
-        number(entry["bytes"], 1, 1024)
-        fields(entry["rule"], *Rule.__annotations__)
-        if entry["rule"]["schema"] != PACK_V2:
+        rule = checked_entry(entry)
+        if rule.schema != PACK_V2:
             legacy.append(entry)
             continue
-        rule = Rule(**entry["rule"])
-        require(any(rule.digest == r.digest for r in PRESETS) and entry == rule.entry(), INVALID)
         require(rule.digest not in plans, INVALID)
         plans[rule.digest] = rule
     old = catalog({"schema": INDEX, "revision": obj["revision"], "entries": legacy})
