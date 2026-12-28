@@ -262,7 +262,28 @@ def _event(key, at, row):
             add(name, balance[field] + " USDT" if balance[field] is not None else None)
         for pos in positions or []:
             add(pos["symbol"], f"净持仓 {pos['net']} 张 · 浮动盈亏 {pos['upl'] or '—'} USDT")
+    elif kind == "risk" and row.get("predictionKind") == "three_scan":
+        title = "三分钟市场扫描"
+        for field, label in (
+            ("scanTotal", "发现"),
+            ("scanEligible", "初筛通过"),
+            ("scanVisited", "已扫描"),
+            ("scanPredicted", "有效预测"),
+            ("scanRemaining", "未扫描"),
+            ("scanRefused", "风控未通过"),
+        ):
+            if row.get(field) is not None:
+                add(label, str(research.order_count(row[field])))
     elif kind == "risk" and row.get("predictionKind") == "three_minute":
+        if row.get("modelDomain"):
+            add("模型适用范围", "原域" if row["modelDomain"] == "original" else "未验证外推")
+            for k, label in (
+                ("shadowLongBps", "影子做多"),
+                ("shadowShortBps", "影子做空"),
+                ("shadowFlatBps", "空仓"),
+                ("estimatedCostBps", "估计成本"),
+            ):
+                add(label + "（基点）", research.amount(row, k))
         title = "三分钟预测 · " + {"long": "做多", "short": "做空", "flat": "空仓"}[row["side"]]
         add("模型版本", research.model_name(row.get("model")))
         add("模型上涨概率", f"{number(row['probabilityUp']):.2%}")

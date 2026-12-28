@@ -5,6 +5,7 @@ import json
 import re
 from decimal import Decimal, localcontext
 
+from autosali import demo_scan as market
 from autosali import demo_three as three
 from autosali import demo_three_strategy as exploration
 from autosali.market import DAY, HOUR
@@ -188,10 +189,12 @@ def order_count(value):
 def _three(row, event, at, cutoff):
     symbol = event.get("instId") or check_symbol(row["instId"])
     kind = row["predictionKind"]
-    market = "fixture" if row["source"] == "fixture" else "okx_public_history_candles_1m"
+    market_source = "fixture" if row["source"] == "fixture" else "okx_public_history_candles_1m"
+    contract = row.get("experimentSha256", exploration.OLD_CONTRACT)
+    modern = contract == exploration.CONTRACT
     if (
-        symbol not in three.SYMBOLS
-        or row.get("dataSource") != market
+        (not modern and (contract != exploration.OLD_CONTRACT or symbol not in three.SYMBOLS))
+        or row.get("dataSource") != market_source
         or any(row.get(k) != v for k, v in three.IDENTITY.items())
         or row.get("modelExecutionEnabled") is not False
         or row.get("trainingEligible") is not False
@@ -203,13 +206,14 @@ def _three(row, event, at, cutoff):
         predictionKind=kind,
         trainingEligible=False,
         modelExecutionEnabled=False,
-        dataSource=market,
+        dataSource=market_source,
         costBps=three.COST,
         barMs=three.BAR,
         horizonMs=three.STEP,
         cadenceMs=three.STEP,
-        ruleVersion=exploration.RULE,
-        experimentSha256=exploration.CONTRACT,
+        ruleVersion=exploration.RULE if modern else exploration.OLD_RULE,
+        experimentSha256=contract,
+        modelDomain=market.domain(symbol),
         forecastKeySha256=digest(row.get("forecastKeySha256")),
         **{
             k: time_ms(row.get(k))
@@ -225,6 +229,15 @@ def _three(row, event, at, cutoff):
             )
         },
     )
+    if modern:
+        event["scanAt"] = time_ms(row.get("scanAt"))
+        if not event["scanAt"] or event["scanAt"] > at:
+            raise Rejected("扫描时钟异常")
+        if kind != "three_minute_gap":
+            spread = number(row["spreadBps"])
+            if spread > 10:
+                raise Rejected("价差异常")
+            event["spreadBps"] = format(spread, "f")
     if kind == "three_minute_gap":
         event.update(labelStatus="no_prediction", result="skip")
         return
@@ -237,6 +250,11 @@ def _three(row, event, at, cutoff):
         if event["receivedAt"] < end:
             raise Rejected("标签提前")
         price = amount(row, "targetClose", positive=True)
+        if modern and price:
+            realized = (number(price) / number(event["referencePx"], positive=True) - 1) * 10000
+            event.update(
+                marketReturnBps=format(realized, ".10f"), **market.shadows(realized, spread, True)
+            )
         event.update(
             targetClose=price,
             labelStatus="mature" if price else "missing",
@@ -254,11 +272,13 @@ def _three(row, event, at, cutoff):
         or len(v) != three.COUNT
         or not all(number(x, positive=True) for x in c + v)
         or row["inputSha256"] != three.window_digest(symbol, t, c, v)
-        or row["experimentSha256"] != exploration.CONTRACT
+        or row["experimentSha256"] != contract
     ):
         raise Rejected("三分钟输入或用途未核实")
     p = number(row["probabilityUp"])
     r = number(row["expectedReturnBps"], signed=True)
+    if modern:
+        event.update(quoteAt=time_ms(row.get("quoteAt")), **market.shadows(r, spread))
     event.update(
         inputCloses=c,
         inputVolumes=v,
@@ -299,6 +319,43 @@ def record(conn, key, at, row, cutoff, through=None):
         event["ordId"] = stable_id("order", symbol, row.get("ordId"))
     if kind in ("session", "risk", "error", "decision", "order"):
         event["reason"] = reason(row)
+    if kind == "risk" and row.get("scanAt"):
+        event.update(scanAt=time_ms(row.get("scanAt")), instId=symbol)
+    if kind == "risk" and row.get("predictionKind") == "three_scan":
+        status = row["scanStatus"]
+        names = row.get("scanSymbols", [])
+        if (
+            row["experimentSha256"] != exploration.CONTRACT
+            or status not in market.STATUSES
+            or not isinstance(names, list)
+            or len(names) > 32
+        ):
+            raise Rejected("扫描记录异常")
+        event.update(
+            predictionKind="three_scan",
+            scanStatus=status,
+            scanDone=time_ms(row.get("scanDone")),
+            experimentSha256=exploration.CONTRACT,
+            trainingEligible=False,
+            dataSource="fixture"
+            if row["source"] == "fixture"
+            else "okx_demo_instruments_public_tickers",
+            scanSymbols=[check_symbol(s) for s in names],
+            **{
+                k: order_count(row.get(k))
+                for k in (
+                    "scanTotal",
+                    "scanUnsupported",
+                    "scanEligible",
+                    "scanVisited",
+                    "scanPredicted",
+                    "scanRemaining",
+                    "scanReused",
+                    "scanRefused",
+                    "scanQuoteExcluded",
+                )
+            },
+        )
     if kind == "risk" and row.get("predictionKind") in (
         "three_minute",
         "three_minute_label",
@@ -309,8 +366,14 @@ def record(conn, key, at, row, cutoff, through=None):
             label = conn.execute(
                 """SELECT payload FROM snapshots WHERE category='demo_events'
             AND payload->>'sessionId'=%s AND payload->>'predictionKind'='three_minute_label'
-            AND payload->>'forecastKeySha256'=%s AND at_ms<=%s AND id<=%s ORDER BY id LIMIT 1""",
-                (row["sessionId"], row["forecastKeySha256"], cutoff, through or 2**63 - 1),
+            AND payload->>'forecastKeySha256'=%s AND at_ms BETWEEN %s AND %s AND id<=%s ORDER BY id LIMIT 1""",
+                (
+                    row["sessionId"],
+                    row["forecastKeySha256"],
+                    end_at := row["targetEnd"],
+                    min(cutoff, end_at + 32 * three.BAR),
+                    through or 2**63 - 1,
+                ),
             ).fetchone()
             if label:
                 result = {}
@@ -319,10 +382,27 @@ def record(conn, key, at, row, cutoff, through=None):
                     result["targetStart"] != event["targetStart"]
                     or result["instId"] != symbol
                     or result["dataSource"] != event["dataSource"]
+                    or result["experimentSha256"] != event["experimentSha256"]
+                    or result.get("spreadBps") != event.get("spreadBps")
+                    or result["targetClose"]
+                    and result["referencePx"] != event["referencePx"]
                 ):
                     raise Rejected("到期标签合约不符")
                 event.update(
-                    {k: result[k] for k in ("targetClose", "labelStatus", "labelUp", "availableAt")}
+                    {
+                        k: result[k]
+                        for k in (
+                            "targetClose",
+                            "labelStatus",
+                            "labelUp",
+                            "availableAt",
+                            "marketReturnBps",
+                            "matureLongBps",
+                            "matureShortBps",
+                            "matureFlatBps",
+                        )
+                        if k in result
+                    }
                 )
     if kind == "risk" and (
         row.get("evaluation") is True or row.get("predictionKind") == "hourly_shadow"

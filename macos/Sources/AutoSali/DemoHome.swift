@@ -17,7 +17,7 @@
         }
         if let start = status.startedAt {
           VStack(alignment: .leading, spacing: 4) {
-            Text("启动于 " + DemoSessionStatus.eventTime(start))
+            Text("启动于 " + DemoSessionStatus.beijingTime(start) + " 北京时间")
             if let change = status.change {
               Text("权益变化从 " + DemoSessionStatus.eventTime(change.since) + " 的首笔快照计算，包含转入转出及费用。")
             }
@@ -29,18 +29,7 @@
               Text("模拟交易账单截至 " + DemoSessionStatus.eventTime(at) + "，支出为负。")
             }
             if status.threeMinute == true {
-              Text("北京时间 · ProvMO-3M 0.1.0 · 31 根完整分钟线")
-              if let next = status.nextThreeAt, status.state == .running {
-                Text("下次评估 " + DemoSessionStatus.beijingTime(next))
-              }
-              ForEach(status.threePoints ?? []) { point in
-                Text(point.instId + " · " + point.signal)
-                  .fontWeight(.medium).foregroundStyle(.primary)
-                if let t = point.targetStart, let end = point.targetEnd, let at = point.generatedAt {
-                  Text("预测生成 " + DemoSessionStatus.beijingTime(at))
-                  Text("目标 " + DemoSessionStatus.beijingTime(t) + " 至 " + DemoSessionStatus.beijingTime(end))
-                }
-              }
+              ScanSummary(status: status)
             } else if status.experiment == true, status.matchesExperiment, status.state == .running {
               Text("北京时间 · 每 3 分钟评估 · ProvMO 0.1 预测 24 小时")
               if let point = status.assessment {
@@ -106,6 +95,37 @@
     }
   }
 
+  @MainActor private struct ScanSummary: View {
+    let status: DemoSessionStatus
+    var body: some View {
+      VStack(alignment: .leading, spacing: 5) {
+        if let scan = status.threeScan {
+          Text(scan.progress).font(.headline).foregroundStyle(.primary)
+          if scan.scanEligible > 0 {
+            ProgressView(value: Double(scan.scanVisited), total: Double(scan.scanEligible))
+              .accessibilityLabel("本轮扫描进度")
+          }
+          Text(scan.summary)
+          Text("北京时间 · 本轮 " + DemoSessionStatus.beijingTime(scan.scanAt)
+            + (scan.scanDone.map { " 至 " + DemoSessionStatus.beijingTime($0) }
+               ?? (status.state == .running ? " · 扫描中" : " · 扫描已中断")))
+        }
+        if let next = status.nextThreeAt, status.state == .running {
+          TimelineView(.periodic(from: .now, by: 1)) { context in
+            let seconds = max(0, Int(ceil(Double(next) / 1000 - context.date.timeIntervalSince1970)))
+            Text("下次评估 " + DemoSessionStatus.beijingTime(next)
+              + (seconds > 0 ? " · 还有 \(seconds) 秒" : " · 等待本轮核对"))
+          }
+        }
+        if let order = status.recentOrder { Text(order).foregroundStyle(.primary) }
+        ForEach(status.threePoints ?? []) { point in
+          Text(point.instId + " · " + point.signal).fontWeight(.medium).foregroundStyle(.primary)
+          if let note = point.explanation { Text(note) }
+        }
+      }.accessibilityIdentifier("demo.scan")
+    }
+  }
+
   @MainActor struct DemoHoldings: View {
     let status: DemoSessionStatus
     let account: DemoSessionStatus.Balance
@@ -125,7 +145,7 @@
               }.font(.callout.weight(.medium)).foregroundStyle(.secondary)
               ForEach(positions) { p in
                 GridRow {
-                  Text(p.instId)
+                  Text(p.instId + (p.pos.hasPrefix("-") ? " · 空" : " · 多"))
                   Text(p.pos)
                   Text(p.upl).foregroundStyle(p.upl.hasPrefix("-") ? Style.loss : Style.teal)
                 }.monospacedDigit().textSelection(.enabled)

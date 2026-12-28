@@ -232,7 +232,7 @@
       if status.source == .fixture { return "当前为离线测试数据，所有模拟盘操作已停用。" }
       if status.processing { return "本机后台正在核验，请等待结果，无需重复提交。" }
       if status.state == .finishing {
-        if status.experiment == true && status.verified && status.matchesExperiment {
+        if status.verified && (status.threeMinute == true || (status.experiment == true && status.matchesExperiment)) {
           return "收尾中 · 停止新增，继续按实验退出条件监测本会话余仓并核对回执。无未决事项后结束。"
         }
         return status.verified
@@ -241,8 +241,9 @@
       }
       if status.state == .ended { return "本次会话已结束。记录保存在「模拟盘观察」。再次启动前请验证连接。" }
       if status.threeMinute == true {
+        if status.state == .blocked { return "已阻止新增，请核对专户、原委托和连接状态。" }
         if status.unresolved { return "请核对委托、持仓与保护。暂停时不会主动发出退出委托。请勿重复提交。" }
-        if status.state == .running { return "BTC 最小张数逐仓探索，ETH 仅观察。信号不符时保持空仓。" }
+        if status.state == .running { return "全市场分批评估，全球模拟专户最多一仓。暂停停止策略，结束停止新增并核对余仓。" }
         if status.state == .paused { return "选择 3M 模拟探索继续，或结束后重新验证再切换模式。" }
       }
       if status.experiment == true && status.state != .paused {
@@ -281,7 +282,7 @@
       if action == .monitor { return "启动后记录专户变化。Daily 与 3M 模拟委托需另行确认。" }
       if action == .three {
         if status.startedAt != nil { return "请先结束当前会话，再验证同一模拟账户。" }
-        return "首次需导入 0.1.0 私有研究 ZIP。启动后每 180 秒按最近已收盘分钟预测，不保证成交。"
+        return "导入私有 0.1.0 ZIP 后可启动。每 180 秒分批扫描，BTC、ETH 以外为未验证外推。"
       }
       if !model.modelReady { return "请在 ProvMO 页面安装并核对 0.1。未核准前可选择「仅观察专户」。" }
       if action == .experiment {
@@ -383,13 +384,13 @@
       case .three:
         title = "确认启动三分钟模拟探索？"
         detail = """
-          仅限本人 OKX 官方模拟盘虚拟资金。ProvMO-3M 0.1.0 仅提供预测，另授权 AutoSali 探索规则 v1。
+          仅限本人 OKX 官方模拟盘虚拟资金。ProvMO-3M 0.1.0 仅提供预测，另授权 AutoSali 全市场探索规则 v2。
           立即读取 31 根完整分钟线，每 180 秒评估一次。目标从最近收盘整分钟起算 180 秒，中途启动时剩余时间更短。
-          BTC 上涨概率至少 55% 且预计收益为正时尝试做多，至多 45% 且收益为负时尝试做空。ETH 仅观察。10 bp 对照不限制探索，预计收益可能低于成本，尚未证明优势。
-          空仓才尝试最小张数逐仓 IOC，沿用 1–10 倍杠杆，不加仓。约 1% 本机止损和约 2% 模拟盘兜底，目标到期只减仓。暂停或断网须自行核对余仓。
+          分批扫描合格 USDT 永续。BTC、ETH 为原域，其他币种未经验证，同意用外推结果尝试模拟交易。上涨概率至少 55% 且预计收益为正做多，至多 45% 且收益为负做空，否则空仓。10 bp 对照不限制探索，预计收益可能低于成本，尚未证明优势。
+          全账户最多一仓，空仓才尝试最小张数逐仓 IOC，沿用 1–10 倍杠杆，不加仓。约 1% 本机止损和约 2% 模拟盘兜底，目标到期只减仓。暂停或断网须自行核对余仓。
           我确认本人非商业使用，所在地区和数据用途获准，同意独立记录研究反馈，不自动上传。
           """
-        button = "授权并启动模拟探索"
+        button = "确认含外推的全市场探索"
       case .experiment:
         title = "启动 ProvMO 0.1 官方模拟实验？"
         detail = """

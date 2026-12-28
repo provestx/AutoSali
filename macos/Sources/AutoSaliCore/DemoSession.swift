@@ -73,8 +73,55 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
   public let nextTargetAt: Int?
   public let assessment: Assessment?
   public static let threeName = "ProvMO-3M 0.1.0"
-  public static let exploreContract =
+  public static let oldExploreContract =
     "47871e2cb1b72b2e8651b728a51c51e5005fdabbe5b44379d98f0c81e6afae51"
+  public static let exploreContract =
+    "0d2ff71d3b3093271a6c6ac452ea2b62a906dcd28eaf981f04c1588340b06e78"
+  public let threeScan: MarketScan?
+  public struct MarketScan: Decodable, Equatable, Sendable {
+    public let scanAt, scanTotal, scanUnsupported, scanEligible, scanVisited: Int
+    public let scanPredicted, scanRemaining, scanRefused, scanQuoteExcluded, scanReused: Int
+    public let scanDone: Int?
+    public var gaps: Int { scanVisited - scanPredicted - scanReused }
+    public var excluded: Int { scanTotal - scanEligible - scanQuoteExcluded }
+    public var progress: String {
+      let suffix = scanDone == nil ? "待扫描" : "未覆盖"
+      return "已扫描 \(scanVisited)/\(scanEligible)  ·  有效预测 \(scanPredicted)  ·  \(suffix) \(scanRemaining)"
+    }
+    public var summary: String {
+      "发现 \(scanTotal)  ·  规格或资格排除 \(excluded)  ·  报价或深度排除 \(scanQuoteExcluded)  ·  缺数 \(gaps)  ·  去重 \(scanReused)  ·  复核未过 \(scanRefused)"
+    }
+    fileprivate var valid: Bool {
+      guard scanAt > 0, scanAt < 253_402_300_800_000,
+        [scanTotal, scanUnsupported, scanEligible, scanVisited, scanPredicted, scanRemaining,
+         scanRefused, scanQuoteExcluded, scanReused].allSatisfy({ (0...100_000).contains($0) })
+      else { return false }
+      return scanEligible == scanVisited + scanRemaining && gaps >= 0
+        && scanUnsupported <= excluded && scanRefused <= scanPredicted
+        && (scanDone ?? scanAt) >= scanAt
+    }
+  }
+  private let orders: [Report]?
+  private struct Report: Decodable, Equatable, Sendable {
+    let instId, state, side, sz, accFillSz: String?
+    let reduceOnly: Bool?
+    let at: Int?
+  }
+  public var recentOrder: String? {
+    guard let order = orders?.first, let symbol = order.instId, let stamp = order.at,
+      symbol.range(of: #"\A[A-Z0-9]{1,40}-USDT-SWAP\z"#, options: .regularExpression) != nil,
+      let qty = order.accFillSz, let size = order.sz,
+      [qty, size].allSatisfy({ $0.range(of: #"\A[0-9]{1,32}(?:\.[0-9]{1,32})?\z"#, options: .regularExpression) != nil })
+    else { return nil }
+    let action = order.reduceOnly == true ? "只减仓" : (order.side == "buy" ? "做多" : "做空")
+    let states = ["intent": "已登记", "accepted": "已受理", "filled": "已成交", "live": "挂单中",
+                  "canceled": "已撤余单", "mmp_canceled": "保护撤单", "partially_filled": "部分成交",
+                  "unknown": "结果未知", "rejected": "已拒绝"]
+    let result = states[order.state ?? ""] ?? "待核实"
+    let filled = ["filled","partially_filled","canceled","mmp_canceled"].contains(order.state ?? "")
+      ? " · 累计成交 \(qty)/\(size) 张" : " · 委托 \(size) 张"
+    return "最近委托 " + Self.beijingTime(stamp) + " · " + symbol + " " + action + " · " + result + filled
+  }
   public let threeContract: String?
   public let canThree, threeMinute: Bool?
   public let threePoints: [ThreePoint]?
@@ -85,12 +132,22 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
     public let generatedAt, receivedAt, targetStart, targetEnd: Int?
     public let side, probabilityUp, expectedReturnBps: String?
     public let reused: Bool?
+    public let modelDomain, reason: String?
+    public var explanation: String? {
+      let generated = generatedAt.map { "生成 " + DemoSessionStatus.beijingTime($0) } ?? ""
+      let end = targetEnd.map { " · 目标截止 " + DemoSessionStatus.beijingTime($0) + " · " } ?? ""
+      let prefix = generated + end
+      if reused == true { return prefix + "沿用有效预测，不重复执行。" }
+      guard let reason, reason.range(of: #"\A[\u4e00-\u9fff，。；、！？（）：“”·]{1,80}\z"#, options: .regularExpression) != nil
+        else { return nil }
+      return prefix + reason
+    }
     public var id: String { instId }
     public var signal: String {
       guard let probabilityUp, let p = Double(probabilityUp), let expectedReturnBps,
         let b = Double(expectedReturnBps) else { return "分钟线未齐或时钟异常 · 本轮跳过" }
       let goal = side == "long" ? "做多" : side == "short" ? "做空" : "空仓"
-      let use = reused == true ? "同窗不重发" : instId == "ETH-USDT-SWAP" ? "仅观察" : "探索目标"
+      let use = modelDomain == "unverified_extrapolation" ? "未验证外推" : "原域"
       return String(format: "上涨 %.2f%% · 预计 %+.3f bp · ", p * 100, b) + use + " " + goal
     }
   }
@@ -299,11 +356,18 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
       guard threeContract == Self.exploreContract, model == Self.threeName, experiment != true,
         assessment == nil, canExperiment != true, environment == "demo", source != .local,
         orderAccess == false else { throw ClientError.mismatch }
+      if let scan = threeScan {
+        guard scan.valid, nextThreeAt == scan.scanAt + 180_000 else { throw ClientError.mismatch }
+      }
       if let points = threePoints, !points.isEmpty {
-        guard points.map(\.instId) == ["BTC-USDT-SWAP", "ETH-USDT-SWAP"] else { throw ClientError.mismatch }
+        guard points.count <= 3, Set(points.map(\.instId)).count == points.count else { throw ClientError.mismatch }
         for item in points {
-          guard item.assessedAt > 0, item.assessedAt < 253_402_300_800_000,
-            item.nextAt == item.assessedAt + 180_000, item.nextAt == nextThreeAt
+          let original = ["BTC-USDT-SWAP", "ETH-USDT-SWAP"].contains(item.instId)
+          guard item.instId.range(of: #"\A[A-Z0-9]{1,40}-USDT-SWAP\z"#, options: .regularExpression) != nil,
+            original ? (item.modelDomain ?? "original") == "original" : item.modelDomain == "unverified_extrapolation",
+            item.assessedAt > 0, item.assessedAt < 253_402_300_800_000,
+            item.nextAt == item.assessedAt + 180_000,
+            let nextThreeAt, item.assessedAt >= (threeScan?.scanAt ?? item.assessedAt), item.assessedAt < nextThreeAt
           else { throw ClientError.mismatch }
           if let value = item.probabilityUp {
             guard amount(value), (0...1).contains(Double(value) ?? -1),
@@ -311,13 +375,13 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
               let side = item.side, ["long", "short", "flat"].contains(side),
               let t = item.targetStart, t > 0, t < 253_402_300_800_000, t % 60_000 == 0,
               item.targetEnd == t + 180_000, let received = item.receivedAt, let generated = item.generatedAt,
-              t <= item.assessedAt, item.assessedAt < t + 60_000,
+              t <= item.assessedAt, item.assessedAt < t + (item.reused == true ? 180_000 : 60_000),
               t <= received, received <= generated, generated < t + 60_000
             else { throw ClientError.mismatch }
           } else if item.side != nil || item.generatedAt != nil { throw ClientError.mismatch }
         }
       }
-    } else if threePoints != nil || nextThreeAt != nil { throw ClientError.mismatch }
+    } else if threeScan != nil || threePoints != nil || nextThreeAt != nil { throw ClientError.mismatch }
     if let point = assessment {
       guard experiment == true, point.model == Self.modelName,
         point.cadenceMs == 180_000, point.horizonMs == 86_400_000,

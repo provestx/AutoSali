@@ -1,4 +1,4 @@
-"""实验模式仅允许 BTC 最小张数首仓。按模拟专户实测费率、合约和杠杆复核。"""
+"""日频固定 BTC，三分钟独立探索仅允许单个合格合约最小张数首仓。按模拟专户实测费率、合约和杠杆复核。"""
 
 from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
 from uuid import uuid4
@@ -103,8 +103,9 @@ def _quote(reader, product, direction):
     return mark, ask if direction == Side.LONG else bid, first
 
 
-def proposal(reader, funds, side, target, *, reference=None):
-    symbol = SYMBOL
+def proposal(reader, funds, side, target, *, reference=None, symbol=SYMBOL):
+    if symbol != SYMBOL and reference is None:
+        raise Rejected(UNSAFE)
     if side not in SIDES:
         raise Rejected(UNSAFE)
     direction = SIDES[side]
@@ -119,10 +120,10 @@ def proposal(reader, funds, side, target, *, reference=None):
     # 买卖双方仅容忍一档小偏差。价格向有利方向取整，保护向靠近当前标记价取整。
     price = rounded(edge * (1 + direction * D(".0005")), direction == Side.SHORT)
     # 探索仍限制双边费率和相对预测基准的价格漂移。10 基点另作冻结对照。
-    if reference is not None and (
-        fee > D(".0005") or abs(mark - reference) > reference * D(".002")
-    ):
-        raise Rejected(UNSAFE)
+    if reference is not None and fee > D(".0005"):
+        raise Rejected("单侧费率超过五基点，未提交。")
+    if reference is not None and abs(mark - reference) > reference * D(".002"):
+        raise Rejected("标记价格偏离预测基准超过二十基点。")
     normal = rounded(mark * (1 - direction * D(".01")), direction == Side.LONG)
     backup = rounded(mark * (1 - direction * D(".02")), direction == Side.LONG)
     # 首档逐仓 USDT 线性合约估算，开仓及强平成本均向不利方向留出余量。

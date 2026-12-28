@@ -131,6 +131,12 @@ class _Reader(Reader):
         Endpoint.POSITIONS: 10,
         Endpoint.PUBLIC: 20,
         Endpoint.PRODUCTS: 20,
+        Endpoint.CANDLES: 18,
+        Endpoint.TICKERS: 18,
+        Endpoint.FEES: 5,
+        Endpoint.TIERS: 10,
+        Endpoint.MARK: 10,
+        Endpoint.BOOK: 20,
         Endpoint.LEVERAGE: 20,
         Endpoint.ALGOS: 20,
     }
@@ -320,6 +326,7 @@ class DemoAPI:
         self._owned: set[str] = set()
         self._cancels: set[str] = set()
         self._unknown = False
+        self._scan_products = {}
         self._approved_entry = None
 
     def __enter__(self):
@@ -869,12 +876,27 @@ class DemoAPI:
         return stamp, format(number(row.get("markPx"), positive=True), "f")
 
     @_operation
+    def three_market(self):
+        from ..demo_scan import discover, quotes
+
+        self._ready()
+        self._scan_products = {}
+        if not self._running or self._exits_only or abs(now_ms() - self._reader.server_ms()) > 1000:
+            raise Rejected("未核实扫描时钟或会话")
+        products, universe, unsupported = discover(self._reader)
+        prices = quotes(self._reader, products)
+        self._scan_products = {s: products[s] for s in prices}
+        return products, universe, unsupported, prices
+
+    @_operation
     def research_minutes(self, symbol, anchor):
-        from ..demo_three import BAR, COUNT, SYMBOLS
+        from ..demo_three import BAR, COUNT
+
+        check_symbol(symbol)
 
         self._ready()
         at = self._reader.server_ms()
-        if symbol not in SYMBOLS or anchor != at // BAR * BAR or abs(now_ms() - at) > 1000:
+        if anchor != at // BAR * BAR or abs(now_ms() - at) > 1000:
             raise Rejected("分钟行情时钟或合约不符")
         rows = self._reader.get(
             Endpoint.CANDLES, instId=symbol, bar="1m", after=str(anchor), limit=str(COUNT)
@@ -937,8 +959,8 @@ class DemoAPI:
 
     @_operation
     def short_horizon_order(self, funds, forecast):
-        from ..demo_experiment import SYMBOL
         from ..demo_experiment_risk import proposal
+        from ..demo_scan import domain
         from ..demo_session_orders import QUOTE_MS
         from ..demo_three import BAR, COST, IDENTITY, STEP
         from ..demo_three_strategy import CONTRACT
@@ -946,6 +968,7 @@ class DemoAPI:
 
         self._ready()
         self._approved_entry = None
+        symbol = check_symbol(forecast["instId"])
         t = forecast["targetStart"]
         p = number(forecast["probabilityUp"])
         r = number(forecast["expectedReturnBps"], signed=True)
@@ -959,7 +982,10 @@ class DemoAPI:
             or forecast.get("modelExecutionEnabled") is not False
             or forecast.get("reused")
             or forecast.get("predictionKind") != "three_minute"
-            or forecast.get("instId") != SYMBOL
+            or symbol not in self._scan_products
+            or forecast.get("modelDomain") != domain(symbol)
+            or not forecast["scanAt"] <= forecast["assessedAt"] <= forecast["receivedAt"]
+            or not 0 <= at - forecast["scanAt"] < STEP
             or forecast["costBps"] != COST
             or p > 1
             or not direction in ("long", "short")
@@ -973,8 +999,15 @@ class DemoAPI:
             raise Rejected("三分钟实验信号、费用或时效不符")
         side = "buy" if direction == "long" else "sell"
         order, quote = proposal(
-            self._reader, funds, side, t, reference=number(forecast["referencePx"], positive=True)
+            self._reader,
+            funds,
+            side,
+            t,
+            symbol=symbol,
+            reference=number(forecast["referencePx"], positive=True),
         )
+        if order.signal.instrument != self._scan_products[symbol]:
+            raise Rejected("扫描后合约规格已变化")
         self._approved_entry = (
             order_shape(order),
             order.signal.instrument,

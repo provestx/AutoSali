@@ -66,6 +66,10 @@ public enum DemoResearch {
 
   /// 即使本机后台意外带上额外的私有列，也不能将未经审查的字段原封不动写入文件。
   private static let fields: Set<String> = [
+    "scanAt", "scanDone", "scanStatus", "scanSymbols", "scanEligible", "scanVisited", "scanRemaining",
+    "scanTotal", "scanUnsupported", "scanPredicted", "scanQuoteExcluded", "scanRefused", "scanReused",
+    "modelDomain", "quoteAt", "spreadBps", "estimatedCostBps", "shadowLongBps", "shadowShortBps",
+    "shadowFlatBps", "marketReturnBps", "matureLongBps", "matureShortBps", "matureFlatBps",
     "independent", "a13Eligible", "recordedUtc", "fillUtc", "observedDelayMs", "feeCost",
     "inputEndExclusive", "witnessedAt", "finalizedAt", "verifiedAt", "matureAt",
     "receivedAt", "experimentSha256", "forecastKeySha256", "requestSha256", "recordSha256",
@@ -94,6 +98,12 @@ public enum DemoResearch {
     }
     return event.allSatisfy { key, value in
       guard fields.contains(key) else { return false }
+      if key == "scanSymbols" {
+        guard kind == "risk", event["predictionKind"] as? String == "three_scan",
+          event["experimentSha256"] as? String == DemoSessionStatus.exploreContract,
+          let names = value as? [String], names.count <= 32 else { return false }
+        return names.allSatisfy { $0.range(of: #"\A[A-Z0-9]{1,40}-USDT-SWAP\z"#, options: .regularExpression) != nil }
+      }
       if key == "trainingEligible" { return kind == "risk" && value as? Bool == false }
       if key == "a13Issues", !(value is NSNull) {
         guard let issues = value as? [String], ["decision", "order", "fill"].contains(kind) else {
@@ -118,7 +128,7 @@ public enum DemoResearch {
         guard let numbers = value as? [String], numbers.count == 31,
           event["model"] as? String == DemoSessionStatus.threeName,
           event["modelExecutionEnabled"] as? Bool == false, event["trainingEligible"] as? Bool == false,
-          event["experimentSha256"] as? String == DemoSessionStatus.exploreContract,
+          [DemoSessionStatus.exploreContract, DemoSessionStatus.oldExploreContract].contains(event["experimentSha256"] as? String ?? ""),
           event["horizonMs"] as? Int == 180_000 else { return false }
         return numbers.allSatisfy {
           $0.range(of: #"\A[0-9]{1,32}(?:\.[0-9]{1,32})?\z"#, options: .regularExpression) != nil

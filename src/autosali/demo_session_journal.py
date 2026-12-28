@@ -156,35 +156,30 @@ class Journal:
             },
         }
 
-    def due_three(self, symbol, digest, anchor):
-        self.check()
-        return [
-            r[0]
-            for r in self.conn.execute(
-                """
-          SELECT d.payload FROM snapshots d WHERE category=%s AND payload->>'sessionId'=%s
-          AND payload->>'predictionKind'='three_minute' AND payload->>'instId'=%s
-          AND payload->>'modelDigest'=%s AND payload->'targetEnd'<=to_jsonb(%s::bigint)
-          AND NOT EXISTS (SELECT 1 FROM snapshots l WHERE l.category=d.category
-            AND l.payload->>'sessionId'=d.payload->>'sessionId'
-            AND l.payload->>'predictionKind'='three_minute_label'
-            AND l.payload->>'forecastKeySha256'=d.payload->>'forecastKeySha256')
-          ORDER BY d.id DESC LIMIT 32""",
-                (EVENTS, self.session_id, symbol, digest, anchor),
-            )
-        ]
+    def three_history(self, at):
+        """一次取回仍在分钟回读范围内的记录。去重跨会话，标签只归入原会话。"""
+        from .demo_three import BAR, COUNT, PIN, STEP
 
-    def last_three(self, symbol, digest):
         self.check()
-        row = self.conn.execute(
-            """
-            SELECT payload FROM snapshots WHERE category=%s AND payload->>'kind'='risk'
-            AND payload->>'predictionKind'='three_minute' AND payload->>'instId'=%s
+        rows = self.conn.execute(
+            """SELECT payload FROM snapshots WHERE category=%s AND at_ms>=%s
             AND payload->>'source'=%s AND payload->>'modelDigest'=%s
-            ORDER BY id DESC LIMIT 1""",
-            (EVENTS, symbol, "fixture" if self.fixture else "local", digest),
-        ).fetchone()
-        return row[0] if row else None
+            AND payload->>'predictionKind' IN ('three_minute','three_minute_label')
+            ORDER BY id DESC""",
+            (EVENTS, at - COUNT * BAR - STEP, "fixture" if self.fixture else "local", PIN),
+        )
+        recent, due, labeled = {}, {}, set()
+        for (row,) in rows:
+            symbol, key = row["instId"], row["forecastKeySha256"]
+            if row["predictionKind"] == "three_minute_label":
+                labeled.add(key)
+            else:
+                if row["generatedAt"] > at:
+                    raise Rejected("上次记录晚于当前时钟")
+                recent.setdefault(symbol, row)
+                if row["sessionId"] == self.session_id and key not in labeled:
+                    due.setdefault(symbol, []).append(row)
+        return recent, due
 
     def forecast(self, key, *, shadow):
         """只取本地公开行情的模型输出。恢复时不按预测重建计划或订单。"""

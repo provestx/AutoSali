@@ -19,6 +19,7 @@ import psycopg
 
 from . import demo_assessment as assessment
 from . import demo_experiment as xp
+from . import demo_scan as market
 from . import demo_session_a13 as a13
 from . import demo_three as three
 from . import demo_three_strategy as exploration
@@ -145,6 +146,8 @@ class DemoSession:
         self._attempt = 0
         self._retry_at = 0
         self._assess_at = 0
+        self._scan = None
+        self._last_scan = {}
 
     def snapshot(self) -> dict:
         view = deepcopy(self._view)
@@ -256,9 +259,7 @@ class DemoSession:
                 nextTargetAt=self._view["nextTargetAt"],
             )
         if self._view.get("threeMinute"):
-            event.update(
-                **three.IDENTITY, experimentSha256=exploration.CONTRACT, ruleVersion="0.1.0"
-            )
+            event.update(**three.IDENTITY, experimentSha256=exploration.CONTRACT, ruleVersion="2.0")
         self._save(*events, event)
 
     def _block(self, reason):
@@ -377,100 +378,200 @@ class DemoSession:
         def active():
             return self._active.is_set() and not self._closing.is_set()
 
-        if not active() or at < self._assess_at:
+        if not active():
             return
-        try:
-            model = three.load(self._home or data_home())
-        except INVALID_DATA:
-            self._assess_at = at + three.STEP
-            self._view.update(threePoints=[], nextThreeAt=self._assess_at)
-            self._skip("模型校验失败，暂停新增，保留原仓退出检查。")
+        new = at >= self._assess_at
+        if not new and (not self._scan or self._scan.done):
+            # 已退出当前币池的合约仍可用公开行情补记到期标签，无须重新评分。
+            if (
+                self._scan
+                and self._scan.due
+                and account.flat()
+                and not self._view["pending"]
+                and self._assess_at - at > 5000
+            ):
+                labels = list(
+                    three.closing_labels(
+                        self._binding.api, self._journal, at, pending=self._scan.due
+                    )
+                )
+                if labels:
+                    self._save(*labels)
             return
         if not self._binding.experiment or self._binding.executor is not self._binding.api:
             raise Rejected("运行中模型用途发生变化")
-        points = []
-        events = []
-        entry = None
-        for symbol in three.SYMBOLS:
-            prior = self._journal.last_three(symbol, three.PIN)
-            due = self._journal.due_three(symbol, three.PIN, at // three.BAR * three.BAR)
-            row, records = three.assess(
-                self._binding.api, model, symbol, at, prior, self._binding.fixture, due=due
-            )
-            if not active():
+        if new:
+            self._interrupt_scan()
+            self._scan = None
+            self._assess_at = at + three.STEP
+            self._view.update(threePoints=[], nextThreeAt=self._assess_at, threeScan=None)
+        try:
+            model = three.load(self._home or data_home())
+        except INVALID_DATA:
+            self._scan = None
+            self._skip("模型校验失败，暂停新增，保留原仓退出检查。")
+            return
+        api = self._binding.api
+        if new:
+            try:
+                self._scan, events = market.Scan.start(at, api, self._journal, self._last_scan)
+            except DemoError as exc:
+                if exc.kind not in ("validation", "protocol", "network", "timeout", "rate_limit"):
+                    raise
+                message = market.STATUSES["unavailable"]
+                self._save(
+                    {
+                        "kind": "risk",
+                        "predictionKind": "three_scan",
+                        "scanAt": at,
+                        "scanStatus": "unavailable",
+                        "reason": message,
+                        "experimentSha256": exploration.CONTRACT,
+                    }
+                )
+                self._view["experimentStatus"] = message
                 return
+            if events:
+                self._save(*events)
+        scan = self._scan
+        rows, events, qualified = [], [], []
+        started = now_ms()
+        while scan.queue and active() and len(rows) < market.BATCH:
+            stamp = now_ms()
+            if stamp - scan.at >= market.WINDOW_MS or stamp - started >= market.SLICE_MS:
+                break
+            symbol = scan.queue.popleft()
+            self._last_scan[symbol] = scan.at
+            scan.visited += 1
+            prior = scan.recent.get(symbol)
+            due = scan.due.get(symbol, ())
+            row, records = three.assess(
+                api,
+                model,
+                symbol,
+                stamp,
+                prior,
+                self._binding.fixture,
+                due=due,
+                extrapolate=True,
+            )
+            row.update(
+                modelDomain=market.domain(symbol),
+                scanAt=scan.at,
+                experimentSha256=exploration.CONTRACT,
+            )
             if records and "probabilityUp" in row:
                 p = number(row["probabilityUp"])
                 r = number(row["expectedReturnBps"], signed=True)
+                _, spread, quoted = scan.prices[symbol]
                 row.update(
-                    experimentSha256=exploration.CONTRACT,
                     decisionId=uuid4().hex,
                     side=exploration.direction(p, r),
                     comparisonSide=exploration.direction(p, r, comparison=True),
+                    spreadBps=format(spread, ".10f"),
+                    quoteAt=quoted,
                 )
+                row.update(market.shadows(r, Decimal(row["spreadBps"])))
                 if row["side"] == "flat":
-                    row.update(reason="探索概率或收益方向未达条件，目标空仓。")
+                    row.update(reason="概率或收益方向未达条件，目标空仓。")
+                elif not active():
+                    row.update(reason="已暂停或收尾，不再入场。")
+                elif (
+                    scan.entered
+                    or not account.flat()
+                    or any(self._state.get(k) for k in ("pending", "holding", "exitBlocked"))
+                ):
+                    row.update(reason="已有意图、余仓或待核实回执，不新增。")
+                elif stamp < self._state.get("threeCooldown", 0):
+                    row.update(reason="上次模拟意图仍在冷却期。")
                 else:
-                    if symbol != xp.SYMBOL:
-                        row.update(reason="合约不在首仓许可范围。")
-                    elif at < self._state.get("threeCooldown", 0):
-                        row.update(reason="上次模拟意图仍在冷却期。")
-                    elif (
-                        not account.flat()
-                        or self._state["pending"]
-                        or self._state["holding"]
-                        or self._state.get("exitBlocked")
-                    ):
-                        row.update(reason="尚有余仓或未决事项，本轮不新增。")
-                    else:
-                        entry = row
-                        row.update(reason="已记录三分钟信号，等待专户与风控复核。")
+                    row.update(reason="本批候选待复核。")
+                    qualified.append(row)
+            if records and "probabilityUp" in row:
+                scan.due.pop(symbol, None)
             events.extend(records)
-            points.append(
+            rows.append(row)
+        events.extend(scan.progress(rows))
+        self._save(*events)
+        # 分批记录后立即复核最强候选，不等全市场完成。一次只准一个在途意图。
+        candidates = sorted(qualified, key=market.rank)
+        for i, row in enumerate(candidates):
+            if not active():
+                reason = "已暂停或收尾，不再入场。"
+            elif scan.entered:
+                reason = "本轮已有优先意图，不重复开仓。"
+            elif i >= 2:
+                reason = "本批复核额度已用尽，未提交。"
+            else:
+                reason = self._three_entry(account, row, scan)
+                if not scan.entered:
+                    scan.refused += 1
+            row["reason"] = reason
+            self._save(
                 {
-                    k: row[k]
-                    for k in (
-                        "instId",
-                        "assessedAt",
-                        "nextAt",
-                        "targetStart",
-                        "targetEnd",
-                        "generatedAt",
-                        "receivedAt",
-                        "probabilityUp",
-                        "expectedReturnBps",
-                        "side",
-                        "reused",
-                        "reason",
-                    )
-                    if k in row
+                    "kind": "risk",
+                    "reason": reason,
+                    "instId": row["instId"],
+                    "decisionId": row["decisionId"],
+                    "scanAt": scan.at,
                 }
             )
-        if events:
-            self._save(*events)
-        self._view["experimentStatus"] = (
-            "已记录本分钟预测，不重复提交。" if points[0].get("reused") else points[0]["reason"]
+        if not scan.queue or now_ms() - scan.at >= market.WINDOW_MS:
+            scan.done = now_ms()
+            if scan.queue:
+                self._save(*scan.groups("pending", scan.queue))
+        if candidates or scan.done:
+            self._save(scan.event("progress"))
+        scan.points = sorted(scan.points + rows, key=market.rank)[:3]
+        self._view.update(
+            threeScan=scan.counts(), threePoints=[market.point(r) for r in scan.points]
         )
-        self._assess_at = at + three.STEP
-        self._view.update(threePoints=points, nextThreeAt=self._assess_at)
-        if not entry or not active():
-            return
+        if not self._view["pending"] and not self._view["hasPosition"] and not scan.entered:
+            self._view["experimentStatus"] = (
+                "本轮没有通过合约与报价筛选的品种。"
+                if not scan.prices
+                else "正在分批扫描，暂未建立初始仓位。"
+                if not scan.done
+                else "本轮风控复核未通过，维持空仓。"
+                if scan.refused
+                else "本轮没有可提交的信号，维持空仓。"
+            )
+
+    def _interrupt_scan(self):
+        if self._scan and not self._scan.done and self._scan.queue:
+            self._save(*self._scan.groups("pending", self._scan.queue))
+            self._scan = None
+
+    def _three_entry(self, account, entry, scan):
         t = entry["targetStart"]
         try:
             order, quote = self._binding.api.short_horizon_order(account.balance, entry)
         except INVALID_DATA as exc:
-            if isinstance(exc, DemoError) and exc.kind not in ("validation", "protocol"):
+            if isinstance(exc, DemoError) and exc.kind not in (
+                "validation",
+                "protocol",
+                "rejected",
+            ):
                 raise
-            self._skip("三分钟信号时效、合约、费用或预算复核失败。", entry["decisionId"])
-            return
-        if not active() or max(now_ms(), self._now()) >= t + three.BAR:
-            self._skip("已暂停或信号过期，不提交。", entry["decisionId"])
-            return
+            if isinstance(exc, DemoError) and str(exc) in market.SAFE_REASONS:
+                return str(exc)
+            return "合约、杠杆、保护或风险预算复核失败。"
+        if (
+            not self._active.is_set()
+            or self._closing.is_set()
+            or max(now_ms(), self._now()) >= t + three.BAR
+        ):
+            return "已暂停或信号过期，不提交。"
         pending = intent(
             order, entry["decisionId"], order.signal.terms.mark, self._journal.session_id
         )
         pending.update(exitAt=entry["targetEnd"], entryUntil=t + three.BAR)
-        self._submit(pending, quote_ms=quote, exitBlocked=False, threeCooldown=at + three.STEP)
+        scan.entered = True
+        entry["priority"] = True
+        self._submit(
+            pending, quote_ms=quote, exitBlocked=False, threeCooldown=now_ms() + three.STEP
+        )
+        return "已登记优先意图，请核对委托回执。"
 
     def request_finish(self):
         self._closing.set()
@@ -643,6 +744,7 @@ class DemoSession:
             if self._plan:
                 self._skip("收尾前的信号已作废，本次不再入场。", self._plan["decisionId"])
             self._plan = None
+            self._interrupt_scan()
             self._state["finishing"] = True
             if self._binding.experiment:
                 self._view["experimentStatus"] = "收尾中，只核实原单和已有模拟仓位的退出条件。"
@@ -1200,6 +1302,7 @@ class DemoSession:
         with self._lock:
             if self._binding:
                 self._binding.api.pause()
+                self._interrupt_scan()
                 self._status("paused", PAUSED)
             return self.snapshot()
 
@@ -1221,6 +1324,8 @@ class DemoSession:
     def _release(self):
         self._active.clear()
         self._plan = None
+        self._scan = None
+        self._last_scan.clear()
         self._binding = self._journal = None
         self._offset = 0
         self._stack.close()
