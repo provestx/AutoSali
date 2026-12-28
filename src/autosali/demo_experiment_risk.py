@@ -252,7 +252,7 @@ def proposal(
     requested = product.minimum
     committed = D(0)
     if target_percent:
-        from .demo_portfolio import GROSS, cash_plan
+        from .demo_portfolio import ENTRY_FACTOR, GROSS, cash_plan
 
         held = other or Exposure()
         unit = max(mark, price) * product.contract_value
@@ -263,9 +263,8 @@ def proposal(
             # 可用余额已扣实仓。本席只可使用其等份和扣除其他最坏预占后的剩余资金中较小的一项。
             committed = max(D(0), funds.available - min(left, seat))
             desired = seat / cash_unit
-            exposure_cap = (
-                min(funds.equity * GROSS, funds.equity / slots, funds.equity - held.notional) / unit
-            )
+            ceiling = funds.equity * ENTRY_FACTOR
+            exposure_cap = min(ceiling * GROSS, ceiling / slots, ceiling - held.notional) / unit
             margin_cap = left / cash_unit
         else:
             target_usdt = funds.equity * target_percent / 100

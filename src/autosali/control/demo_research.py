@@ -721,6 +721,17 @@ def record(conn, key, at, row, cutoff, through=None):
             ):
                 raise Rejected("组合快照异常")
             event.update(portfolioItems=[], portfolioVerified=book["verified"])
+            if book.get("budgetState") in (
+                "open",
+                "full",
+                "drift",
+                "symbol_drift",
+                "risk_cap",
+                "gross_cap",
+                "margin_cap",
+                "available",
+            ):
+                event["budgetState"] = book["budgetState"]
             for k in (
                 "gross",
                 "reservedMargin",
@@ -732,6 +743,7 @@ def record(conn, key, at, row, cutoff, through=None):
             ):
                 event[k] = amount(book, k)
             for k in (
+                "grossExcess",
                 "cashPool",
                 "cashPerSeat",
                 "cashRemaining",

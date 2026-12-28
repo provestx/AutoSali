@@ -912,7 +912,7 @@ class DemoSession:
                 elif symbol in self._state.get("book", {}):
                     row.update(reason="本币已有仓位或在途委托，不加仓。")
                 elif len(book) >= self._capacity and not releasing:
-                    row.update(reason=portfolio.NO_CAPACITY)
+                    row.update(reason=portfolio.SEATS_FULL)
                     if self._state.get("reviewSha256") in exploration.COST_POLICIES:
                         review.compare_seat(row, self._state["book"])
                 elif self._state.get("reviewSha256") == exploration.TRIAL_REVIEW and row[
@@ -986,7 +986,7 @@ class DemoSession:
             elif (
                 len(self._state.get("book", {})) >= self._capacity and not releasing
             ) or scan.entered >= self._capacity:
-                reason = portfolio.NO_CAPACITY
+                reason = portfolio.SEATS_FULL
             elif wait:
                 if len(scan.waiting) < self._capacity:
                     scan.waiting.append(row)
@@ -2276,18 +2276,15 @@ class DemoSession:
         ):
             lock("recheck_auth")
         try:
-            held = portfolio.validate(
-                account, book, self._now(), limit=self._capacity, reconciling=True
+            budget_state, reductions = portfolio.maintenance(
+                account,
+                book,
+                self._now(),
+                limit=self._capacity,
+                cash=self._state.get("fullBudget") is True,
             )
-            cash = self._state.get("fullBudget") is True
-            portfolio.budget(
-                account.balance,
-                held,
-                portfolio.Exposure(),
-                slots=self._capacity,
-                cash=cash,
-                settled=portfolio.settled_margin(account, book) if cash else 0,
-            )
+            if reductions or budget_state == "available":
+                raise Rejected(portfolio.NO_CAPACITY)
         except Rejected as exc:
             lock("recheck_risk" if str(exc) == portfolio.NO_CAPACITY else "recheck_book")
         retry["checks"] += 1
@@ -2448,7 +2445,7 @@ class DemoSession:
         self._proofs = {
             key: value for key, value in self._proofs.items() if key in self._receipt_faults
         }
-        if reviews:
+        if self._active.is_set() and self._state.get("book"):
             self._review_positions(account, reviews, recovering)
         self._account(account)
         book = self._state.get("book", {})
@@ -2475,24 +2472,40 @@ class DemoSession:
         self._stage = "protect"
         book = self._state["book"]
         problem = None
+        reductions = {}
         try:
             risk_book = portfolio.reserve_view(account, book, self._proofs, self._now())
-            exposure = portfolio.validate(
-                account, risk_book, self._now(), limit=self._capacity, reconciling=True
+            budget_state, reductions = portfolio.maintenance(
+                account,
+                risk_book,
+                self._now(),
+                limit=self._capacity,
+                cash=self._state.get("fullBudget") is True,
             )
-            cash = self._state.get("fullBudget") is True
-            portfolio.budget(
-                account.balance,
-                exposure,
-                portfolio.Exposure(),
-                slots=self._capacity,
-                cash=cash,
-                settled=portfolio.settled_margin(account, book) if cash else 0,
-            )
+            if budget_state == "available" and not reductions:
+                problem = budget_state
         except portfolio.PortfolioCheck as exc:
             problem = exc.code
         except Rejected:
             problem = "risk_data"
+        # 先处理明确超出维持线的仓位。只对本人当前授权且已结算的原仓执行。
+        # 退出未核清前，原账本保留全额预占，不能使用预期释放的额度。
+        if reductions:
+            if recovering or self._review or self._binding.api._unknown or self._state["pending"]:
+                problem = next(iter(reductions.values()))
+            elif not self._closing.is_set():
+                for symbol, code in reductions.items():
+                    holding = book[symbol]["holding"]
+                    if holding["clOrdId"] in self._original_legs or not self._active.is_set():
+                        return
+                    self._close_leg(
+                        symbol, portfolio.scoped(account, symbol), holding, review.REASONS[code]
+                    )
+                    if self._review or self._binding.api._unknown:
+                        return
+                symbols = [s for s in symbols if s not in reductions]
+        if not symbols:
+            return
         model = None
         if (
             not (problem or self._review or self._binding.api._unknown)

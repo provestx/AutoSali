@@ -96,7 +96,7 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
   public static let fullBudgetChoice = -1
   public static let choices = percentages + [fullBudgetChoice]
   public var budgetChoice: Int { fullBudget == true ? Self.fullBudgetChoice : (notionalPercent ?? 0) }
-  public static let fullLimits = "按可用 USDT 均分，按名义额预留入场 10 和退出 30 基点。总名义限权益 100%，单币限 25%，多空不抵扣。3 倍杠杆时保证金最多约为权益的三分之一"
+  public static let fullLimits = "按可用 USDT 均分，按名义额预留入场 10 和退出 30 基点。总名义限权益 100%，单币限 25%，入场各留 0.2% 波动余量。多空不抵扣，3 倍杠杆保证金最多约为权益的三分之一"
   public static func targetLabel(_ percent: Int) -> String {
     if percent == fullBudgetChoice { return "满仓探索 · 可用 USDT 保证金预算" }
     return percent == 0 ? "每币最小张数" : "目标总名义仓位为 USDT 权益的 \(percent)%"
@@ -106,8 +106,8 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
     if percent == Self.fullBudgetChoice, slots > 0, let account,
       let equity = Double(account.equity), let free = Double(account.available) {
       let pool = portfolio?.cashPool.flatMap { Double($0) } ?? max(0, min(equity, free))
-      let nominal = min(equity * 0.25, equity / Double(slots))
-      return label + String(format: " · 本席含费用预算 %.2f · 单币名义上限 %.2f USDT", pool / Double(slots), nominal)
+      let nominal = min(equity * 0.25, equity / Double(slots)) * 0.998
+      return label + String(format: " · 本席含费用预算 %.2f · 单币入场名义上限 %.2f USDT", pool / Double(slots), nominal)
     }
     guard percent > 0, slots > 0, let account, let equity = Double(account.equity), equity > 0 else { return label }
     let total = equity * Double(percent) / 100
@@ -162,10 +162,43 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
       return "已占保证金 " + money(usedMargin) + costs + " · 未分配预算 " + money(cashRemaining) + " USDT"
     }
     public let checkingReceipt, independentReview: Bool?
+    public let budgetState, verificationIssue, grossExcess: String?
+    public var urgentBudget: Bool {
+      ["risk_cap", "gross_cap", "margin_cap", "available"].contains(budgetState ?? "")
+    }
+    public var budgetMessage: String? {
+      guard verified else { return nil }
+      let excess = Double(grossExcess ?? "") ?? 0
+      let delta = excess > 0 && excess < 0.0001 ? "<0.0001" : String(format: "%.4f", excess)
+      let above = "名义预占超出上限 " + delta + " USDT"
+      switch budgetState {
+      case "full": return "新增预算已满 · 保留原仓复评，额度恢复后自动复核"
+      case "drift": return above + " · 在 0.5% 波动范围内，暂停新增，回落后自动复核"
+      case "symbol_drift": return "单币名义预占轻微超限 · 暂停新增，回落后自动复核"
+      case "risk_cap": return "常规或兜底损失预算超限 · 禁止新增，核对只减仓回执"
+      case "gross_cap": return (excess > 0 ? above : "单币超出名义上限") + " · 超过维持线，核对只减仓回执"
+      case "margin_cap": return "保证金预占超限 · 禁止新增，核对只减仓回执"
+      case "available": return "可用资金未满足预留要求 · 禁止新增，请核对预算与余仓"
+      default: return nil
+      }
+    }
+    public var verificationMessage: String {
+      switch verificationIssue {
+      case "pending_order": return "原委托尚未核清 · 暂缓新增，按原编号核对回执"
+      case "protection_count", "protection": return "原保护数量或内容不符 · 暂缓新增，请核对保护单"
+      case "position_set", "position_size", "entry_price": return "持仓与账本不符 · 暂缓新增，请核对归属、张数与均价"
+      case "open_orders": return "存在未核清挂单 · 暂缓新增，请核对原委托"
+      case "leg_issue": return "单币归属或退出待核实 · 暂缓新增，请核对余仓和回执"
+      case "seat_cap": return "持仓与席位配置不一致 · 暂缓新增"
+      case "stop": return "已触及保护价 · 请核对只减仓回执"
+      case "stale": return "持仓已到复评时点 · 请核对复评或退出进度"
+      default: return "组合状态待核实 · 暂缓新增，请核对持仓、保护和委托"
+      }
+    }
     public let riskNormal, riskBackup, reservedMargin, gross, grossLimit, normalLimit, backupLimit: String
     fileprivate var valid: Bool {
       guard (1...5).contains(limit), items.count <= limit, Set(items.map(\.instId)).count == items.count,
-        [cashPool, cashPerSeat, cashRemaining, cashReserve, exitReserve, usedMargin].compactMap({ $0 }).allSatisfy(Self.amount),
+        [cashPool, cashPerSeat, cashRemaining, cashReserve, exitReserve, usedMargin, grossExcess].compactMap({ $0 }).allSatisfy(Self.amount),
         [riskNormal, riskBackup, reservedMargin, gross, grossLimit, normalLimit, backupLimit].allSatisfy(Self.amount)
       else { return false }
       return items.allSatisfy { item in

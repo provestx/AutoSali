@@ -2085,6 +2085,7 @@ def test_cash_dynamic_five_slots(
     pg_db, venues, clock, tmp_path, multi_catalog, five, leverage, free
 ):
     # 直接走模拟传输，逐笔扣减可用资金、返回实际逐仓占用。按标记价 100 和面值 0.01 计。
+    equity = D(5000)
     old = venues.transport.handler
 
     def send(req):
@@ -2117,8 +2118,8 @@ def test_cash_dynamic_five_slots(
                         "details": [
                             dict(
                                 DETAIL,
-                                eq="5000",
-                                availBal=format(free - used, "f"),
+                                eq=format(equity, "f"),
+                                availBal=format(min(free, equity) - used, "f"),
                                 uTime=str(clock[0]),
                             )
                         ]
@@ -2135,7 +2136,12 @@ def test_cash_dynamic_five_slots(
     with closing(DemoSession(pg_db[0], KEYS, home=tmp_path)) as s:
         s.connect()
         v = s.three_minute(
-            Event(), identity=multi_catalog(3, 5), target_percent=strategy.FULL, rolling=True
+            Event(),
+            identity=multi_catalog(3, 5),
+            target_percent=strategy.FULL,
+            rolling=True,
+            cost_aware=True,
+            dynamic=True,
         )
         for _ in range(5):
             v = s.tick()
@@ -2163,6 +2169,93 @@ def test_cash_dynamic_five_slots(
             assert D(free) * D(".98") < D(b["usedMargin"]) < D(free)
         s.tick()
         assert len(venues.posts) == 5 and not v["pending"]
+
+        if leverage == 3 and free == 5000:
+            gross = D(b["gross"])
+            assert gross <= D(5000) * portfolio.ENTRY_FACTOR
+            before = dict(venues.protection)
+            # 双向五仓，权益重新估值。与真实故障量级相同，不使用任何用户账单。
+            equity = gross / D("1.00047")
+            clock[0] += three.STEP
+            live = s.tick()
+            drift = live["portfolio"]
+            assert drift["verified"] and drift["budgetState"] == "drift"
+            assert D(drift["grossExcess"]) == gross - equity
+            assert all(x["extensions"] == 1 for x in drift["items"])
+            assert venues.protection == before and len(venues.posts) == 5
+            # 只读慢采样后必须两次复核，名义轻微漂移不能升级为人工授权锁。
+            api = s._binding.api
+            api._reader._synced_at -= 55
+
+            def slow(_):
+                clock[0] += 2200
+                return response([{"ts": str(clock[0] - 1100)}])
+
+            venues.data["public/time"] = slow
+            assert s.tick()["fault"]["faultCheck"] == "clock_rtt" and api._write_hold
+            venues.data["public/time"] = lambda _: response([{"ts": str(clock[0])}])
+            assert s.tick()["recoveryChecks"] == 1 and api._write_hold
+            restored = s.tick()
+            assert restored["verified"] and not api._write_hold and restored["state"] == "running"
+            assert restored["portfolio"]["budgetState"] == "drift" and len(venues.posts) == 5
+            equity = D(5050)
+            normal = s.tick()["portfolio"]
+            assert normal["budgetState"] == "open" and D(normal["grossExcess"]) == 0
+            assert len(venues.posts) == 5
+            # 显著超限只减一席。即便同轮其他四币复评，也不会把它们一并清空。
+            equity = gross / D("1.006")
+            clock[0] += three.STEP
+            s.tick()
+            assert len(venues.posts) == 6 and venues.posts[-1][1]["reduceOnly"]
+            live = s.tick()
+            assert len(venues.positions) == len(venues.protection) == 4
+            assert live["portfolio"]["verified"] and all(
+                x["extensions"] == 2 for x in live["portfolio"]["items"]
+            )
+            assert len(venues.posts) == 6
+            # 盈利方向移动也可能拉大到原保护的损失，逐币上限不得用组合余量抵扣。
+            coin = next(k for k, pos in venues.positions.items() if D(pos["pos"]) > 0)
+            venues.positions[coin]["markPx"] = "101.5"
+            s.tick()
+            assert len(venues.posts) == 7 and venues.posts[-1][1]["instId"] == coin
+            assert venues.posts[-1][1]["reduceOnly"] and len(venues.protection) == 3
+            assert any("损失预算超限" in r.get("reason", "") for r in records(pg_db[0]))
+
+
+def test_drift_is_never_entry_credit():
+    funds = Funds(D(5000), D(3300), 1)
+    own = Exposure(D(14), D(24), D("1000.47"), D(331))
+    legs = {k: own for k in "ABCDE"}
+
+    def plan():
+        return portfolio._limits(funds, legs, cash=True, settled=D(1600))
+
+    assert plan() == ("drift", {})
+    with pytest.raises(Rejected):
+        portfolio.budget(funds, own.scale(D(5)), Exposure(notional=D(1)), cash=True, slots=5)
+    legs["A"] = Exposure(notional=D("1023.12"))
+    assert plan() == ("drift", {})  # 5025 / 5000
+    legs["A"] = Exposure(notional=D("1023.1201"))
+    assert plan() == ("gross_cap", {"A": "gross_cap"})
+    legs = {"A": Exposure(notional=D("1250.01"))}
+    assert plan() == ("symbol_drift", {})
+    legs["A"] = Exposure(notional=D("1256.26"))
+    assert plan() == ("gross_cap", {"A": "gross_cap"})
+    legs = {"A": Exposure(backup=D("50.01")), "B": Exposure(normal=D("25.01"))}
+    assert plan() == ("risk_cap", {"A": "risk_cap", "B": "risk_cap"})
+    legs = {"A": Exposure(margin=D(3300), notional=D(1000))}
+    assert portfolio._limits(funds, legs, cash=True, settled=0)[0] == "available"
+    legs = {"A": Exposure(margin=D(1251), notional=D(1000))}
+    assert portfolio._limits(funds, legs, cash=False, settled=0)[0] == "margin_cap"
+    low = Funds(D(5000), D(1499), 1)
+    assert portfolio._limits(low, {"A": own}, cash=False, settled=0) == ("available", {})
+    # 有空席仍按含手续费的动态余量与名义缓冲从严检查。
+    held = Exposure(notional=D(3992), margin=D(1335))
+    portfolio.budget(funds, held, Exposure(notional=D(998), margin=D(334)), slots=5, cash=True)
+    with pytest.raises(Rejected):
+        portfolio.budget(
+            funds, held, Exposure(notional=D("998.001"), margin=D(334)), slots=5, cash=True
+        )
 
 
 @pytest.mark.postgres

@@ -47,7 +47,7 @@ set +eu
     trap 'set +eu; stop_child "${app_pid:-}"; stop_child "${socket_pid:-}"' EXIT
     trap 'exit 130' INT
     trap 'exit 143' TERM
-    log_status "AutoSali 0.5.24 · 本机离线验收 · $(TZ=Asia/Shanghai date +%Y-%m-%dT%H:%M:%S) 北京时间"
+    log_status "AutoSali 0.5.25 · 本机离线验收 · $(TZ=Asia/Shanghai date +%Y-%m-%dT%H:%M:%S) 北京时间"
     log_status "只读取内置历史快照与本机临时服务。不会连接交易所或上传文件。"
     if [[ "$(uname -s)" != Darwin ]]; then
         log_status "当前系统不是 macOS，未运行原生验收。"
