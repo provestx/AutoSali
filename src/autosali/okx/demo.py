@@ -310,6 +310,8 @@ def _operation(method):
                 raise
             except (httpx.HTTPError, OSError) as exc:
                 raise _transport_error(exc) from None
+            except AccountCheck as exc:
+                raise DemoError("validation", exc) from None
             except Rejected as exc:
                 raise DemoError("validation", str(exc)) from None
             except (ValueError, ArithmeticError, TypeError, KeyError):
@@ -648,10 +650,29 @@ class DemoAPI:
     def _pending(self, symbol, endpoint, key, **query):
         query.update(_filter(symbol))
         self._ready()
-        rows = all_pages(self._reader, endpoint, key, **query)
+        try:
+            rows = all_pages(self._reader, endpoint, key, **query)
+        except (AccountCheck, DemoError):
+            raise
+        except Rejected:
+            if endpoint == Endpoint.ALGOS:
+                raise AccountCheck("algo_rows") from None
+            raise
         for row in rows:
-            _instrument(row, symbol)
-        latest = max((timestamp(r["uTime"]) for r in rows if r.get("uTime")), default=0)
+            try:
+                _instrument(row, symbol)
+            except DemoError:
+                raise
+            except Rejected:
+                if endpoint == Endpoint.ALGOS:
+                    raise AccountCheck("algo_instid") from None
+                raise
+        try:
+            latest = max((timestamp(r["uTime"]) for r in rows if r.get("uTime")), default=0)
+        except Rejected:
+            if endpoint == Endpoint.ALGOS:
+                raise AccountCheck("algo_utime") from None
+            raise
         if latest:
             cutoff = self._response_clock(latest)
             if latest > cutoff:
@@ -673,7 +694,7 @@ class DemoAPI:
                 if key in found and any(
                     found[key].get(k) != v for k, v in row.items() if k != "observedAt"
                 ):
-                    raise DemoError("protocol", "策略单快照不一致")
+                    raise DemoError("protocol", AccountCheck("algo_conflict"))
                 found[key] = row
         return list(found.values())
 

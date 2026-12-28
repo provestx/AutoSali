@@ -4,7 +4,7 @@ import asyncio
 from dataclasses import dataclass, field
 from decimal import Decimal
 
-from .account import ALGO_TYPES, Funds, funds, verify_config
+from .account import ALGO_TYPES, AccountCheck, Funds, funds, verify_config
 from .wire import Endpoint, Reader, Rejected, number, objects, single
 from .ws import login, socket, subscribed, subscriptions
 
@@ -19,8 +19,12 @@ def all_pages(
         for row in page:
             oid = row.get(id_field)
             if not isinstance(oid, str) or not oid.isascii() or not oid.isdecimal():
+                if endpoint == Endpoint.ALGOS:
+                    raise AccountCheck("algo_algoid")
                 raise Rejected("委托或成交标识无效")
             if oid in found and row != found[oid]:
+                if endpoint == Endpoint.ALGOS:
+                    raise AccountCheck("algo_page")
                 raise Rejected("翻页期间委托或成交发生变化")
             found[oid] = row
         if len(page) < 100:
@@ -29,6 +33,8 @@ def all_pages(
             raise Rejected("历史记录超过本次核对范围，不能视为完整")
         cursor = page[-1][id_field]
         if cursor in seen:
+            if endpoint == Endpoint.ALGOS:
+                raise AccountCheck("algo_cursor")
             raise Rejected("分页游标重复")
         seen.add(cursor)
         query["after"] = cursor

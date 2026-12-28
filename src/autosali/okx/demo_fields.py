@@ -1,5 +1,6 @@
 """只允许研究和会话核验需要的模拟盘字段离开适配器。未知值不补零。"""
 
+from .account import AccountCheck
 from .contracts import identifier
 from .wire import Rejected, check_symbol, number, timestamp
 
@@ -63,19 +64,25 @@ def select(row: dict, fields: str) -> dict:
         value = row.get(key)
         if value in ("", None):
             continue
-        if not isinstance(value, str):
-            raise Rejected("模拟盘字段类型异常")
-        if key in _VALUES:
-            if value not in _VALUES[key]:
-                raise Rejected("模拟盘回报超出支持范围")
-        elif key == "instId":
-            check_symbol(value)
-        elif key in ("ordId", "clOrdId", "tradeId", "algoId", "algoClOrdId"):
-            identifier(value)
-        elif key in ("cTime", "uTime", "fillTime", "ts"):
-            if 1_000_000_000 <= timestamp(value) < 10_000_000_000:
-                raise Rejected("模拟盘时间疑似 Unix 秒，须使用 UTC 毫秒")
-        else:
-            number(value, signed=True)
+        try:
+            if not isinstance(value, str):
+                raise Rejected("模拟盘字段类型异常")
+            if key in _VALUES:
+                if value not in _VALUES[key]:
+                    raise Rejected("模拟盘回报超出支持范围")
+            elif key == "instId":
+                check_symbol(value)
+            elif key in ("ordId", "clOrdId", "tradeId", "algoId", "algoClOrdId"):
+                identifier(value)
+            elif key in ("cTime", "uTime", "fillTime", "ts"):
+                if 1_000_000_000 <= timestamp(value) < 10_000_000_000:
+                    raise Rejected("模拟盘时间疑似 Unix 秒，须使用 UTC 毫秒")
+            else:
+                number(value, signed=True)
+        except Rejected:
+            if fields == STOP:
+                # 静态字段名来自本机白名单，不记录值或外部异常文本。
+                raise AccountCheck("algo_" + key.lower()) from None
+            raise
         result[key] = value
     return result

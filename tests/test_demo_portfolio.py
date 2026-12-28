@@ -3660,3 +3660,178 @@ def test_manual_net_close_report_32_contracts(side, subtype):
         )
     with pytest.raises(Incomplete, match="末笔成交编号"):
         verify_trades(record, [a], side, t - 3_840_000, t + 1000, D(32))
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize(
+    "case",
+    [
+        "healthy",
+        "cancel",
+        "lost",
+        "changed",
+        "stale",
+        "swapped",
+        "slow",
+        "identity",
+        "stop",
+        "repeated",
+        "unknown",
+        "conflict",
+    ],
+)
+def test_algo_sample_same_run(pg_db, venues, clock, tmp_path, case):
+    venues.products = venues.products[:3]
+    with closing(DemoSession(pg_db[0], KEYS, home=tmp_path)) as s:
+        s.connect()
+        live = s.three_minute(Event(), rolling=True, cost_aware=True, dynamic=True)
+        for _ in range(3):
+            s.tick()
+        assert len(venues.posts) == len(venues.positions) == len(venues.protection) == 3
+        api = s._binding.api
+        stop = venues.protection[BTC]
+        if case == "unknown":
+            api._unknown = True
+        field = "algoClOrdId" if case == "conflict" else "uTime"
+        saved = stop.get(field)
+        stop[field] = "sensitive-fixture"
+        v = s.tick()
+        assert v["state"] == "blocked" and not v["verified"] and not api._running
+        assert v["fault"]["faultCheck"] == "algo_" + field.lower()
+        assert v["fault"]["faultEndpoint"] == "ALGOS" and v["fault"]["faultHTTP"] == 200
+        assert "sensitive-fixture" not in str(v) + str(records(pg_db[0]))
+        if case in ("unknown", "conflict"):
+            assert not v.get("canRecover")
+            return
+        assert v["canRecover"] and api._write_hold and not v.get("resumeExits")
+        if case == "repeated":
+            assert s.tick()["canRecover"] and not api._running
+        if saved is None:
+            del stop[field]
+        else:
+            stop[field] = saved
+        assert s.tick()["canRecover"] and not api._running
+        with pytest.raises(Rejected):
+            s.recover()
+        first = s.recover(confirmed=True)
+        assert first["recoveryChecks"] == 1 and api._write_hold and len(venues.posts) == 3
+        if case == "cancel":
+            s.pause()
+        if case == "lost":
+            venues.protection.pop(BTC)
+        if case == "slow":
+            normal_lookup = s._lookup
+
+            def slow_lookup(pending):
+                clock[0] += 2100
+                return normal_lookup(pending)
+
+            s._lookup = slow_lookup
+        if case == "swapped":
+            stop["algoId"] = "1234567890"
+        if case == "identity":
+            venues.data["account/config"] = [{}]
+        if case == "changed":
+            next(iter(venues.executions.values()))["fee"] = "-0.002"
+        if case == "stale":
+            clock[0] += three.STEP
+        if case == "stop":
+            venues.positions[BTC]["markPx"] = "50" if D(venues.positions[BTC]["pos"]) > 0 else "150"
+        result = s.tick()
+        if case == "slow":
+            assert result["fault"]["faultCheck"] == "recheck_timeout"
+        assert result["sessionId"] == live["sessionId"] and len(venues.posts) == 3
+        if case in ("healthy", "repeated"):
+            assert result["state"] == "running" and result["portfolio"]["verified"]
+            assert result["fault"]["faultRecovered"] and api._running and not api._write_hold
+            assert result["reviewSha256"] == strategy.DYNAMIC_REVIEW
+            assert len([r for r in records(pg_db[0]) if r["kind"] == "fill"]) == 3
+        else:
+            assert result["state"] in ("paused", "blocked") and not api._running
+            assert not result.get("canRecover")
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize("five", ["exits"])
+async def test_finder_algo_sample_explore(
+    pg_db, venues, monkeypatch, tmp_path, keychain, multi_catalog, five
+):
+    from autosali.okx import features
+
+    monkeypatch.setattr(
+        demo.DemoController, "_official", staticmethod(lambda v: v["source"] == "fixture")
+    )
+    monkeypatch.setattr(demo, "PERIOD", 0.05)
+    monkeypatch.setattr(features, "INTERVAL", 0)
+    venues.products = venues.products[:3]
+    handler = venues.transport.handler
+
+    def public(req):
+        if req.headers.get("x-simulated-trading") == "1":
+            return handler(req)
+        assert req.method == "GET" and not any(k.startswith("ok-access") for k in req.headers)
+        if req.url.path.endswith("/public/instruments"):
+            return response(venues.products)
+        assert req.url.path.endswith("/market/history-candles")
+        return response(
+            previous.minutes(
+                int(req.url.params["after"]),
+                previous="99.5" if req.url.params["instId"] == ETH else "102",
+            )
+        )
+
+    venues.transport.handler = public
+    identity = multi_catalog(2, 5)
+    async with socket(pg_db, tmp_path, monkeypatch) as request:
+
+        async def wait_for(predicate):
+            async with asyncio.timeout(12):
+                while True:
+                    view = (await request(op="snapshot"))["data"]["demo"]
+                    if predicate(view):
+                        return view
+                    await asyncio.sleep(0.025)
+
+        assert (await request(**CONFIG, revision=(await settled(request))["revision"]))["ok"]
+        cmd = dict(
+            op="demoThree",
+            confirmed=True,
+            model=three.MODEL,
+            revision=(await settled(request))["revision"],
+            contract=strategy.EXITS,
+            fullBudget=True,
+            sizingSha256=strategy.CASH,
+            reviewSha256=strategy.DYNAMIC_REVIEW,
+            featureSha256=three.PUBLIC,
+            **identity,
+        )
+        assert (await request(**cmd))["ok"]
+        live = await wait_for(
+            lambda v: (
+                v["state"] == "running" and not v["pending"] and len(v["account"]["positions"]) == 3
+            )
+        )
+        assert live["strategy"]["rule"]["id"] == "explore" and live["strategy"]["limit"] == 5
+        venues.protection[BTC]["uTime"] = "bad-sample"
+        blocked = await wait_for(lambda v: v.get("canRecover"))
+        assert blocked["fault"]["faultCheck"] == "algo_utime"
+        assert not (await request(op="demoVerify", revision=blocked["revision"]))["ok"]
+        del venues.protection[BTC]["uTime"]
+        confirm = {"op": "demoRecover", "confirmed": True, "revision": blocked["revision"]}
+        assert (await request(**confirm))["ok"]
+        assert not (await request(**confirm))["ok"]
+        recovered = await wait_for(lambda v: v["state"] == "running" and v["verified"])
+        assert recovered["portfolio"]["verified"] and recovered["fault"]["faultRecovered"]
+        assert all(
+            recovered[key] == live[key]
+            for key in (
+                "strategy",
+                "sessionId",
+                "startedAt",
+                "featureSha256",
+                "reviewSha256",
+                "sizingSha256",
+                "fullBudget",
+            )
+        )
+        assert len(venues.posts) == len(venues.protection) == 3

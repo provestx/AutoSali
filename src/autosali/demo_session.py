@@ -164,6 +164,8 @@ class DemoSession:
         self._stage = "session"
         self._deferred_fault = None
         self._original_legs = set()
+        # 仅本进程、本场次。保留已核实开仓的原始意图和终态，用于读取故障后逐笔比对。
+        self._entry_proofs = {}
         self._receipt_faults = {}
         self._fast_finish = False
         self._proofs = {}
@@ -2230,6 +2232,8 @@ class DemoSession:
                     {"kind": "error", "reason": "原保护单及逐笔成交已核清。", **recovered}
                 )
         self._save(*events, leg=leg, holding=None)
+        if leg:
+            self._entry_proofs.pop(leg, None)
         self._view["protection"] = None
         self._view["experimentStatus"] = "已核实交易所保护单成交，本币无余仓。"
 
@@ -2406,7 +2410,12 @@ class DemoSession:
         self._active.clear()
         self._binding.api.pause()
         retry.update(generation=retry["generation"] + 1, manual=True, checks=0)
-        self._status("blocked", "只读复核已超时，执行已暂停。请确认后重新复核原会话。")
+        self._status(
+            "blocked",
+            "保护单读取未通过，已暂停。请确认复核原会话，核清前禁止提交。"
+            if retry.get("protection_sample")
+            else "只读复核已超时，执行已暂停。请确认后重新复核原会话。",
+        )
 
     def recover(self, *, confirmed=False):
         with self._lock:
@@ -2429,7 +2438,60 @@ class DemoSession:
             self._status("recovering", "已确认重新复核，连续两次核实前禁止提交。")
             return self.tick()
 
+    def _protection_sample(self, exc):
+        # 只为本进程已核实的原仓保留手动复核，单次异常不能证明交易所保护仍有效。
+        trace = getattr(exc, "demo_trace", None)
+        if not (
+            self._stage == "account"
+            and isinstance(exc, DemoError)
+            and exc.kind == "validation"
+            and not exc.code
+            and not exc.unknown
+            and trace
+            and trace[0] == "ALGOS"
+            and trace[2] == 200
+            and exc.diagnostic
+            in {
+                "algo_rows",
+                "algo_page",
+                "algo_ctime",
+                "algo_utime",
+                "algo_sz",
+                "algo_sltriggerpx",
+                "algo_slordpx",
+            }
+            and not self._closing.is_set()
+            and not self._state.get("finishing")
+            and not self._state.get("exitBlocked")
+            and not self._original_legs
+            and not self._state.get("pending")
+            and not self._receipt_faults
+            and self._state.get("book")
+        ):
+            return False
+        for symbol, leg in self._state["book"].items():
+            held = leg.get("holding")
+            pair = self._entry_proofs.get(symbol)
+            if not held or not pair or leg.get("pending"):
+                return False
+            pending, receipt_view, stop_id = pair
+            key = held["clOrdId"]
+            api = self._binding.api
+            if (
+                pending["sessionId"] != self._journal.session_id
+                or pending["body"]["clOrdId"] != key
+                or key not in api._owned
+                or not stop_id
+                or pending["body"]["reduceOnly"]
+                or not receipt_view.terminal
+                or receipt_view.order_id != api._ids.get(key)
+                or receipt_view.cumulative != abs(number(held["net"], signed=True))
+            ):
+                return False
+        return True
+
     def _hold_read(self, exc):
+        sample = self._protection_sample(exc)
         if (
             not self._view.get("threeMinute")
             or not self._binding.experiment
@@ -2441,7 +2503,7 @@ class DemoSession:
                     and getattr(exc, "demo_trace", ("",))[0] in ("TIME", "CONFIG")
                 )
             )
-            or not self._retryable_read(exc)
+            or not (sample or self._retryable_read(exc))
             or not (self._active.is_set() or (self._recovery or {}).get("manual"))
             or not self._recheckable()
         ):
@@ -2477,7 +2539,10 @@ class DemoSession:
         self._fault(
             exc, "account", pending=bool(self._state["pending"]), blocking=True, read_hold=True
         )
-        if expired:
+        if sample:
+            retry["protection_sample"] = True
+            self._await_confirmation()
+        elif expired:
             self._await_confirmation()
         return True
 
@@ -2600,6 +2665,31 @@ class DemoSession:
             return False
         except Rejected as exc:
             lock("recheck_risk" if str(exc) == portfolio.NO_CAPACITY else "recheck_book")
+        if retry.get("protection_sample"):
+            if self._closing.is_set() or not book or account.orders or isolated:
+                lock("algo_evidence")
+            # 复查实仓之前核准的保护编号和逐笔成交。两轮都必须和同一份原始证据相符。
+            checked_at = self.timeline_ms()
+            for symbol, leg in book.items():
+                held = leg["holding"]
+                pos = account.positions[symbol]
+                original, settled, stop_id = self._entry_proofs[symbol]
+                if self._lookup(original) != settled:
+                    lock("algo_evidence")
+                stop = portfolio.scoped(account, symbol).stops[0]
+                if stop["algoId"] != stop_id:
+                    lock("algo_evidence")
+                if exploration.exit_signal(self._strategy, pos.net, pos.average, pos.mark) or (
+                    pos.net * (pos.mark - number(held["normal"], positive=True)) <= 0
+                ):
+                    lock("algo_expired")
+            if not 0 <= self.timeline_ms() - checked_at <= QUOTE_MS:
+                lock("recheck_timeout")
+            if any(self._now() >= leg["holding"]["exitAt"] for leg in book.values()):
+                lock("algo_expired")
+            self._journal.check()
+            if not 0 <= self.timeline_ms() - retry["started"] <= 90000:
+                self._await_confirmation()
         if retry.get("manual"):
             return False
         retry["checks"] += 1
@@ -3011,6 +3101,15 @@ class DemoSession:
                         raise Rejected(portfolio.UNVERIFIED)
                 return
             self._binding.api._terminal_verified(pending["body"]["clOrdId"], evidence.order_id)
+            if holding and not pending["body"]["reduceOnly"]:
+                if account.covered(holding, self._now()):
+                    self._entry_proofs[symbol] = (
+                        deepcopy(pending),
+                        evidence,
+                        account.stops[0]["algoId"],
+                    )
+            else:
+                self._entry_proofs.pop(symbol, None)
             self._view["experimentStatus"] = (
                 "模拟成交已核实，逐币检查保护与退出条件。"
                 if holding
@@ -3367,6 +3466,7 @@ class DemoSession:
         self._plan = None
         self._scan = None
         self._last_scan.clear()
+        self._entry_proofs.clear()
         self._binding = self._journal = None
         self._fixture_offset = 0
         self._stack.close()
