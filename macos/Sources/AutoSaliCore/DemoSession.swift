@@ -60,6 +60,15 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
   public let verified: Bool
   public let configured, canStart: Bool?
   public let verifiedAt, observedAt, lastAccountAt: Int?
+  public let serverOffsetMs, clockUncertaintyMs: Int?
+
+  private func freshAccount(at local: Int) -> Bool {
+    let offset = serverOffsetMs ?? 0
+    let (now, overflow) = local.addingReportingOverflow(offset)
+    guard !overflow, (-29999...29999).contains(offset),
+      let stamp = lastAccountAt, stamp > 0, stamp <= now else { return false }
+    return now - stamp < 20_000
+  }
   public let pending, hasPosition: Bool?
   public let sessionId, model: String?
   public let revision: String?
@@ -411,7 +420,7 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
       state == .paused || (state == .finishing && resumeExits == true),
       revision != nil, sessionId != nil, finishing != true || resumeExits == true, experiment != true,
       startedAt == nil || threeMinute == true, account?.source == .official,
-      let stamp = lastAccountAt, stamp > 0, stamp <= now, now - stamp < 20_000,
+      freshAccount(at: now),
       problem == nil else { return false }
     if resumeExits == true {
       return threeMinute == true && portfolio?.items.isEmpty == false
@@ -476,7 +485,7 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
       startedAt == nil || experiment == true,
       pending == false, hasPosition == false, account?.source == .official,
       account?.positions?.isEmpty == true, account?.openOrders == 0, account?.stops == 0,
-      let stamp = lastAccountAt, stamp > 0, stamp <= now, now - stamp < 20_000
+      freshAccount(at: now)
     else { return false }
     return problem == nil
   }
@@ -830,7 +839,7 @@ public enum DemoSessionFault: Error, Sendable, Equatable {
     case .limited: return "欧易暂时限频。请稍后刷新核对，不要重复提交操作。"
     case .timeout: return "欧易应答超时，结果待核实。请核对会话状态与模拟盘回执，勿重复提交。"
     case .environment: return "环境不匹配。请从欧易「模拟交易」重新创建专户 API，连接不会切换到实盘。"
-    case .clock: return "签名时间不符。请在 Mac 的「系统设置 → 通用 → 日期与时间」开启自动校时，再验证连接。"
+    case .clock: return "未取得可信的欧易时间或签名时间被拒。请查看校时诊断，网络恢复后重新验证。"
     case .passphrase: return "口令不符。请核对创建这组模拟 API 时设置的 Passphrase。"
     case .network: return "连接受限。请检查网络和模拟 API 的 IP 白名单，再验证连接。"
     case .permissions: return "权限不符。请只授予模拟 API 读取和交易权限，关闭提币。"
@@ -843,7 +852,7 @@ public enum DemoSessionFault: Error, Sendable, Equatable {
     case .autoLoan: return "未确认自动借币已关闭。请在欧易模拟账户核对借币设置。"
     case .copyRole: return "未核实普通交易角色。请核对模拟账户是否正在带单或跟单。"
     case .assetCurrency: return "余额明细缺少币种或有重复记录。请稍后重新验证，不必移除闲置虚拟币。"
-    case .assetTime: return "余额更新时间缺失或晚于服务器时间。请检查系统自动校时，稍后重新验证。"
+    case .assetTime: return "余额更新时间缺失或晚于欧易校准时间。请稍后复核。"
     case .assetDebt: return "检测到负债、利息或负余额。请在模拟账户资产明细中核对借款和利息。"
     case .assetBusy: return "其他币种有冻结、占用或持仓风险。请在模拟盘核对挂单、仓位和策略。闲置虚拟币可保留。"
     case .assetUnverified: return "余额明细不足以核实占用。请刷新模拟盘资产后重新验证。无需卖出闲置虚拟币。"

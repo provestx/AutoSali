@@ -144,6 +144,7 @@ def test_precision_and_late_mark(monkeypatch):
     }
     for mark, expected in [("100.6", "strategy_profit"), ("99.7", "strategy_stop"), ("99", "stop")]:
         api = SimpleNamespace(
+            account_clock=demo_review.three.now_ms,
             review_market=lambda *_, mark=mark: (D(mark), 180000, 1, D(1), D(1), D(1))
         )
         code, _, events = demo_review.decision(

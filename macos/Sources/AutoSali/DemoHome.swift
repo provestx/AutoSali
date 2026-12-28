@@ -315,11 +315,11 @@
   }
 
   @MainActor private struct ScanCountdown: View, Equatable {
-    let next: Int
+    let next, offset: Int
     var body: some View {
       HStack {
         TimelineView(.periodic(from: .now, by: 1)) { context in
-          let seconds = max(0, Int(ceil(Double(next) / 1000 - context.date.timeIntervalSince1970)))
+          let seconds = max(0, Int(ceil((Double(next) - Double(offset)) / 1000 - context.date.timeIntervalSince1970)))
           Text(seconds > 0 ? String(format: "%02d:%02d", seconds / 60, seconds % 60) : "核对中")
             .font(.title.bold().monospacedDigit()).foregroundStyle(Style.teal)
             .lineLimit(1).minimumScaleFactor(0.8).frame(width: 82, alignment: .leading)
@@ -334,7 +334,7 @@
     var body: some View {
       Panel("市场扫描") {
         if let next = status.nextThreeAt, status.state == .running {
-          ScanCountdown(next: next).equatable()
+          ScanCountdown(next: next, offset: status.serverOffsetMs ?? 0).equatable()
         }
         if let scan = status.threeScan {
           HStack(spacing: 22) {

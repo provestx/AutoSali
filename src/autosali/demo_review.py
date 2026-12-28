@@ -211,7 +211,7 @@ def explain(code, facts):
 def decision(api, model, leg, plan, prior, due, fixture, on_fault, *, cost_aware=False):
     held = leg["holding"]
     symbol, end = held["instId"], held["exitAt"]
-    at = three.now_ms()
+    at = api.account_clock()
     if not end <= at < end + GRACE:
         return "stale", {}, []
     if leg.get("extensions", 0) >= MAX_EXTENSIONS:
@@ -240,7 +240,7 @@ def decision(api, model, leg, plan, prior, due, fixture, on_fault, *, cost_aware
     if signal:
         return signal, facts, []
     if (
-        not end <= three.now_ms() < end + GRACE
+        not end <= api.account_clock() < end + GRACE
         or not 0 <= api.account_clock() - quote < market.QUOTE_MS
     ):
         return "stale", facts, []
@@ -248,7 +248,7 @@ def decision(api, model, leg, plan, prior, due, fixture, on_fault, *, cost_aware
         api,
         model,
         symbol,
-        three.now_ms(),
+        api.account_clock(),
         prior,
         fixture,
         due=due,
@@ -274,7 +274,7 @@ def decision(api, model, leg, plan, prior, due, fixture, on_fault, *, cost_aware
     facts["reviewId"] = row["decisionId"]
     if (
         row["targetStart"] != end
-        or not end <= three.now_ms() < end + GRACE
+        or not end <= api.account_clock() < end + GRACE
         or not 0 <= api.account_clock() - quote < market.QUOTE_MS
     ):
         result = "stale"

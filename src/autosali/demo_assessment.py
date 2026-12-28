@@ -40,9 +40,7 @@ class Window:
 CURRENT = Window("ProvMO 0.1", HOUR, 25, DAY, HOUR)
 
 
-def evaluate(
-    api, journal, home, account, at, *, pending, holding, plan, active, offset, on_fault=None
-):
+def evaluate(api, journal, home, account, at, *, pending, holding, plan, active, on_fault=None):
     """本轮只读取已确认行情和刚完成对账的专户。旧输入不重新发报。"""
     t = xp.shadow_target(at)
     daily = t % DAY == 0
@@ -71,11 +69,13 @@ def evaluate(
             row = journal.forecast(key, shadow=not daily)
             if row is None and not daily and active():
                 rows, received = api.experiment_hours(t, shadow=True)
-                row = new = xp.shadow_prediction(home, rows, received, fixture=journal.fixture)
+                row = new = xp.shadow_prediction(
+                    home, rows, received, fixture=journal.fixture, clock=api.account_clock
+                )
             if row is None:
                 point.update(status="daily_wait", reason="日频信号尚未核实，等待完整行情，不提交。")
             else:
-                CURRENT.validate(row, t, xp.now_ms())
+                CURRENT.validate(row, t, api.account_clock())
                 require(row["forecastKeySha256"] == key)
                 if daily:
                     require(row.get("experimentSha256") == xp.CONTRACT)
@@ -105,7 +105,7 @@ def evaluate(
                 )
                 if not account.balance.available:
                     point.update(status="no_funds", reason="模拟账户无可用资金，不新增。")
-        require(at <= xp.now_ms() < t and 0 <= xp.now_ms() + offset - stamp < QUOTE_MS)
+        require(at <= api.account_clock() < t and 0 <= api.account_clock() - stamp < QUOTE_MS)
     except (Rejected, ValueError, TypeError, ArithmeticError, KeyError, OSError) as exc:
         if isinstance(exc, DemoError) and exc.kind not in {
             "rate_limit",

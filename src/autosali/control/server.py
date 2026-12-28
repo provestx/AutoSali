@@ -161,7 +161,7 @@ class Control:
             if self.demo is None or self.account is not None or not self.managed or self.stopping:
                 raise DemoError("conflict", "此启动模式不接受模拟会话操作")
             if cmd == "demoObserve":
-                return {"observation": observe(self.conn, req)}
+                return {"observation": observe(self.conn, req, clock=self.demo.session.timeline_ms)}
             return self.demo.accept(req)
         if cmd == "snapshot":
             if set(req) != {"op"}:

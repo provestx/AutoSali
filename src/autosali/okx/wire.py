@@ -14,6 +14,8 @@ import httpx
 
 from autosali.settings import Rejected, group, setting
 
+from .demo_clock import ExchangeTime
+
 ORIGIN = "https://openapi.okx.com"
 SYMBOL = re.compile(r"[A-Z0-9]{1,40}-USDT-SWAP")
 NUMERIC = re.compile(r"-?[0-9]{1,32}(?:\.[0-9]{1,32})?")
@@ -180,9 +182,28 @@ class Reader:
         self.read_only_key = read_only_key
         self._offset: int | None = None
         self._synced_at = 0.0
+        self.clock = ExchangeTime(lambda: now_ms(), self._clock_error) if keys else None
+
+    @staticmethod
+    def _clock_error(check, **values):
+        return Rejected("模拟账户时钟未通过验证，请重新校时")
 
     def sync(self) -> int:
         self._offset = None
+        if self.clock is not None:
+
+            def read():
+                rows = self.get(Endpoint.TIME)
+                try:
+                    return timestamp(single(rows).get("ts"))
+                except Rejected:
+                    raise self.clock.error("clock_invalid") from None
+
+            sample = self.clock.sync(read)
+            self._offset = self.clock.anchor.offset
+            self._synced_at = time.monotonic()
+            return sample
+        # 无身份的历史下载和公开巡检不签名，保留单次采样。
         start = now_ms()
         server = timestamp(single(self.get(Endpoint.TIME)).get("ts"))
         end = now_ms()
@@ -193,6 +214,11 @@ class Reader:
         return server
 
     def server_ms(self) -> int:
+        if self.clock is not None:
+            age = int((time.monotonic() - self._synced_at) * 1000)
+            if self._offset is None or not 0 <= age < 60000:
+                raise self.clock.error("clock_expired", age=age, offset=self._offset)
+            return self.clock.now()
         if self._offset is None or time.monotonic() - self._synced_at > 60:
             raise Rejected("请先校验服务器时钟")
         return now_ms() + self._offset
@@ -208,6 +234,9 @@ class Reader:
             params=query,
             headers={"x-simulated-trading": "1", "Accept-Language": "en-US"},
         )
+        if endpoint == Endpoint.TIME and self.clock is not None:
+            request.headers["Cache-Control"] = "no-cache"
+            request.extensions["timeout"] = httpx.Timeout(2.0).as_dict()
         if endpoint == Endpoint.BILLS:
             # 附属读请求与保护核对共用会话线程，缩短每个网络阶段的等待。
             request.extensions["timeout"] = httpx.Timeout(2.0).as_dict()

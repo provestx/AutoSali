@@ -190,6 +190,9 @@
       DisclosureGroup("资金明细与时间记录") {
         VStack(alignment: .leading, spacing: 6) {
           Text(value.source.title + " · 本机同步 " + DemoSessionStatus.eventTime(model.demo.snapshotAt))
+          if let offset = value.serverOffsetMs, let uncertainty = value.clockUncertaintyMs {
+            Text("最近校时 · 欧易相对本机 \(offset) ms · 采样不确定度 ±\(uncertainty) ms")
+          }
           if let stamp = value.lastAccountAt {
             Text("上次专户回执 " + DemoSessionStatus.eventTime(stamp))
           }

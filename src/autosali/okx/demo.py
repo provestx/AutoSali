@@ -21,6 +21,7 @@ from . import demo_fields as fields
 from .account import ALGO_TYPES, AccountCheck, funds, overview, usdt_detail, verify_config
 from .bills import BillCheck, breakdown
 from .contracts import identifier, order_shape
+from .demo_clock import ExchangeTime
 from .notices import banned_at
 from .products import catalog, intersection
 from .reconcile import all_pages
@@ -73,7 +74,7 @@ def _failure(code: str, status: int) -> DemoError:
     if code == "50101":
         return DemoError("environment", "凭证与模拟环境不匹配，禁止切换环境", code=code)
     if code in ("50102", "50112", "50036"):
-        error = DemoError("clock", "请核对系统时间后重新校时", code=code)
+        error = DemoError("clock", "交易所拒绝签名时间，需重新核验连接", code=code)
         error.diagnostic = "clock_auth"
         return error
     if code in ("50110", "50121"):
@@ -145,7 +146,7 @@ def sample_retry(exc):
         and not exc.unknown
         and not exc.code
         and exc.kind == "clock"
-        and exc.diagnostic in ("clock_rtt", "clock_expired")
+        and exc.diagnostic in ("clock_rtt", "clock_expired", "clock_jump", "clock_consensus")
     )
 
 
@@ -182,11 +183,7 @@ class _Reader(Reader):
         self._until = {}
         self.receipt_pages = None
 
-    def server_ms(self):
-        age = int((time.monotonic() - self._synced_at) * 1000)
-        if self._offset is not None and age > 60000:
-            raise clock_error("clock_expired", age=age, offset=self._offset)
-        return super().server_ms()
+        self.clock = ExchangeTime(lambda: now_ms(), clock_error)
 
     def throttle(self, route):
         # 本地窗口满时只等首次请求的名额。不重放服务端限频的请求。
@@ -479,37 +476,14 @@ class DemoAPI:
             self._exits_only = True
 
     def account_clock(self):
-        at = self._reader.server_ms()
-        if abs(at - now_ms()) > 1000:
-            raise clock_error(
-                "clock_offset",
-                offset=self._reader._offset,
-                age=int((time.monotonic() - self._reader._synced_at) * 1000),
-            )
-        return at
+        return self._reader.server_ms()
+
+    def timeline_ms(self):
+        # 允许故障发生后记录重试经过时间，不作为签名或授权证明。
+        return self._reader.clock.timeline()
 
     def _sync_clock(self):
-        before = now_ms()
-        start = time.monotonic()
-        try:
-            sample = self._reader.sync()
-        except DemoError:
-            raise
-        except Rejected as exc:
-            code = "clock_window" if "签名窗口" in str(exc) else "clock_invalid"
-            raise clock_error(code, rtt=int((time.monotonic() - start) * 1000)) from None
-        wall = now_ms() - before
-        elapsed = int((time.monotonic() - start) * 1000)
-        rtt = max(wall, elapsed)
-        offset = self._reader._offset
-        if wall < 0 or elapsed < 0:
-            raise clock_error("clock_jump", rtt=rtt, offset=offset)
-        if rtt > 2000:
-            raise clock_error("clock_rtt", rtt=rtt, offset=offset, age=0)
-        if offset is None or abs(offset) > 1000:
-            raise clock_error("clock_offset", rtt=rtt, offset=offset, age=0)
-        # RTT 的一半只是中点估计的不确定度，不能当成未来容差。重校后的
-        # 截止点同时受服务器实际采样与响应时刻的校准时钟限制。
+        sample = self._reader.sync()
         return min(sample, self.account_clock())
 
     def _identity(self):
@@ -527,13 +501,15 @@ class DemoAPI:
         self._verified = True
 
     def _ready(self):
-        if self._verified:
+        if self._verified and time.monotonic() - self._reader._synced_at < 50:
             try:
                 self._reader.server_ms()
-                if time.monotonic() - self._reader._synced_at < 50:
-                    return
-            except Rejected:
-                pass  # 超过签名校时窗口，必须重新验证身份。
+                return
+            except DemoError as exc:
+                if not sample_retry(exc):
+                    raise
+                # 新读操作开始前允许重新校时并确认身份。传输中的写操作绝不重试。
+                self._reader.clock.valid = False
         self._identity()
 
     def _project(self, row: dict, allowed: str) -> dict:
@@ -578,7 +554,9 @@ class DemoAPI:
         with self._switch:
             if generation != self._generation:
                 raise DemoError("paused", "启动期间已暂停模拟会话")
-            self.features = Features(self._mock_transport) if public_input else None
+            self.features = (
+                Features(self._mock_transport, clock=self._reader.clock) if public_input else None
+            )
             self._target_percent = target_percent
             self._strategy = strategy
             self._write_hold = False
@@ -1218,7 +1196,8 @@ class DemoAPI:
         with self._switch:
             if self._exits_only and (cancel or not body["reduceOnly"]):
                 raise DemoError("paused", "正在收尾，禁止新增或撤单")
-            if deadline is not None and self._reader.server_ms() >= deadline:
+            sent_at = self._reader.server_ms()
+            if deadline is not None and sent_at >= deadline:
                 raise DemoError("validation", "报价或确认已过期，未发送委托")
             if not self._running or not self._verified or self._write_hold:
                 raise DemoError("paused", "请先手动启动已验证的模拟会话")
@@ -1232,7 +1211,7 @@ class DemoAPI:
 
         if not cancel:
             # 本机交给 HTTP 传输层的时刻，不能证明对端已受理。
-            self._last_dispatch = (client_id, now_ms())
+            self._last_dispatch = (client_id, sent_at)
         if pool is not None:
             return pool.submit(transmit)
         return self._write_result(symbol, client_id, cancel, transmit)
@@ -1296,11 +1275,7 @@ class DemoAPI:
         row = single(self._reader.get(Endpoint.MARK, instType="SWAP", instId=SYMBOL))
         stamp = timestamp(row.get("ts"))
         at = self._response_clock(stamp)
-        if (
-            row.get("instId") != SYMBOL
-            or abs(now_ms() - at) > 1000
-            or not 0 <= at - stamp < QUOTE_MS
-        ):
+        if row.get("instId") != SYMBOL or not 0 <= at - stamp < QUOTE_MS:
             raise Rejected("本轮标记价格或时钟未核实")
         return stamp, format(number(row.get("markPx"), positive=True), "f")
 
@@ -1310,7 +1285,7 @@ class DemoAPI:
 
         self._ready()
         self._scan_products = {}
-        if not self._running or self._exits_only or abs(now_ms() - self._reader.server_ms()) > 1000:
+        if not self._running or self._exits_only:
             raise Rejected("未核实扫描时钟或会话")
         products, universe, unsupported = discover(self._reader)
         if self.features:
@@ -1329,11 +1304,12 @@ class DemoAPI:
         if self.features:
             from .features import Features
 
-            market = Features(self._mock_transport)
+            market = Features(self._mock_transport, clock=self._reader.clock.snapshot())
             market.specs = self.features.specs.copy()
             market.after, market.until = self.features.after, self.features.until
             return market
         reader = _Reader(None, None)
+        reader.clock = self._reader.clock.snapshot()
         reader._offset = self._reader._offset
         reader._synced_at = self._reader._synced_at
         reader._calls[Endpoint.CANDLES] = deepcopy(self._reader._calls[Endpoint.CANDLES])
@@ -1363,13 +1339,12 @@ class DemoAPI:
             or target % HOUR
             or (target % DAY != 0) is not shadow
             or not target - HOUR <= at < target
-            or abs(now_ms() - at) > 1000
         ):
             raise Rejected("不在前瞻实验发报窗口")
         rows = self._reader.get(
             Endpoint.CANDLES, instId=SYMBOL, bar="1H", after=str(target - HOUR), limit="25"
         )
-        return rows, now_ms()
+        return rows, self.account_clock()
 
     @_operation
     def experiment_order(self, funds, side, target):
@@ -1384,7 +1359,6 @@ class DemoAPI:
             or self._exits_only
             or target % DAY
             or not target <= at < target + ENTRY_MS
-            or abs(now_ms() - at) > 1000
         ):
             raise Rejected("不在模拟委托窗口")
         from ..demo_session_orders import QUOTE_MS
@@ -1499,8 +1473,7 @@ class DemoAPI:
             or direction != forecast["side"]
             or t % BAR
             or forecast["targetEnd"] != t + STEP
-            or abs(now_ms() - at) > 1000
-            or not t <= forecast["receivedAt"] <= forecast["generatedAt"] <= now_ms() < t + BAR
+            or not t <= forecast["receivedAt"] <= forecast["generatedAt"] <= at < t + BAR
             or not t <= at < t + BAR
         ):
             raise Rejected("三分钟实验信号、费用或时效不符")
@@ -1596,6 +1569,9 @@ class DemoAPI:
 
 
 class _PublicMinutes:
+    def account_clock(self):
+        return self.reader.server_ms()
+
     def __init__(self, reader, transport):
         self.reader = reader
         self.transport = transport
@@ -1623,17 +1599,12 @@ def _minutes(reader, symbol, anchor):
     check_symbol(symbol)
 
     at = reader.server_ms()
-    if abs(now_ms() - at) > 1000:
-        raise bar_error("bar_skew")
     if anchor != at // BAR * BAR:
         raise bar_error("bar_anchor")
     rows = reader.get(
         Endpoint.CANDLES, instId=symbol, bar="1m", after=str(anchor), limit=str(COUNT)
     )
-    received = now_ms()
-    server = reader.server_ms()
-    if abs(received - server) > 1000:
-        raise bar_error("bar_skew")
-    if not (anchor <= server < anchor + BAR and anchor <= received < anchor + BAR):
+    received = reader.server_ms()
+    if not anchor <= received < anchor + BAR:
         raise bar_error("bar_rollover")
     return rows, received

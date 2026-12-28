@@ -1606,7 +1606,7 @@ def test_public_feature_isolation(pg_db, venues, clock, tmp_path, monkeypatch, c
         if case == "zero":
             rows[12][5] = "0"
         if case == "clock":
-            clock[0] += 60000
+            clock[0] += 45000
         if case == "missing" or (case == "retry" and len(calls) == 1):
             rows[0][8] = "0"
         return response(rows)
@@ -1923,7 +1923,10 @@ def test_cash_and_clock_proof(pg_db, venues, clock, tmp_path, multi_catalog, fiv
         error = v["fault"]
         assert error["faultEndpoint"] == "TIME"
         if case in ("offset", "window"):
-            assert error["faultCheck"] == "clock_" + case and not api._running
+            if case == "offset":
+                assert error["faultCheck"] == "clock_consensus" and api._write_hold
+            else:
+                assert error["faultCheck"] == "clock_window" and not api._running
             return
         if case == "timeout":
             assert error["faultKind"] == "timeout"
@@ -3256,9 +3259,31 @@ def test_finish_wave(pg_db, venues, clock, tmp_path, multi_catalog, monkeypatch,
 
 @pytest.mark.postgres
 @pytest.mark.parametrize("five", [True])
+@pytest.mark.parametrize("offset", [0, 4276, -4106])
 async def test_finder_finish_now(
-    pg_db, venues, clock, tmp_path, multi_catalog, monkeypatch, five, keychain
+    pg_db, venues, clock, tmp_path, multi_catalog, monkeypatch, five, keychain, offset
 ):
+    from autosali import demo_session
+    from autosali.okx.wire import iso_utc
+
+    clock[0] = clock[0] // three.BAR * three.BAR + 2000
+
+    def wall():
+        return clock[0] - offset
+
+    for module in (demo_session, adapter, three, demo):
+        monkeypatch.setattr(module, "now_ms", wall)
+    old = venues.transport.handler
+
+    def verify_stamp(req):
+        if "ok-access-timestamp" in req.headers:
+            assert req.headers["ok-access-timestamp"] == iso_utc(clock[0])
+        return old(req)
+
+    venues.transport.handler = verify_stamp
+    venues.data["account/balance"] = [
+        {"uTime": str(clock[0]), "details": [dict(DETAIL, uTime=str(clock[0]))]}
+    ]
     venues.products = venues.products[:4]
     identity = multi_catalog(3, 4)
     monkeypatch.setattr(three, "score", lambda *_: (0.375, -45.0))
@@ -3284,6 +3309,8 @@ async def test_finder_finish_now(
                 if not view["pending"] and len(view["account"]["positions"]) == 4:
                     break
                 await asyncio.sleep(0.02)
+        assert view["serverOffsetMs"] == offset and view["lastAccountAt"] == clock[0]
+        assert all(row["generatedAt"] == clock[0] for row in view["threePoints"])
         initial = clock[0]
         finish = {"op": "demoEnd", "revision": view["revision"], "confirmed": True}
         for value in (1, "true", False, None):
@@ -3331,7 +3358,6 @@ def test_demo_response_clock(venues, clock, case):
                 api.research_minutes(BTC, t // three.BAR * three.BAR)
             assert exc.value.diagnostic == "bar_rollover"
         else:
-            api._reader._offset = -750
             venues.data["public/time"] = [{"ts": str(t + 650)}]
             venues.data["account/balance"] = [{"uTime": str(t + 500), "details": [DETAIL]}]
             if case == "drift":
@@ -3382,7 +3408,9 @@ def test_demo_response_clock(venues, clock, case):
                     }[case]
                 )
                 assert exc.value.demo_trace[0] == ("TIME" if case == "rtt" else "BALANCE")
-            assert venues.paths.count("public/time") == before + (case != "seconds")
+            assert venues.paths.count("public/time") == before + (
+                0 if case == "seconds" else 1 if case == "rtt" else 3
+            )
         assert not venues.posts
 
 

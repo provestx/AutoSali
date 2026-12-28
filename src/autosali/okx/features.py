@@ -19,9 +19,10 @@ MISMATCH = "公开合约与模拟合约的面值或规格未核实。"
 class Features:
     anonymous = True
 
-    def __init__(self, transport=None):
+    def __init__(self, transport=None, *, clock=None):
         if transport is not None and not isinstance(transport, httpx.MockTransport):
             raise wire.Rejected("只接受离线夹具")
+        self.account_clock = clock.now if clock else wire.now_ms
         self.transport = transport
         self.specs = {}
         self.excluded = {}
@@ -116,7 +117,7 @@ class Features:
     def _load(self, symbol, anchor):
         if symbol not in self.specs:
             raise DemoError("validation", MISMATCH)
-        if not 0 <= wire.now_ms() - self.specs[symbol][2] < 240000:
+        if not 0 <= self.account_clock() - self.specs[symbol][2] < 240000:
             raise bar_error("public_expired")
         params = {
             "instId": wire.check_symbol(symbol),
@@ -125,10 +126,10 @@ class Features:
             "limit": "31",
         }
         for attempt in range(2):
-            if not anchor <= wire.now_ms() < anchor + 60000:
+            if not anchor <= self.account_clock() < anchor + 60000:
                 raise bar_error("bar_rollover")
             rows = self._get(wire.Endpoint.CANDLES, params)
-            received = wire.now_ms()
+            received = self.account_clock()
             if not anchor <= received < anchor + 60000:
                 raise bar_error("bar_rollover")
             ready = len(rows) == 31 and all(

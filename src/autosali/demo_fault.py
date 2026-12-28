@@ -21,6 +21,7 @@ CHECKS = (
         "clock_expired": "校时样本已过期，需重新校时",
         "clock_window": "交易所时间超出签名窗口",
         "clock_offset": "服务器与本机时差超过一秒",
+        "clock_consensus": "欧易校时样本不一致，等待重新采样",
         "clock_invalid": "校时响应时间戳无效",
         "clock_jump": "本机时钟发生跳变",
         "clock_auth": "交易所拒绝请求时间戳",

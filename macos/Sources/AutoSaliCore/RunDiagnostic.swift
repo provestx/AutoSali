@@ -58,6 +58,7 @@ public struct RunDiagnostic: Decodable, Sendable, Equatable {
     "clock_expired": "校时样本已过期，需重新校时",
     "clock_window": "交易所时间超出签名窗口",
     "clock_offset": "服务器与本机时差超过一秒",
+    "clock_consensus": "欧易校时样本不一致，等待重新采样",
     "clock_invalid": "校时响应时间戳无效",
     "clock_jump": "本机时钟发生跳变",
     "clock_auth": "交易所拒绝请求时间戳",
@@ -191,7 +192,7 @@ public struct RunDiagnostic: Decodable, Sendable, Equatable {
       ["account", "connect", "recheck", "receipt", "protect", "market"].contains(faultStage)
     else { return false }
     if ["network", "timeout", "rate_limit"].contains(faultKind) { return true }
-    return ["clock_rtt", "clock_expired", "time_pending_ahead", "time_position_ahead",
+    return ["clock_rtt", "clock_expired", "clock_jump", "clock_consensus", "time_pending_ahead", "time_position_ahead",
       "time_account_ahead", "time_other_ahead", "time_usdt_ahead"].contains(faultCheck ?? "")
       && ["balance", "clock"].contains(faultKind)
   }

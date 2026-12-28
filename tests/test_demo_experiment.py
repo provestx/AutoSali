@@ -95,7 +95,9 @@ def clock(exchange, monkeypatch):
     monkeypatch.setattr(adapter._Reader, "throttle", lambda *a: None)
     monkeypatch.setattr(xp, "check_model", lambda home: None)
 
-    def worker(home, request):
+    monkeypatch.setattr("autosali.okx.demo_clock.ticks", now)
+
+    def worker(home, request, clock=None):
         shadow = request.get("schema") == xp.SHADOW["schema"]
         t, _, digest = (xp._shadow_inputs if shadow else xp._inputs)(request, now())
         key = xp.shadow_key(t) if shadow else xp.forecast_key(t)
