@@ -2364,3 +2364,146 @@ def test_trial_restart_does_not_change_mode(
             )
             other.tick()
             assert len(venues.posts) == 2
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize("five", [True])
+@pytest.mark.parametrize("case", ["same", "other", "active_window", "unclaimed"])
+def test_confirmed_end_new_session(pg_db, venues, clock, tmp_path, multi_catalog, five, case):
+    conn = pg_db[0]
+    products = venues.products
+    if case == "other":
+        venues.products = products[:1]
+    n = len(venues.products)
+    identity = multi_catalog(3, n)
+    options = {"rolling": True, "cost_aware": True, "trial": True}
+    with closing(DemoSession(conn, KEYS, home=tmp_path)) as old:
+        old.connect()
+        initial = old.three_minute(Event(), identity=identity, target_percent=10, **options)
+        for _ in range(n + 1):
+            old.tick()
+        assert len(venues.positions) == n
+        sample = dict(venues.positions[BTC])
+        assert old.finish()["state"] == "finishing"
+        if case == "active_window":
+            for pos in venues.positions.values():
+                pos["markPx"] = "98" if D(pos["pos"]) > 0 else "102"
+        else:
+            clock[0] += three.STEP
+        for _ in range(4):
+            ended = old.tick()
+            if ended["state"] == "ended":
+                break
+        assert ended["state"] == "ended" and not venues.positions and not venues.protection
+        assert len(venues.posts) == 2 * n
+        before = records(conn)
+        checkpoint = records(conn, "demo_checkpoint")[-1]["state"]
+        assert len(checkpoint["restUntil"]) == len(checkpoint["closedSeats"]) == n
+    clock[0] += 1500 if case == "active_window" else three.STEP
+    if case == "other":
+        venues.products = products[1:2]
+    if case == "unclaimed":
+        venues.positions[BTC] = sample
+    with closing(DemoSession(conn, KEYS, home=tmp_path)) as new:
+        ready = new.connect()
+        if case == "unclaimed":
+            assert not ready["canThree"] and ready["state"] == "blocked"
+            with pytest.raises(Rejected):
+                new.three_minute(Event(), identity=identity, **options)
+            assert len(venues.posts) == 2 * n
+            return
+        assert ready["sessionId"] != initial["sessionId"] and ready["canThree"]
+        assert not ready.get("strategy") and not ready.get("reviewSha256")
+        live = new.three_minute(Event(), identity=multi_catalog(2, n), target_percent=5, **options)
+        for _ in range(n + 1):
+            live = new.tick()
+        assert len(venues.positions) == n, [x.get("reason") for x in live["threePoints"]]
+        assert not new._state.get("restUntil") and not new._state.get("closedSeats")
+        assert live["notionalPercent"] == 5 and not live["reviewRequired"]
+        assert live["strategy"] != initial["strategy"] and live["account"]["fillCount"] == n
+        assert set(venues.positions) == {r["instId"] for r in venues.products}
+        assert len({o["clOrdId"] for _, o in venues.posts}) == 3 * n
+        assert records(conn)[: len(before)] == before
+        if case == "active_window":
+            predictions = [
+                e
+                for e in records(conn)
+                if e.get("predictionKind") == "three_minute" and e.get("instId") == BTC
+            ]
+            assert (
+                len(predictions) == 2
+                and predictions[0]["forecastKeySha256"] == predictions[1]["forecastKeySha256"]
+            )
+            assert predictions[0]["decisionId"] != predictions[1]["decisionId"]
+            assert predictions[0]["generatedAt"] < predictions[1]["generatedAt"]
+
+
+@pytest.mark.postgres
+async def test_finder_fresh_session(pg_db, venues, clock, tmp_path, monkeypatch, keychain):
+    monkeypatch.setattr(
+        demo.DemoController, "_official", staticmethod(lambda v: v["source"] == "fixture")
+    )
+    monkeypatch.setattr(demo, "PERIOD", 0.1)
+    venues.products = venues.products[:2]
+    async with socket(pg_db, tmp_path, monkeypatch) as request:
+
+        async def launch(ready):
+            opts = {
+                "op": "demoThree",
+                "revision": ready["revision"],
+                "model": three.MODEL,
+                "confirmed": True,
+                "contract": strategy.CONTRACT,
+                "reviewSha256": strategy.TRIAL_REVIEW,
+            }
+            assert (await request(**opts))["ok"]
+            assert not (await request(**opts))["ok"]
+            async with asyncio.timeout(6):
+                while True:
+                    view = await settled(request)
+                    if not view["pending"] and len(view["account"]["positions"]) == 2:
+                        return view
+                    await asyncio.sleep(0.02)
+
+        assert (await request(**CONFIG, revision=(await settled(request))["revision"]))["ok"]
+        old = await launch(await settled(request))
+        assert (await request(op="demoEnd", confirmed=True, revision=old["revision"]))["ok"]
+        clock[0] += three.STEP
+        ended = await settled(request)
+        assert ended["state"] == "ended" and len(venues.posts) == 4
+        clock[0] += 1000
+        assert (await request(op="demoVerify", revision=ended["revision"]))["ok"]
+        ready = await settled(request)
+        assert ready["sessionId"] != old["sessionId"] and not ready["hasPosition"]
+        assert len(venues.posts) == 4
+        current = await launch(ready)
+        assert current["account"]["openedShort"] == current["account"]["openedLong"] == 1
+        assert len(venues.posts) == 6 and len(venues.orders) == 6 and len(venues.protection) == 2
+        for run, number in [(old, 4), (current, 2)]:
+            page = await request(op="demoObserve", sessionId=run["sessionId"], export={})
+            events = [json.loads(line) for line in page["observation"]["export"]["lines"]]
+            assert sum(e["kind"] == "fill" for e in events) == number
+            redacted(events)
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize("state", ["blocked", "recovering"])
+def test_three_interrupted_empty_keeps_original_window(
+    pg_db, venues, clock, tmp_path, monkeypatch, state
+):
+    monkeypatch.setattr(three, "score", lambda *a: (0.50, 0))
+    venues.products = venues.products[:1]
+    with closing(DemoSession(pg_db[0], KEYS, home=tmp_path)) as s:
+        s.connect()
+        started = s.three_minute(Event(), rolling=True, cost_aware=True, trial=True)
+        s._status(state, "模拟中断")
+        s._release()
+    clock[0] += 1000
+    with closing(DemoSession(pg_db[0], KEYS, home=tmp_path)) as new:
+        check = new.connect()
+        assert check["state"] == "paused" and check["sessionId"] == started["sessionId"]
+        assert check["reviewSha256"] == strategy.TRIAL_REVIEW
+        assert not new._active.is_set() and not venues.posts
+        monkeypatch.setattr(three, "score", lambda *a: (0.62, 1))
+        view = new.three_minute(Event(), rolling=True, cost_aware=True, trial=True)
+        assert view["threePoints"][0]["reused"] and not venues.posts
