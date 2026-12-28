@@ -263,6 +263,8 @@ class DemoSession:
                 changes.update(
                     review.turnover(self._state, leg, changes["book"], self._capacity, now_ms())
                 )
+            elif self._state.get("reviewSha256") == exploration.DYNAMIC_REVIEW:
+                changes.update(review.settled_exit(self._state, leg, changes["book"], now_ms()))
             if cooldown:
                 changes["cooldowns"] = {
                     **{k: v for k, v in self._state.get("cooldowns", {}).items() if v > now_ms()},
@@ -606,6 +608,7 @@ class DemoSession:
         public_input=False,
         cost_aware=False,
         trial=False,
+        dynamic=False,
     ):
         with self._lock:
             binding = self._binding
@@ -622,7 +625,9 @@ class DemoSession:
             ):
                 raise Rejected("原场次行情来源不可更换")
             policy = (
-                exploration.TRIAL_REVIEW
+                exploration.DYNAMIC_REVIEW
+                if dynamic
+                else exploration.TRIAL_REVIEW
                 if trial
                 else exploration.COST_REVIEW
                 if cost_aware
@@ -634,7 +639,9 @@ class DemoSession:
                 type(rolling) is not bool
                 or type(cost_aware) is not bool
                 or type(trial) is not bool
-                or (trial and not cost_aware)
+                or type(dynamic) is not bool
+                or (dynamic and trial)
+                or ((trial or dynamic) and not cost_aware)
                 or (cost_aware and not rolling)
                 or (resume and rolling)
                 or (
@@ -788,6 +795,13 @@ class DemoSession:
             if events:
                 self._save(*events)
         scan = self._scan
+        dynamic = self._state.get("reviewSha256") == exploration.DYNAMIC_REVIEW
+        book = self._state.get("book", {})
+        exits = self._state.get("settledExits", {}) if dynamic else {}
+        # 平仓在途仍预占原席。只让新币候选排队，核清前不批准、不提交。
+        releasing = dynamic and any(
+            leg.get("pending") and leg["pending"]["body"]["reduceOnly"] for leg in book.values()
+        )
         self._view["publicFilters"] = scan.public_skips
         rows, events, qualified = [], [], []
         started = now_ms()
@@ -897,7 +911,7 @@ class DemoSession:
                     row.update(reason="已暂停或收尾，不再入场。")
                 elif symbol in self._state.get("book", {}):
                     row.update(reason="本币已有仓位或在途委托，不加仓。")
-                elif len(self._state.get("book", {})) >= self._capacity:
+                elif len(book) >= self._capacity and not releasing:
                     row.update(reason=portfolio.NO_CAPACITY)
                     if self._state.get("reviewSha256") in exploration.COST_POLICIES:
                         review.compare_seat(row, self._state["book"])
@@ -948,7 +962,10 @@ class DemoSession:
         )
         wait = any(leg.get("pending") for leg in risk_book.values())
         # 每次只提交一个新币意图。其余合格信号保存在本进程，下一次先核对实仓及保护。
-        candidates = sorted(scan.waiting + qualified, key=market.rank)
+        # 有界复核配额优先分给无重入负担的币，避免待复核的旧币挤占新币机会。
+        candidates = sorted(
+            scan.waiting + qualified, key=lambda r: (r["instId"] in exits, market.rank(r))
+        )
         scan.waiting = []
         attempts = 0
         attempt_limit = (
@@ -967,13 +984,17 @@ class DemoSession:
             elif symbol in self._state.get("book", {}):
                 reason = "本币已有仓位或在途委托，不加仓。"
             elif (
-                len(self._state.get("book", {})) >= self._capacity or scan.entered >= self._capacity
-            ):
+                len(self._state.get("book", {})) >= self._capacity and not releasing
+            ) or scan.entered >= self._capacity:
                 reason = portfolio.NO_CAPACITY
             elif wait:
                 if len(scan.waiting) < self._capacity:
                     scan.waiting.append(row)
-                    row["reason"] = "等待前笔终态和组合复核。"
+                    row["reason"] = (
+                        "等待原币平仓核清及预算复核，信号过期即作废。"
+                        if releasing
+                        else "等待前笔终态和组合复核。"
+                    )
                     continue
                 reason = "已有在途委托，超出本批候选名额。"
             elif attempts >= attempt_limit:
@@ -985,17 +1006,19 @@ class DemoSession:
                 wait = wait or scan.entered != before
                 row.update(self._binding.api.sizing)
                 if scan.entered == before:
-                    if reason in (review.WAIT_SEAT, review.WAIT_SYMBOL):
+                    if reason in (review.WAIT_SEAT, review.WAIT_SYMBOL, review.WAIT_FRESH):
                         scan.rest_reason = reason
                     else:
                         scan.refused += 1
-                    scan.cost_skips += int(reason in (review.SKIP, review.WAIT_COST))
+                    if reason in review.COST_SKIPS:
+                        scan.cost_skips += 1
+                        scan.rest_reason = reason
             row["reason"] = reason
             self._save(
                 {
                     "kind": "risk",
                     "reason": reason,
-                    **({"costSkipped": True} if reason in (review.SKIP, review.WAIT_COST) else {}),
+                    **({"costSkipped": True} if reason in review.COST_SKIPS else {}),
                     **{
                         k: row[k]
                         for k in (
@@ -1004,6 +1027,7 @@ class DemoSession:
                             "sizeReason",
                             "sizeCaps",
                             *review.COST_FIELDS,
+                            *review.REENTRY_FIELDS,
                         )
                         if k in row
                     },
@@ -1028,11 +1052,7 @@ class DemoSession:
                 if not scan.prices
                 else "正在分批扫描，暂未建立初始仓位。"
                 if not scan.done
-                else (
-                    review.WAIT_COST
-                    if self._state.get("reviewSha256") == exploration.TRIAL_REVIEW
-                    else review.SKIP
-                )
+                else scan.rest_reason or review.SKIP
                 if scan.refused and scan.cost_skips == scan.refused
                 else "部分信号未覆盖交易成本，其他候选未通过复核，维持空仓。"
                 if scan.cost_skips
@@ -1101,7 +1121,19 @@ class DemoSession:
                 )
             )
             covered = Decimal(entry["edgeAfterCostBps"]) > 0
-            if self._state["reviewSha256"] == exploration.TRIAL_REVIEW:
+            if self._state["reviewSha256"] == exploration.DYNAMIC_REVIEW:
+                refusal = None
+                if settled := self._state.get("settledExits", {}).get(entry["instId"]):
+                    result = review.reentry(settled, entry, scan.recent.get(entry["instId"]))
+                    if result == review.WAIT_FRESH:
+                        refusal = result
+                    elif not covered:
+                        refusal = review.WAIT_NET
+                    elif result in (review.REENTER, review.NO_BASE, review.CONFIRMED):
+                        note = result
+                    else:
+                        refusal = result or review.WAIT_GAIN
+            elif self._state["reviewSha256"] == exploration.TRIAL_REVIEW:
                 refusal = review.trial_gate(
                     self._state, self._capacity, entry["instId"], t, covered
                 )
@@ -1669,6 +1701,7 @@ class DemoSession:
         ):
             # 只清上场的换手约束。保留旧账、日频信号水位和所有安全状态。
             for name in (
+                "settledExits",
                 "closedSeats",
                 "restUntil",
                 "cooldowns",
@@ -2549,7 +2582,25 @@ class DemoSession:
                 )
                 self._view["experimentStatus"] = event["reason"]
             else:
-                self._save(*events, event)
+                if (
+                    self._state.get("reviewSha256") == exploration.DYNAMIC_REVIEW
+                    and events
+                    and "probabilityUp" in events[0]
+                    and code in ("flat", "reverse")
+                ):
+                    signal = events[0]
+                    self._save(
+                        *events,
+                        event,
+                        leg=symbol,
+                        exitSignal={
+                            "key": signal["forecastKeySha256"],
+                            "end": signal["targetEnd"],
+                            "expected": signal["expectedReturnBps"],
+                        },
+                    )
+                else:
+                    self._save(*events, event)
                 self._close_leg(symbol, portfolio.scoped(account, symbol), held, event["reason"])
 
     def _leg_issue(self, symbol, reason):
@@ -2685,7 +2736,11 @@ class DemoSession:
                 "decisionId": holding["decisionId"],
             },
             exitBlocked=True,
-            **({"cooldown": now_ms() + three.BAR} if self._state.get("reviewSha256") else {}),
+            **(
+                {"cooldown": now_ms() + three.BAR}
+                if self._state.get("reviewSha256") not in (None, exploration.DYNAMIC_REVIEW)
+                else {}
+            ),
             quantity=close["body"]["sz"],
             filled="0",
         )

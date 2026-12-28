@@ -244,3 +244,50 @@ def test_cooling_is_local_and_requires_new_signal():
     pending = {"closedSeats": [t, t + 180000], "book": {BTC: {"pending": True}}}
     assert policy.trial_gate(pending, 2, ETH, t + 180000, True) == policy.WAIT_SEAT
     assert policy.trial_gate(pending, 2, ETH, t + 240000, True) is None
+
+
+@pytest.mark.parametrize("side", ["long", "short"])
+def test_independent_symbol_reentry(side):
+    sign = 1 if side == "long" else -1
+    t = 1700000000000
+    record = {"at": t + 5000, "end": t + 180000, "expected": str(sign * 20), "key": "exit"}
+    entry = {
+        "targetStart": t + 180000,
+        "generatedAt": t + 180010,
+        "side": side,
+        "expectedReturnBps": str(sign * 36),
+        "switchCostBps": "16",
+        "forecastKeySha256": "new",
+    }
+    assert policy.reentry(record, entry, None) == policy.WAIT_GAIN
+    assert D(entry["reentryGainBps"]) == 16
+    entry.update(expectedReturnBps=str(sign * 37))
+    assert policy.reentry(record, entry, None) == policy.REENTER
+    assert policy.reentry(record, dict(entry, reused=True), None) == policy.WAIT_FRESH
+    assert policy.reentry(record, dict(entry, forecastKeySha256="exit"), None) == policy.WAIT_FRESH
+    assert policy.reentry(record, dict(entry, targetStart=t + 60000), None) == policy.WAIT_FRESH
+    assert (
+        policy.reentry(record, dict(entry, expectedReturnBps=str(sign * 16)), None)
+        == policy.WAIT_NET
+    )
+    assert policy.reentry({"at": t}, entry, None) == policy.NO_BASE
+    adjacent = dict(
+        entry,
+        targetStart=t + 360000,
+        generatedAt=t + 360001,
+        forecastKeySha256="next",
+        expectedReturnBps=str(sign * 21),
+    )
+    prior = dict(entry, targetEnd=t + 360000)
+    assert policy.reentry(record, adjacent, prior) == policy.CONFIRMED
+    for bad in (
+        {"targetEnd": t + 300000},
+        {"side": "flat"},
+        {"expectedReturnBps": str(sign * 16)},
+        {"forecastKeySha256": "next"},
+    ):
+        assert policy.reentry(record, adjacent, dict(prior, **bad)) == policy.WAIT_GAIN
+    state = {"book": {BTC: {"holding": {"net": "1"}}}}
+    assert policy.settled_exit(state, BTC, state["book"], t) == {}
+    assert policy.settled_exit(state, BTC, {BTC: {"pending": True}}, t) == {}
+    assert policy.settled_exit(state, BTC, {}, t) == {"settledExits": {BTC: {"at": t}}}

@@ -68,6 +68,66 @@ WAIT_COST = "本场席位冷却中，换币预期未覆盖费用与缓冲，暂�
 REST = 2 * three.STEP
 
 
+WAIT_FRESH = "本币刚核清退出，须等退出后的独立预测，不复用原窗口。"
+WAIT_NET = "本币重入收益未覆盖双边费用、价差、滑点和缓冲，等待更强信号。"
+WAIT_GAIN = "本币较退出时的改善不足，等待更强信号或下一独立窗口同向且仍覆盖成本。"
+REENTER = "本币新信号较退出时的增益已覆盖成本，核对模拟回执。"
+CONFIRMED = "本币退出后两次独立同向信号均覆盖当前预计成本，核对模拟回执。"
+NO_BASE = "本币退出时无有效复评预测，新窗口已覆盖预计成本，核对模拟回执。"
+REENTRY_FIELDS = ("exitProjectionBps", "reentryGainBps", "priorProjectionBps")
+COST_SKIPS = (SKIP, WAIT_COST, WAIT_NET, WAIT_GAIN)
+
+
+def settled_exit(state, symbol, book, at):
+    """只记已核平的本币，保护退出也在这里落账。未成交、部分退出均不释放席位。"""
+    leg = state.get("book", {}).get(symbol, {})
+    if not leg.get("holding") or symbol in book:
+        return {}
+    record = {"at": at, **leg.get("exitSignal", {})}
+    return {"settledExits": {**state.get("settledExits", {}), symbol: record}}
+
+
+def reentry(exit_record, entry, prior):
+    """平仓后按当前方向比较。旧预测只作信号变化的基准，不累加跨窗口收益。"""
+    target = entry["targetStart"]
+    if (
+        target <= exit_record["at"]
+        or entry.get("reused")
+        or entry["generatedAt"] < target
+        or entry["forecastKeySha256"] == exit_record.get("key")
+        or target < exit_record.get("end", 0)
+    ):
+        return WAIT_FRESH
+    sign = 1 if entry["side"] == "long" else -1
+    edge = sign * number(entry["expectedReturnBps"], signed=True)
+    cost = number(entry["switchCostBps"])
+    baseline = exit_record.get("expected")
+    if baseline is not None:
+        projection = sign * number(baseline, signed=True)
+        gain = edge - projection
+        entry.update(exitProjectionBps=format(projection, "f"), reentryGainBps=format(gain, "f"))
+    if edge <= cost:
+        return WAIT_NET
+    if baseline is None:
+        return NO_BASE
+    if gain > cost:
+        return REENTER
+    # 退出预测不无限约束后续窗口。仅接受紧邻且互不重叠的两次同向净正信号。
+    if (
+        prior
+        and prior.get("side") == entry["side"]
+        and prior["targetEnd"] == target
+        and prior["targetStart"] > exit_record["at"]
+        and prior["targetStart"] >= exit_record["end"]
+        and prior["forecastKeySha256"] not in (entry["forecastKeySha256"], exit_record["key"])
+    ):
+        previous = sign * number(prior["expectedReturnBps"], signed=True)
+        entry["priorProjectionBps"] = format(previous, "f")
+        if previous > cost:
+            return CONFIRMED
+    return WAIT_GAIN
+
+
 def turnover(state, symbol, book, capacity, at):
     """只在成交核实后随账本原子更新。未成交不消耗空席，原保护退出也计冷却。"""
     if state.get("reviewSha256") != strategy.TRIAL_REVIEW:

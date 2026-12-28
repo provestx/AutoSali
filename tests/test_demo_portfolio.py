@@ -346,7 +346,7 @@ async def test_finder_portfolio(pg_db, venues, clock, monkeypatch, tmp_path, key
                 if t["netRealized"]
             )
 
-        if policy == strategy.TRIAL_REVIEW:
+        if policy in (strategy.TRIAL_REVIEW, strategy.DYNAMIC_REVIEW):
             trials = [e for e in events if "探索信号" in (e.get("reason") or "")]
             assert len(trials) == 2 and all(D(e["edgeAfterCostBps"]) < 0 for e in trials)
         for e in reviews:
@@ -2369,14 +2369,17 @@ def test_trial_restart_does_not_change_mode(
 @pytest.mark.postgres
 @pytest.mark.parametrize("five", [True])
 @pytest.mark.parametrize("case", ["same", "other", "active_window", "unclaimed"])
-def test_confirmed_end_new_session(pg_db, venues, clock, tmp_path, multi_catalog, five, case):
+@pytest.mark.parametrize("dynamic", [False, True])
+def test_confirmed_end_new_session(
+    pg_db, venues, clock, tmp_path, multi_catalog, five, case, dynamic
+):
     conn = pg_db[0]
     products = venues.products
     if case == "other":
         venues.products = products[:1]
     n = len(venues.products)
     identity = multi_catalog(3, n)
-    options = {"rolling": True, "cost_aware": True, "trial": True}
+    options = {"rolling": True, "cost_aware": True, "trial": not dynamic, "dynamic": dynamic}
     with closing(DemoSession(conn, KEYS, home=tmp_path)) as old:
         old.connect()
         initial = old.three_minute(Event(), identity=identity, target_percent=10, **options)
@@ -2398,7 +2401,10 @@ def test_confirmed_end_new_session(pg_db, venues, clock, tmp_path, multi_catalog
         assert len(venues.posts) == 2 * n
         before = records(conn)
         checkpoint = records(conn, "demo_checkpoint")[-1]["state"]
-        assert len(checkpoint["restUntil"]) == len(checkpoint["closedSeats"]) == n
+        if dynamic:
+            assert len(checkpoint["settledExits"]) == n
+        else:
+            assert len(checkpoint["restUntil"]) == len(checkpoint["closedSeats"]) == n
     clock[0] += 1500 if case == "active_window" else three.STEP
     if case == "other":
         venues.products = products[1:2]
@@ -2418,6 +2424,7 @@ def test_confirmed_end_new_session(pg_db, venues, clock, tmp_path, multi_catalog
         for _ in range(n + 1):
             live = new.tick()
         assert len(venues.positions) == n, [x.get("reason") for x in live["threePoints"]]
+        assert not new._state.get("settledExits")
         assert not new._state.get("restUntil") and not new._state.get("closedSeats")
         assert live["notionalPercent"] == 5 and not live["reviewRequired"]
         assert live["strategy"] != initial["strategy"] and live["account"]["fillCount"] == n
@@ -2507,3 +2514,144 @@ def test_three_interrupted_empty_keeps_original_window(
         monkeypatch.setattr(three, "score", lambda *a: (0.62, 1))
         view = new.three_minute(Event(), rolling=True, cost_aware=True, trial=True)
         assert view["threePoints"][0]["reused"] and not venues.posts
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize(
+    "case",
+    [
+        "other",
+        "weak",
+        "strong",
+        "twice",
+        "stop",
+        "unknown",
+        "expired",
+        "pause",
+        "restart",
+        "old_weak",
+        "old_other",
+    ],
+)
+@pytest.mark.parametrize("five", [True])
+def test_dynamic_slot(pg_db, venues, clock, tmp_path, multi_catalog, monkeypatch, case, five):
+    identity = multi_catalog(3, 1)
+    eth = case in ("other", "expired", "old_other")
+    old = case.startswith("old_")
+    venues.products = venues.products[: 2 if eth else 1]
+    score = [0.65, 0.1]
+    monkeypatch.setattr(
+        three,
+        "score",
+        lambda m, t, c, v: (
+            (0.50, 0)
+            if c[0] == "99.5" and score[0] > 0.5
+            else (0.42, -0.1)
+            if c[0] == "99.5"
+            else tuple(score)
+        ),
+    )
+    options = {
+        "identity": identity,
+        "rolling": True,
+        "cost_aware": True,
+        "dynamic": not old,
+        "trial": old,
+    }
+    with closing(DemoSession(pg_db[0], KEYS, home=tmp_path)) as s:
+        s.connect()
+        if case == "unknown":
+            venues.unknown = BTC
+        live = s.three_minute(Event(), **options)
+        assert live["reviewSha256"] == (strategy.TRIAL_REVIEW if old else strategy.DYNAMIC_REVIEW)
+        s.tick()
+        assert len(venues.posts) == 1
+        if case == "unknown":
+            clock[0] += three.STEP
+            s.tick()
+            assert (
+                not venues.positions and not s._state.get("settledExits") and len(venues.posts) == 1
+            )
+            return
+        assert BTC in venues.protection
+        if case == "stop":
+            venues.positions[BTC]["markPx"] = "98"
+        else:
+            score[:] = [0.44, -25.0 if case == "twice" else -0.1]
+            clock[0] += three.STEP
+        s.tick()
+        assert len(venues.posts) == 2 and venues.posts[-1][1]["reduceOnly"]
+        assert not s._state.get("settledExits")
+        if case == "expired":
+            clock[0] += three.BAR
+        s.tick()
+        s.tick()
+        if old:
+            assert len(venues.posts) == 2 and not venues.positions
+            if eth:
+                return
+            for _ in range(3):
+                clock[0] += three.STEP
+                s.tick()
+                s.tick()
+            assert len(venues.posts) == 3 and BTC in venues.positions
+            assert sum(D(o["fee"]) for o in venues.executions.values()) == D("-.003")
+            return
+        assert BTC in s._state["settledExits"] and not s._state.get("closedSeats")
+        if case == "restart":
+            s.pause()
+            s.close()
+            clock[0] += three.STEP
+            with closing(DemoSession(pg_db[0], KEYS, home=tmp_path)) as resumed:
+                view = resumed.connect()
+                assert view["state"] == "paused" and view["sessionId"] == live["sessionId"]
+                assert not resumed._active.is_set()
+                with pytest.raises(Rejected):
+                    resumed.three_minute(Event(), **{**options, "dynamic": False, "trial": True})
+                resumed.three_minute(Event(), **options)
+                resumed.tick()
+                assert len(venues.posts) == 2 and BTC in resumed._state["settledExits"]
+            return
+        if eth:
+            assert len(venues.posts) == (2 if case == "expired" else 3)
+            assert set(venues.positions) == (set() if case == "expired" else {ETH})
+            if case == "other":
+                assert venues.posts[-1][1]["side"] == "sell"
+                assert len(venues.protection) == 1
+            return
+        assert len(venues.posts) == 2
+        if case == "pause":
+            s.pause()
+        if case == "strong" or case == "pause":
+            score[:] = [0.4, -40.0]
+        clock[0] += three.STEP
+        for _ in range(3):
+            s.tick()
+        if case == "strong":
+            assert len(venues.posts) == 3 and venues.posts[-1][1]["side"] == "sell"
+            assert len(venues.protection) == 1
+            from autosali.control import demo_observe, demo_research
+
+            row = next(r for r in records(pg_db[0]) if D(r.get("reentryGainBps", "0")) > 39)
+            exported = demo_research.record(pg_db[0], 7, clock[0], row, clock[0])[0]
+            assert exported["reentryGainBps"] == row["reentryGainBps"]
+            assert exported["exitProjectionBps"] == row["exitProjectionBps"]
+            assert exported["reviewSha256"] == strategy.DYNAMIC_REVIEW
+            assert "较退出时" in str(demo_observe._event(7, clock[0], row))
+            return
+        assert not venues.positions and len(venues.posts) == 2
+        if case == "pause":
+            return
+        clock[0] += three.STEP
+        for _ in range(3):
+            s.tick()
+        if case == "twice":
+            assert len(venues.posts) == 3 and len(venues.protection) == 1
+            assert any(r.get("priorProjectionBps") for r in records(pg_db[0]))
+            return
+        clock[0] += three.STEP
+        s.tick()
+        s.tick()
+        assert len(venues.posts) == 2 and not venues.positions
+        assert sum(D(o["fee"]) for o in venues.executions.values()) == D("-.002")
+        assert any("本币重入收益" in r.get("reason", "") for r in records(pg_db[0]))
