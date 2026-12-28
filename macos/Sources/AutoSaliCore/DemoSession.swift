@@ -75,6 +75,29 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
   public static let catalogContract = "7870fe8da2fc7391f00600740d8840122ffeb4171b5cad2eea1e1a6eca8d574e"
   public let strategy: RunStrategy?
   public let fault: RunDiagnostic?
+  public static let sizingContract = "769d4b2a8f32a63dcc8aa8a40c057349f01d72d530125be2eddaea7e3288829c"
+  public let sizingSha256: String?
+  public let recoveryChecks, notionalPercent: Int?
+  public static let percentages = [0, 5, 10, 15, 20, 25]
+  public static func targetLabel(_ percent: Int) -> String {
+    percent == 0 ? "每币最小张数" : "目标总名义仓位为 USDT 权益的 \(percent)%"
+  }
+  public func targetSummary(_ percent: Int, slots: Int) -> String {
+    let label = Self.targetLabel(percent)
+    guard percent > 0, slots > 0, let account, let equity = Double(account.equity), equity > 0 else { return label }
+    let total = equity * Double(percent) / 100
+    return label + String(format: " · 此刻 %.2f USDT · 每币最多 %.2f", total, total / Double(slots))
+  }
+  public var utilization: String? {
+    guard let book = portfolio, let account, let equity = Double(account.equity), equity > 0,
+      let positions = account.positions, positions.count == book.items.count else { return nil }
+    var total = 0.0
+    for item in book.items {
+      guard let raw = item.notional, let value = Double(raw) else { return nil }
+      total += value
+    }
+    return String(format: "已核实持仓名义 %.2f USDT · 占权益 %.2f%%", total, total * 100 / equity)
+  }
   public let reviewRequired: Bool?
   public let finishStep: String?
   public var finishSummary: String {
@@ -112,7 +135,7 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
           && ["long","short"].contains(item.direction) && item.receipt != nil
           && item.exitAt > 0 && item.exitAt < 253_402_300_800_000
           && [item.normalPx, item.backupPx, item.reservedMargin, item.riskNormal, item.riskBackup,
-              item.gross, item.quantity, item.filled, item.margin ?? "0", item.notional ?? "0"].allSatisfy(Self.amount)
+              item.gross, item.quantity, item.filled, item.margin ?? "0", item.notional ?? "0", item.targetQty ?? "0", item.plannedQty ?? "0"].allSatisfy(Self.amount)
           && (Double(item.filled) ?? -1) <= (Double(item.quantity) ?? -1)
       }
     }
@@ -124,6 +147,12 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
       public let report, quantity, filled: String
       public let exitAt: Int
       public let covered, reducing: Bool
+      public let targetQty, plannedQty, sizeReason: String?
+      public var sizing: String? {
+        guard let targetQty, let plannedQty, let sizeReason,
+          let cause = DemoSessionStatus.sizeReasons[sizeReason] else { return nil }
+        return "开仓目标 \(targetQty) 张 · 计划 \(plannedQty) 张 · \(cause)"
+      }
       public let margin, notional: String?
       public var id: String { instId }
       public var receipt: String? {
@@ -138,13 +167,15 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
       }
     }
   }
+  static let sizeReasons = ["budget":"目标预算","exposure":"原有敞口","depth":"双向盘口深度","tier":"风险档位",
+    "exchange":"交易所上限","available":"可用资金与预留","margin":"保证金限额","risk":"止损与风险预算","lot":"按步长取整"]
   public let threeScan: MarketScan?
   public struct MarketScan: Decodable, Equatable, Sendable {
     public let scanAt, scanTotal, scanUnsupported, scanEligible, scanVisited: Int
     public let scanPredicted, scanRemaining, scanRefused, scanQuoteExcluded, scanReused: Int
     public let scanDone: Int?
     public let scanGaps: [String: Int]?
-    private static let categories = ["zero_volume":"零成交量", "incomplete":"未齐或未收盘",
+    private static let categories = ["zero_volume":"31 分钟窗口含零量分钟", "incomplete":"31 分钟输入不足或未确认",
       "discontinuous":"时间缺口", "clock":"时钟或迟到", "transport":"连接中断",
       "rate_limit":"限频", "invalid":"输入异常"]
     public var gapSummary: String? {
@@ -207,8 +238,18 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
     public let generatedAt, receivedAt, targetStart, targetEnd: Int?
     public let side, probabilityUp, expectedReturnBps: String?
     public let reused: Bool?
+    public let gapReason, sizeReason, plannedQty: String?
+    public let zeroMinutes, lastZeroAt: Int?
     public let modelDomain, reason: String?
     public var explanation: String? {
+      if gapReason == "zero_volume", let zeroMinutes, (1...31).contains(zeroMinutes),
+        let lastZeroAt, lastZeroAt > 0, lastZeroAt <= assessedAt {
+        return "模拟行情 vol · 31 分钟内 \(zeroMinutes) 根零量 · 最近北京 " + DemoSessionStatus.beijingTime(lastZeroAt)
+      }
+      if let sizeReason, let plannedQty, Double(plannedQty) != nil,
+         let cause = DemoSessionStatus.sizeReasons[sizeReason] {
+        return "计划 \(plannedQty) 张 · \(cause) · 成交以回执为准"
+      }
       let generated = generatedAt.map { "生成 " + DemoSessionStatus.beijingTime($0) } ?? ""
       let end = targetEnd.map { " · 目标截止 " + DemoSessionStatus.beijingTime($0) + " · " } ?? ""
       let prefix = generated + end
@@ -400,6 +441,7 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
   }
 
   public var title: String {
+    if recoveryChecks != nil { return "正在只读复核 · 暂缓提交" }
     if threeMinute == true && state == .running { return verified ? "运行中 · 3M 模拟探索" : "3M 状态待核实" }
     if experiment == true && state == .running {
       return matchesExperiment && verified ? "运行中 · 官方模拟实验" : "实验状态待核实"
@@ -447,6 +489,9 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
     if let portfolio {
       guard portfolio.limit == (strategy?.capacity ?? 3), threeMinute == true, portfolio.valid, account != nil else { throw ClientError.mismatch }
     }
+    if let notionalPercent, !Self.percentages.contains(notionalPercent) { throw ClientError.mismatch }
+    if (notionalPercent ?? 0) > 0 && (threeMinute != true || sizingSha256 != Self.sizingContract) { throw ClientError.mismatch }
+    if let recoveryChecks, (threeMinute != true || verified || !(0...1).contains(recoveryChecks)) { throw ClientError.mismatch }
     if resumeExits == true && portfolio?.items.isEmpty != false { throw ClientError.mismatch }
     if threeMinute == true {
       guard threeContract == Self.exploreContract, model == Self.threeName, experiment != true,
@@ -590,7 +635,7 @@ public enum DemoSessionFault: Error, Sendable, Equatable {
       case "auto_loan": self = .autoLoan
       case "copy_role": self = .copyRole
       case "asset_currency": self = .assetCurrency
-      case "asset_time": self = .assetTime
+      case "asset_time", "time_account_invalid", "time_account_ahead", "time_account_future", "time_usdt_invalid", "time_usdt_ahead", "time_usdt_future", "time_other_invalid", "time_other_ahead", "time_other_future": self = .assetTime
       case "asset_debt": self = .assetDebt
       case "asset_busy": self = .assetBusy
       case "asset_unverified": self = .assetUnverified
@@ -650,6 +695,7 @@ public enum DemoSessionFault: Error, Sendable, Equatable {
 public enum DemoSessionRequest: Sendable {
   case configure(DemoSessionInput)
   case catalog(RunStrategy)
+  case sized(RunStrategy?, Int)
   case verify, delete, start, monitor, experiment, three, pause, end
 
   func encode(revision: String? = nil) throws -> Data {
@@ -659,10 +705,19 @@ public enum DemoSessionRequest: Sendable {
       var confirmed: Bool?
       var revision, contract: String?
       var strategyId, strategyVersion, strategySha256: String?
-      var strategyLimit: Int?
+      var sizingSha256: String?
+      var strategyLimit, notionalPercent: Int?
     }
     var body: Body
-    switch self {
+    var request = self
+    var target: Int?
+    if case .sized(let strategy, let percent) = self {
+      guard percent > 0, DemoSessionStatus.percentages.contains(percent) else { throw ClientError.mismatch }
+      target = percent
+      request = strategy.map { .catalog($0) } ?? .three
+    }
+    switch request {
+    case .sized: throw ClientError.mismatch
     case .configure(let input):
       guard input.issue == nil else { throw ClientError.mismatch }
       body = Body(
@@ -693,6 +748,8 @@ public enum DemoSessionRequest: Sendable {
     case .pause: body = Body(op: "demoPause")
     case .end: body = Body(op: "demoEnd", confirmed: true)
     }
+    if target != nil { body.sizingSha256 = DemoSessionStatus.sizingContract }
+    body.notionalPercent = target
     if body.op != "demoPause" { body.revision = revision }
     var data = try JSONEncoder().encode(body)
     guard data.count < 8192 else { throw ClientError.oversized }
@@ -729,6 +786,8 @@ public struct DemoSessionControls: Sendable {
     fileprivate let at: Int
     fileprivate let status: DemoSessionStatus
     public let strategy: RunStrategy?
+    public let notionalPercent: Int
+    public var budget: String { status.targetSummary(notionalPercent, slots: strategy?.capacity ?? 3) }
     public var exitsOnly: Bool { status.resumeExits == true }
     public var exitStrategy: RunStrategy? { exitsOnly ? status.strategy : nil }
   }
@@ -753,6 +812,7 @@ public struct DemoSessionControls: Sendable {
     didSet { if oldValue != mode { cancel() } }
   }
   public var useCatalog = false { didSet { if oldValue != useCatalog { cancel() } } }
+  public var notionalPercent = 0 { didSet { if oldValue != notionalPercent { cancel() } } }
   public var positionLimit = 1 { didSet { if oldValue != positionLimit { cancel() } } }
   public var nextStrategy: RunStrategy? {
     didSet {
@@ -833,7 +893,9 @@ public struct DemoSessionControls: Sendable {
       return
     }
     let pick = status.startedAt != nil ? status.strategy : (useCatalog ? selectedPlan : nil)
-    confirming = Confirmation(action: action, at: now, status: status, strategy: action == .three && status.resumeExits != true ? pick : nil)
+    let target = status.startedAt == nil ? notionalPercent : (status.notionalPercent ?? 0)
+    confirming = Confirmation(action: action, at: now, status: status,
+      strategy: action == .three && status.resumeExits != true ? pick : nil, notionalPercent: target)
     approvalID = confirming?.id
   }
 
@@ -846,7 +908,7 @@ public struct DemoSessionControls: Sendable {
     guard let status, now >= proposal.at, now - proposal.at < 60_000,
       status.sessionId == proposal.status.sessionId, status.state == proposal.status.state,
       status.revision == proposal.status.revision, status.resumeExits == proposal.status.resumeExits,
-      status.strategy == proposal.status.strategy,
+      status.strategy == proposal.status.strategy, status.notionalPercent == proposal.status.notionalPercent,
       status.source == proposal.status.source, status.verifiedAt == proposal.status.verifiedAt,
       allows(proposal.action, at: now, modelReady: modelReady)
     else { return nil }
@@ -854,6 +916,7 @@ public struct DemoSessionControls: Sendable {
     case .monitor: return .monitor
     case .three:
       submittedRevision = status.revision
+      if proposal.notionalPercent > 0 && !proposal.exitsOnly { return .sized(proposal.strategy, proposal.notionalPercent) }
       if let pick = proposal.strategy { return .catalog(pick) }
       return .three
     case .experiment:

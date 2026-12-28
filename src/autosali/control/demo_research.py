@@ -210,6 +210,8 @@ def _three(row, event, at, cutoff):
         trainingEligible=False,
         modelExecutionEnabled=False,
         dataSource=market_source,
+        marketEnvironment="fixture" if row["source"] == "fixture" else "okx_demo",
+        volumeField="vol",
         costBps=three.COST,
         barMs=three.BAR,
         horizonMs=three.STEP,
@@ -252,6 +254,19 @@ def _three(row, event, at, cutoff):
         event.update(labelStatus="no_prediction", result="skip")
         if row.get("gapReason") in three.GAPS:
             event["gapReason"] = row["gapReason"]
+            if row["gapReason"] == "zero_volume" and "zeroMinutes" in row:
+                count = order_count(row.get("zeroMinutes"))
+                latest = time_ms(row.get("lastZeroAt"))
+                anchor = event["assessedAt"] // three.BAR * three.BAR
+                if (
+                    not count
+                    or count > three.COUNT
+                    or not latest
+                    or latest % three.BAR
+                    or not anchor - three.COUNT * three.BAR <= latest < anchor
+                ):
+                    raise Rejected("零量分钟记录异常")
+                event.update(zeroMinutes=count, lastZeroAt=latest)
         return
     t = event["targetStart"]
     end = event["targetEnd"]
@@ -316,6 +331,21 @@ def record(conn, key, at, row, cutoff, through=None):
         "sessionId": stable_id("session", row["sessionId"]),
         "eventId": stable_id("event", row["sessionId"], key),
     }
+    from ..demo_experiment_risk import SIZE_REASONS, TARGETS
+
+    target = row.get("notionalPercent")
+    if type(target) is int and target in TARGETS:
+        event["notionalPercent"] = target
+        if target:
+            if row.get("sizingSha256") != exploration.SIZING:
+                raise Rejected("名义预算契约异常")
+            event["sizingSha256"] = exploration.SIZING
+    if kind == "risk" and row.get("sizeReason") in SIZE_REASONS:
+        event.update(
+            sizeReason=row["sizeReason"],
+            targetQty=amount(row, "targetQty"),
+            plannedQty=amount(row, "plannedQty"),
+        )
     if "strategySha256" in row:
         event.update(exploration.frozen_fields(exploration.from_fields(row)))
     if kind in ("decision", "order", "fill"):

@@ -12,7 +12,7 @@ from threading import Event
 import httpx
 import pytest
 import test_demo_three as previous
-from test_account import swap
+from test_account import DETAIL, swap
 from test_demo_api import KEYS, DemoAPI, response
 from test_demo_control import CONFIG, redacted, settled, socket
 from test_demo_session import records
@@ -55,14 +55,24 @@ def venues(market, exchange, clock, monkeypatch, tmp_path, request):
     items = {
         s["instId"]: s
         for s in [
-            swap(k, instFamily=k + "-USDT", groupId="4", minSz="2", lotSz="1")
+            swap(
+                k,
+                instFamily=k + "-USDT",
+                groupId="4",
+                maxLmtSz="5000",
+                maxMktSz="2500",
+                maxStopSz="2400",
+                maxTriggerSz="2300",
+                minSz="2",
+                lotSz="1",
+            )
             for k in (
                 "BTC",
                 "ETH",
                 "SOL",
                 "XRP",
                 *(
-                    ("OKB",)
+                    ("DOGE" if "pair_retry" in request.node.name else "OKB",)
                     if getattr(request.node, "callspec", None)
                     and request.node.callspec.params.get("five")
                     else ()
@@ -236,7 +246,21 @@ async def test_finder_portfolio(pg_db, venues, clock, monkeypatch, tmp_path, key
             "revision": (await settled(request))["revision"],
         }
         assert not (await request(**cmd, contract=strategy.V2_CONTRACT))["ok"]
-        assert (await request(**cmd, contract=strategy.CONTRACT))["ok"]
+        for invalid in (True, 1, 10.5, "5", 26):
+            assert not (await request(**cmd, contract=strategy.CONTRACT, notionalPercent=invalid))[
+                "ok"
+            ]
+        assert not (await request(**cmd, contract=strategy.CONTRACT, notionalPercent=10))["ok"]
+        assert not (
+            await request(
+                **cmd, contract=strategy.CONTRACT, notionalPercent=10, sizingSha256="f" * 64
+            )
+        )["ok"]
+        assert (
+            await request(
+                **cmd, contract=strategy.CONTRACT, notionalPercent=10, sizingSha256=strategy.SIZING
+            )
+        )["ok"]
         async with asyncio.timeout(6):
             while True:
                 live = await settled(request)
@@ -244,7 +268,11 @@ async def test_finder_portfolio(pg_db, venues, clock, monkeypatch, tmp_path, key
                     break
                 await asyncio.sleep(0.03)
         assert {(o["instId"], o["side"]) for _, o in venues.posts} == {(BTC, "buy"), (ETH, "sell")}
-        assert all(i["covered"] for i in live["portfolio"]["items"])
+        assert live["notionalPercent"] == 10
+        assert all(
+            i["covered"] and i["quantity"] == "10" and i["sizeReason"] == "depth"
+            for i in live["portfolio"]["items"]
+        )
         assert live["portfolio"]["verified"] and D(live["portfolio"]["gross"]) >= 4
         assert (await request(op="demoEnd", revision=live["revision"], confirmed=True))["ok"]
         assert (await request(op="snapshot"))["data"]["demo"]["state"] == "finishing"
@@ -255,6 +283,12 @@ async def test_finder_portfolio(pg_db, venues, clock, monkeypatch, tmp_path, key
         page = await request(op="demoObserve", sessionId=live["sessionId"], export={})
         events = [json.loads(line) for line in page["observation"]["export"]["lines"]]
         redacted(events)
+        assert any(
+            e.get("sizeReason") == "depth"
+            and e["plannedQty"] == "10"
+            and e["notionalPercent"] == 10
+            for e in events
+        )
         if os.environ.get("TEST_PROVMO_UNIFIED"):
             assert any(
                 e.get("unifiedBuild") == "0.1-unified-r1"
@@ -437,7 +471,8 @@ def test_fault_readonly(pg_db, venues, clock, tmp_path, kind, status, code):
 
         transport.handler = fail
         v = s.tick()
-        assert v["state"] == "blocked"
+        retry = kind in ("timeout", "network", "rate_limit")
+        assert v["state"] == ("running" if retry else "blocked")
         row = v["fault"]
         assert row["faultKind"] == kind and row["faultStage"] == "account"
         assert (
@@ -452,10 +487,10 @@ def test_fault_readonly(pg_db, venues, clock, tmp_path, kind, status, code):
         clock[0] += 1000
         v = s.tick()
         if kind in ("timeout", "network", "rate_limit"):
-            assert v["verified"] and v["state"] == "paused" and v["fault"]["faultRecovered"]
+            assert v["verified"] and v["state"] == "running" and v["fault"]["faultRecovered"]
         else:
             assert not v["verified"] and v["state"] == "blocked"
-        assert not s._active.is_set() and not s._binding.api._running and not venues.posts
+        assert s._active.is_set() == s._binding.api._running == retry and not venues.posts
         history = records(pg_db[0])
         assert "secret-uid-private" not in json.dumps(history)
         item = next(
@@ -597,7 +632,7 @@ def test_finish_readonly_recheck(pg_db, venues, clock, tmp_path):
         s.connect()
         old = s.three_minute(Event())
         venues.transport.handler = timeout
-        assert s.tick()["state"] == "blocked"
+        assert s.tick()["recoveryChecks"] == 0
         venues.transport.handler = original
         first = s.finish()
         assert first["finishStep"] == "second" and not first["verified"]
@@ -727,6 +762,7 @@ async def test_finder_multi_plan(
             "model": three.MODEL,
             "revision": (await settled(request))["revision"],
             "contract": contract,
+            **({"notionalPercent": 15, "sizingSha256": strategy.SIZING} if limit == 5 else {}),
             **identity,
         }
         for bad in [True, 0, maximum + 1, 1.5, "2", None]:
@@ -757,6 +793,7 @@ async def test_finder_multi_plan(
         assert all(i["covered"] for i in live["portfolio"]["items"])
         if limit == 5:
             assert len(live["threePoints"]) == 5
+            assert live["notionalPercent"] == 15 and all(o["sz"] == "10" for _, o in venues.posts)
         assert D(live["portfolio"]["gross"]) <= D(live["portfolio"]["grossLimit"])
         if limit == maximum:
             view = (await request(op="demoObserve", timeline=True, sessionId=live["sessionId"]))[
@@ -884,15 +921,22 @@ def test_v2_empty_resume_identity_and_closing(
     monkeypatch.setattr(three, "score", lambda *args: (0.53, 0.1))
     with closing(DemoSession(pg_db[0], KEYS, home=tmp_path)) as session:
         session.connect()
-        original = session.three_minute(Event(), identity=identity)
+        original = session.three_minute(Event(), identity=identity, target_percent=20)
         assert original["state"] == "running" and not venues.posts
         session.pause()
     multi_catalog(2, 3)
     with closing(DemoSession(pg_db[0], KEYS, home=tmp_path)) as session:
         assert session.connect()["strategy"] == original["strategy"]
         with pytest.raises(Rejected):
-            session.three_minute(Event(), identity={**identity, "strategyLimit": 3})
-        assert session.three_minute(Event(), identity=identity)["state"] == "running"
+            session.three_minute(
+                Event(), identity={**identity, "strategyLimit": 3}, target_percent=20
+            )
+        with pytest.raises(Rejected):
+            session.three_minute(Event(), identity=identity, target_percent=25)
+        assert (
+            session.three_minute(Event(), identity=identity, target_percent=20)["state"]
+            == "running"
+        )
         original_handler = venues.transport.handler
 
         def fail(req):
@@ -1074,3 +1118,218 @@ def test_restart_unknown_protection_must_not_claim_position(pg_db, venues, clock
         assert s.three_minute(Event())["finishing"]
         assert s.tick()["finishing"] and set(venues.positions) == {BTC}
         assert len(venues.posts) == 3 and venues.posts[-1][1]["reduceOnly"]
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize("five", [True])
+@pytest.mark.parametrize(
+    "scenario",
+    ["normal", "pause", "finish", "restart", "unknown", "uid", "stop", "future", "timeout"],
+)
+def test_pair_retry(pg_db, venues, clock, tmp_path, multi_catalog, monkeypatch, five, scenario):
+    doge = "DOGE-USDT-SWAP"
+    venues.products = [i for i in venues.products if i["instId"] in (doge, ETH)]
+    identity = multi_catalog(3, 5)
+    monkeypatch.setattr(three, "score", lambda *_: (0.48, -0.1))
+    with closing(DemoSession(pg_db[0], KEYS, home=tmp_path)) as s:
+        s.connect()
+        s.three_minute(Event(), identity=identity)
+        s.tick()
+        v = s.tick()
+        assert len(venues.positions) == len(venues.protection) == 2 and not v["pending"]
+        assert all(body["side"] == "sell" for _, body in venues.posts)
+        api = s._binding.api
+        generation = api._generation
+        clock[0] = clock[0] // three.BAR * three.BAR + three.STEP - 15000
+        for i in range(3):
+            venues.data["account/balance"] = [
+                {"details": [dict(DETAIL, uTime=str(clock[0] + 250))]}
+            ]
+            v = s.tick()
+            assert (
+                v["fault"]["faultCheck"] == "time_usdt_ahead" and v["fault"]["faultCount"] == i + 1
+            )
+            assert v["recoveryChecks"] == 0 and api._write_hold and not v["verified"]
+            clock[0] += 5000
+        venues.data["account/balance"] = [{"details": [DETAIL]}]
+        if scenario == "restart":
+            s.close()
+            with closing(DemoSession(pg_db[0], KEYS, home=tmp_path)) as other:
+                assert other.connect()["resumeExits"]
+                other.tick()
+                assert not other._active.is_set() and len(venues.posts) == 2
+            return
+        if scenario == "finish":
+            v = s.finish()
+        else:
+            v = s.tick()
+        assert v["recoveryChecks"] == 1 and len(venues.posts) == 2 and api._write_hold
+        if scenario == "pause":
+            s.pause()
+        if scenario == "stop":
+            venues.protection.pop(doge)
+        if scenario == "unknown":
+            api._unknown = True
+        if scenario == "uid":
+            venues.data["account/config"] = [{}]
+        if scenario == "future":
+            venues.data["account/balance"] = [
+                {"details": [dict(DETAIL, uTime=str(clock[0] + 1001))]}
+            ]
+        if scenario == "timeout":
+            clock[0] += 91000
+        v = s.tick()
+        if scenario in ("normal", "finish"):
+            assert v["verified"] and v["fault"]["faultRecovered"] and not api._write_hold
+            assert len(venues.posts) == 4 and not venues.positions
+            assert all(b["reduceOnly"] and b["side"] == "buy" for _, b in venues.posts[2:])
+            assert api._generation == generation
+            after = s.tick()
+            assert after["state"] == ("ended" if scenario == "finish" else "running")
+            if scenario == "normal":
+                s.tick()
+            assert len(venues.posts) == 4
+        else:
+            assert not s._active.is_set() and not api._running
+            if scenario == "future":
+                assert v["fault"]["faultCheck"] == "time_usdt_future"
+            if scenario == "stop":
+                assert v["fault"]["faultCheck"] == "recheck_book"
+            s.tick()
+            assert len(venues.posts) == 2
+
+
+def test_gap_counts_are_window_minutes(monkeypatch):
+    from autosali.control import demo_observe, demo_research
+
+    t = 1798441200000
+    rows = previous.minutes(t)
+    for index in (0, 7, 30):
+        rows[index][5:8] = ["0"] * 3
+
+    class Market:
+        def research_minutes(self, *args):
+            return rows, t + 100
+
+    row, _ = three.assess(Market(), {}, BTC, t, None, True)
+    row.update(scanAt=t, source="fixture", sessionId="fixture", experimentSha256=strategy.CONTRACT)
+    assert row["lastZeroAt"] == t - three.BAR and row["zeroMinutes"] == 3
+    detail = demo_observe._event(1, t + 100, row)
+    assert "3 / 31" in str(detail) and "vol" in str(detail)
+    export = demo_research.record(None, 1, t + 100, row, t + 101)[0]
+    assert export["zeroMinutes"] == 3 and export["marketEnvironment"] == "fixture"
+    rows[3][6] = "unknown"
+    assert three.diagnose(rows, t, Rejected()) == "invalid"
+    assert three.diagnose(rows[1:], t, Rejected()) == "incomplete"
+
+
+@pytest.mark.parametrize("scope", ["usdt", "account", "other"])
+def test_bounded_clock_retry(venues, clock, scope):
+    t = clock[0]
+    with venues.api() as api:
+        api.verify()
+        values = {"details": [DETAIL]}
+        if scope == "usdt":
+            values["details"] = [dict(DETAIL, uTime=str(t + 50))]
+        elif scope == "account":
+            values["uTime"] = str(t + 50)
+        else:
+            values["details"].append(
+                dict(DETAIL, ccy="ETH", eq="1", availBal="1", uTime=str(t + 50))
+            )
+        venues.data["account/balance"] = [values]
+        with pytest.raises(adapter.DemoError) as exc:
+            api.balance()
+        assert exc.value.diagnostic == f"time_{scope}_ahead"
+        venues.data["public/time"] = [{"ts": str(t + 60)}]
+        assert api.balance()["details"][0]["uTime"] == values["details"][0]["uTime"]
+        assert not venues.posts
+
+
+@pytest.mark.parametrize("side", ["buy", "sell"])
+@pytest.mark.parametrize(
+    "name,lot,available,cap,other,expected",
+    [
+        ("budget", "0.5", "4500", "9999", "0", "lot"),
+        ("stop", "1", "4500", "37", "0", "exchange"),
+        ("available", "0.1", "1510", "9999", "0", "available"),
+        ("exposure", "1", "4500", "9999", "490", "exposure"),
+        ("low", "1", "1500", "9999", "0", "available"),
+    ],
+)
+def test_sized_terms(venues, clock, side, name, lot, available, cap, other, expected):
+    from autosali.demo_experiment_risk import proposal
+
+    original = venues.transport.handler
+
+    def deep(req):
+        if req.url.path.endswith("/market/books"):
+            return response(
+                [
+                    {
+                        "asks": [["100.01", "500", "0", "1"]],
+                        "bids": [["99.99", "500", "0", "1"]],
+                        "ts": str(clock[0]),
+                    }
+                ]
+            )
+        return original(req)
+
+    venues.transport.handler = deep
+    venues.products[0].update(lotSz=lot, maxStopSz=cap)
+    balance = Funds(D(5000), D(available), clock[0])
+    held = Exposure(notional=D(other))
+    with venues.api() as api:
+        api.verify()
+        sizing = {}
+
+        def request():
+            return proposal(
+                api._reader,
+                balance,
+                side,
+                clock[0],
+                reference=D(100),
+                other=held,
+                target_percent=10,
+                slots=3,
+                sizing=sizing,
+            )
+
+        if name == "low":
+            with pytest.raises(Rejected):
+                request()
+            assert sizing["plannedQty"] == "0"
+        else:
+            order, _ = request()
+            assert order.quantity > D(2) and order.quantity % D(lot) == 0
+            assert held.notional + order.reservation.notional <= D(500)
+            assert order.reservation.notional * 3 <= D(500)
+            assert order.quantity <= D(cap)
+            portfolio.budget(balance, held, order.reservation, slots=3)
+        assert sizing["sizeReason"] == expected
+        assert not venues.posts
+
+
+@pytest.mark.postgres
+def test_preflight_clock_skips_unsent_intent(pg_db, venues, clock, tmp_path, monkeypatch):
+    original = DemoAPI._check_entry
+
+    def check(api, *args, **kwargs):
+        venues.data["account/balance"] = [{"details": [dict(DETAIL, uTime=str(clock[0] + 300))]}]
+        try:
+            return original(api, *args, **kwargs)
+        finally:
+            venues.data["account/balance"] = [{"details": [DETAIL]}]
+
+    monkeypatch.setattr(DemoAPI, "_check_entry", check)
+    with closing(DemoSession(pg_db[0], KEYS, home=tmp_path)) as s:
+        s.connect()
+        first = s.three_minute(Event())
+        assert first["recoveryChecks"] == 0 and not first["pending"]
+        assert s.tick()["recoveryChecks"] == 1
+        assert s.tick()["verified"] and s.tick()["state"] == "running"
+        assert not venues.posts and not s._state["book"]
+        assert any(
+            r.get("state") == "rejected" and "未发送" in r["reason"] for r in records(pg_db[0])
+        )

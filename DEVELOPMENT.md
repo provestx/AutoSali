@@ -1,3 +1,7 @@
+# 0.5.17 · 只读复核、名义预算与首页刷新
+
+基于 0.5.16 正式提交 b9fe0ba。对照 [OKX 余额](https://www.okx.com/docs-v5/en/#trading-account-rest-api-get-balance)、[系统时间](https://www.okx.com/docs-v5/en/#public-data-rest-api-get-system-time) 和[合约规格](https://www.okx.com/docs-v5/en/#public-data-rest-api-get-instruments)。uTime 为最后更新，闲置资产允许旧值。略超前只重新取时一次，仍晚于样本则拒绝本轮。偏差超过一秒、校时往返超过两秒均不得自动执行。临时禁写只在内存，按原执行代次、身份和策略核对，不调用启动。签名方向规则保持原样，附加定量契约独立确认。未改模型及预测标签。
+
 # 0.5.16 · 五币组合与模拟资产
 
 基于 0.5.15 正式版 35e25f7，消费独立签名目录 revision 3。新契约绑定四份规则摘要与整数概率，逐币分摊原预算。余额与估值在同一次模拟盘读取中投影，本机只读展示。外部未认领仓位阻断新增，恢复原场次时只对可核实的原余仓执行收尾。未修改模型、策略数据频道或真实账户。

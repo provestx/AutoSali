@@ -9,6 +9,7 @@ from psycopg.types.json import Jsonb
 
 from autosali import demo_fault, demo_three, demo_three_strategy, demo_vault
 from autosali.demo_experiment import CONTRACT
+from autosali.demo_experiment_risk import TARGETS
 from autosali.demo_session import MODEL, MODEL_ERROR, RESEARCH_ONLY, DemoSession
 from autosali.demo_session_journal import CHECKPOINT
 from autosali.okx.account import ACCOUNT_CHECKS
@@ -137,7 +138,12 @@ class DemoController:
             if view.get(key):
                 view[key] = view[key][:2]
         stamp = view.get("lastAccountAt")
-        if stamp and view["state"] != "ended" and not 0 <= now_ms() - stamp < STALE:
+        if (
+            view.get("recoveryChecks") is None
+            and stamp
+            and view["state"] != "ended"
+            and not 0 <= now_ms() - stamp < STALE
+        ):
             view.update(
                 verified=False,
                 canStart=False,
@@ -188,6 +194,13 @@ class DemoController:
             _refuse()
         fields = SHAPES[op]
         required = fields | {"op"}
+        target = req.get("notionalPercent", 0)
+        if op == "demoThree" and "notionalPercent" in req:
+            if type(target) is not int or target not in TARGETS:
+                _refuse()
+            if not target or req.get("sizingSha256") != demo_three_strategy.SIZING:
+                _refuse()
+            required.update(("notionalPercent", "sizingSha256"))
         catalog = op == "demoThree" and req.get("contract") in demo_three_strategy.CATALOGS
         identity = {"strategyId", "strategyVersion", "strategySha256"}
         multi = catalog and req["contract"] in (demo_three_strategy.MULTI, demo_three_strategy.FIVE)
@@ -241,7 +254,13 @@ class DemoController:
         ):
             _refuse()
         if op == "demoThree" and (
-            req["model"] != demo_three.MODEL
+            (view.get("resumeExits") and "notionalPercent" in req)
+            or (
+                view.get("startedAt")
+                and not view.get("resumeExits")
+                and target != view.get("notionalPercent", 0)
+            )
+            or req["model"] != demo_three.MODEL
             or (not catalog and req["contract"] != demo_three_strategy.CONTRACT)
             or (
                 catalog
@@ -302,7 +321,8 @@ class DemoController:
             op = "resumeThreeExits"
         if multi:
             identity.add("strategyLimit")
-        self.pending = (op, {k: req[k] for k in identity} if catalog else keys)
+        payload = {k: req[k] for k in identity} if catalog else keys
+        self.pending = (op, (payload, target) if op == "demoThree" else payload)
         self.wake.set()
         return {}
 
@@ -335,6 +355,11 @@ class DemoController:
         if op in ("demoThree", "resumeThreeExits"):
             if self.session.snapshot()["resumeExits"] != (op == "resumeThreeExits"):
                 _refuse()
+            if op == "demoThree":
+                pick, target = keys
+                return self.session.three_minute(
+                    self.cancelled, identity=pick, target_percent=target
+                )
             return self.session.three_minute(self.cancelled, identity=keys)
         if op == "demoExperiment":
             return self.session.experiment(self.cancelled)
@@ -394,6 +419,11 @@ class DemoController:
                             )
                         if delay and point and self.view["state"] == "running":
                             delay = min(delay, max(0.1, (point["nextAt"] - now_ms()) / 1000))
+                        if delay and self.view.get("recoveryChecks") is not None:
+                            count = (self.view.get("fault") or {}).get("faultCount", 1)
+                            delay = (
+                                1 if self.view["recoveryChecks"] else min(10, 2 ** min(4, count))
+                            )
                         await asyncio.wait_for(self.wake.wait(), delay)
                     except TimeoutError:
                         pass

@@ -346,6 +346,20 @@ extension DemoSessionTests {
     controls.receive(try status(values), at: time)
     XCTAssertFalse(controls.allows(.three, at: time, modelReady: true))
     controls.mode = .three
+    var sizing = controls
+    sizing.notionalPercent = 15
+    sizing.prepare(.three, at: time, modelReady: false)
+    let stale = try XCTUnwrap(sizing.confirming)
+    sizing.notionalPercent = 10
+    XCTAssertNil(sizing.confirm(stale, at: time, modelReady: false))
+    sizing.prepare(.three, at: time, modelReady: false)
+    let consent = try XCTUnwrap(sizing.confirming)
+    XCTAssertTrue(consent.budget.contains("10%"))
+    let sized = try XCTUnwrap(sizing.confirm(consent, at: time, modelReady: false))
+    let fields = try XCTUnwrap(JSONSerialization.jsonObject(with: sized.encode(revision: rev)) as? [String: Any])
+    XCTAssertEqual(fields["notionalPercent"] as? Int, 10)
+    XCTAssertEqual(fields["sizingSha256"] as? String, DemoSessionStatus.sizingContract)
+    XCTAssertThrowsError(try DemoSessionRequest.sized(nil, 26).encode(revision: rev))
     XCTAssertFalse(controls.allows(.three, at: time + 20_000, modelReady: true))
     controls.prepare(.three, at: time, modelReady: false)
     let proposal = try XCTUnwrap(controls.confirming)
@@ -425,7 +439,7 @@ extension DemoSessionTests {
     let paused = try status(values)
     XCTAssertTrue(paused.permitsThree(at: time))
     XCTAssertFalse(paused.canEnd)
-    XCTAssertEqual(paused.threeScan?.gapSummary, "零成交量 43")
+    XCTAssertEqual(paused.threeScan?.gapSummary, "31 分钟窗口含零量分钟 43")
     XCTAssertEqual(paused.portfolio?.items.last?.direction, "short")
     XCTAssertTrue(paused.portfolio?.items.first?.receipt?.contains("成交 1/2") == true)
     var controls = DemoSessionControls()

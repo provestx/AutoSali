@@ -109,7 +109,7 @@
         Divider()
         Label("费用与组合约束", systemImage: "shield.lefthalf.filled").font(.headline)
         Text("双边费用对照 10 bp，不含价差、滑点或资金费。低于费用仍可能出现实验信号。").font(.callout)
-        Text("每币一个净仓，逐仓、最小张数、不加仓。正常 / 兜底风险上限为单币 0.5% / 1%，组合 2.5% / 5%。原有风控与熔断优先。")
+        Text("每币一个净仓，逐仓、按确认预算、不加仓。正常 / 兜底风险上限为单币 0.5% / 1%，组合 2.5% / 5%。原有风控与熔断优先。")
           .font(.callout).foregroundStyle(.secondary)
       }
       .disabled(desk.busy)

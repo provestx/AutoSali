@@ -351,7 +351,10 @@ class DemoAPI:
         self._unknown = False
         self._unresolved_ids = set()
         self._scan_products = {}
+        self._target_percent = 0
+        self.sizing = {}
         self._strategy = None
+        self._write_hold = False
         self._approved_entry = None
 
     def __enter__(self):
@@ -373,19 +376,55 @@ class DemoAPI:
             self._generation += 1
             self._running = False
 
+    def suspend_writes(self):
+        with self._switch:
+            if not self._running or self._unknown:
+                return None
+            self._write_hold = True
+            self._approved_entry = None
+            return self._generation
+
+    def release_writes(self, generation, strategy, closing):
+        with self._switch:
+            if (
+                not self._write_hold
+                or not self._running
+                or not self._verified
+                or self._unknown
+                or self._generation != generation
+                or self._strategy is not strategy
+                or self._exits_only != closing
+            ):
+                return False
+            self._write_hold = False
+            return True
+
     def finish(self):
         # 与发出写入前的最终判定共用闸门，不等正在进行的只读请求。
         with self._switch:
             self._exits_only = True
 
-    def _identity(self):
-        self._verified = False
+    def account_clock(self):
+        at = self._reader.server_ms()
+        if abs(at - now_ms()) > 1000:
+            raise DemoError("clock", "服务器时差超限")
+        return at
+
+    def _sync_clock(self):
+        before = now_ms()
         try:
-            self._reader.sync()
+            sample = self._reader.sync()
         except DemoError:
             raise
         except Rejected:
             raise DemoError("clock", "欧易服务器时间与本机时间无法核对") from None
+        if not 0 <= now_ms() - before <= 2000:
+            raise DemoError("clock", "校时往返超限")
+        return min(sample, self.account_clock())
+
+    def _identity(self):
+        self._verified = False
+        self._sync_clock()
         rows = self._reader.get(Endpoint.CONFIG)
         try:
             config = single(rows)
@@ -401,7 +440,8 @@ class DemoAPI:
         if self._verified:
             try:
                 self._reader.server_ms()
-                return
+                if time.monotonic() - self._reader._synced_at < 50:
+                    return
             except Rejected:
                 pass  # 超过签名校时窗口，必须重新验证身份。
         self._identity()
@@ -428,7 +468,11 @@ class DemoAPI:
         }
 
     @_operation
-    def start(self, *, strategy=None) -> dict:
+    def start(self, *, strategy=None, target_percent=0) -> dict:
+        from ..demo_experiment_risk import TARGETS
+
+        if type(target_percent) is not int or target_percent not in TARGETS:
+            raise Rejected("名义预算未核实")
         from ..strategies.contract import FrozenStrategy
 
         if strategy is not None and type(strategy) is not FrozenStrategy:
@@ -440,7 +484,9 @@ class DemoAPI:
         with self._switch:
             if generation != self._generation:
                 raise DemoError("paused", "启动期间已暂停模拟会话")
+            self._target_percent = target_percent
             self._strategy = strategy
+            self._write_hold = False
             self._running = True
             self._exits_only = False
         return result
@@ -454,14 +500,25 @@ class DemoAPI:
         rows = self._reader.get(Endpoint.BALANCE)
         try:
             row = single(rows)
-            at = self._reader.server_ms()
-            detail = usdt_detail(row, at)
+            at = self.account_clock()
+            try:
+                detail = usdt_detail(row, at)
+            except AccountCheck as exc:
+                # uTime 是最后更新时刻。只按重新取得的交易所样本复核，不向未来挪动截止时间。
+                if not exc.diagnostic.endswith("_ahead"):
+                    raise
+                trace = self._reader.trace
+                at = self._sync_clock()
+                self._reader.trace = trace
+                detail = usdt_detail(row, at)
             funds({"details": [detail]}, at)
             return {
                 **self._project(row, fields.BALANCE),
                 **({"assetOverview": overview(row)} if include_assets else {}),
                 "details": [fields.select(detail, fields.CURRENCY)],
             }
+        except DemoError:
+            raise
         except Rejected as exc:
             raise DemoError("balance", exc if isinstance(exc, AccountCheck) else str(exc)) from None
 
@@ -471,6 +528,23 @@ class DemoAPI:
         self._ready()
         rows = objects(self._reader.get(Endpoint.POSITIONS, **query))
         net_positions(rows)
+        latest = max(
+            (
+                timestamp(row["uTime"])
+                for row in rows
+                if row.get("uTime") and number(row["pos"], signed=True)
+            ),
+            default=0,
+        )
+        at = self.account_clock()
+        if latest > at:
+            trace = self._reader.trace
+            if latest - at > 1000:
+                raise DemoError("balance", AccountCheck("time_position_future"))
+            cutoff = self._sync_clock()
+            self._reader.trace = trace
+            if latest > cutoff:
+                raise DemoError("balance", AccountCheck("time_position_ahead"))
         for row in rows:
             _instrument(row, symbol)
         result = []
@@ -764,8 +838,10 @@ class DemoAPI:
         symbol = body["instId"]
         query = {"instType": "SWAP", "instId": symbol}
         at = self._reader.server_ms()
-        public = catalog(self._reader.get(Endpoint.PUBLIC, **query), at)
-        account = catalog(self._reader.get(Endpoint.PRODUCTS, **query), at)
+        raw_public = self._reader.get(Endpoint.PUBLIC, **query)
+        raw_account = self._reader.get(Endpoint.PRODUCTS, **query)
+        public = catalog(raw_public, at)
+        account = catalog(raw_account, at)
         result = intersection(public, account, set(banned_at(at) | quarantined(at)))
         product = result.products.get(symbol)
         if product is None:
@@ -801,6 +877,16 @@ class DemoAPI:
                 other = portfolio.validate(fresh, held, self._reader.server_ms(), limit=limit)
                 if symbol in held or len(held) >= limit:
                     raise Rejected(portfolio.NO_CAPACITY)
+                if self._target_percent:
+                    from ..demo_experiment_risk import max_size
+
+                    target = fresh.balance.equity * self._target_percent / 100
+                    if (
+                        size > max_size(single(raw_public), single(raw_account))
+                        or extra.notional * limit > target
+                        or other.notional + extra.notional > target
+                    ):
+                        raise Rejected(portfolio.NO_CAPACITY)
                 portfolio.budget(fresh.balance, other, extra, slots=self._risk_slots())
                 return
             symbol = None  # Daily 仍只允许全账户空仓。
@@ -860,7 +946,7 @@ class DemoAPI:
                 raise DemoError("paused", "正在收尾，禁止新增或撤单")
             if deadline is not None and self._reader.server_ms() >= deadline:
                 raise DemoError("validation", "报价或确认已过期，未发送委托")
-            if not self._running or not self._verified:
+            if not self._running or not self._verified or self._write_hold:
                 raise DemoError("paused", "请先手动启动已验证的模拟会话")
             if cancel:
                 self._cancels.add(client_id)
@@ -1020,7 +1106,7 @@ class DemoAPI:
         from ..demo_scan import domain
         from ..demo_session_orders import QUOTE_MS
         from ..demo_three import BAR, COST, IDENTITY, STEP
-        from ..demo_three_strategy import CONTRACT
+        from ..demo_three_strategy import CONTRACT, SIZING
         from ..demo_three_strategy import direction as classify
 
         self._ready()
@@ -1048,7 +1134,10 @@ class DemoAPI:
         if (
             not self._running
             or self._exits_only
+            or self._write_hold
             or forecast.get("experimentSha256") != contract
+            or forecast.get("notionalPercent", 0) != self._target_percent
+            or forecast.get("sizingSha256") != (SIZING if self._target_percent else None)
             or any(forecast.get(k) != v for k, v in IDENTITY.items())
             or forecast.get("modelExecutionEnabled") is not False
             or forecast.get("reused")
@@ -1070,6 +1159,7 @@ class DemoAPI:
             raise Rejected("三分钟实验信号、费用或时效不符")
         if symbol in book or len(book) >= limit or self._unknown:
             raise Rejected(portfolio.UNVERIFIED)
+        self.sizing = {}
         funds = account.balance
         other = portfolio.validate(account, book, at, limit=limit)
         side = "buy" if direction == "long" else "sell"
@@ -1081,6 +1171,9 @@ class DemoAPI:
             symbol=symbol,
             other=other,
             reference=number(forecast["referencePx"], positive=True),
+            target_percent=self._target_percent,
+            slots=limit,
+            sizing=self.sizing,
         )
         portfolio.budget(funds, other, order.reservation, slots=self._risk_slots())
         if order.signal.instrument != self._scan_products[symbol]:

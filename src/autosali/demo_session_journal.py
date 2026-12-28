@@ -172,6 +172,8 @@ class Journal:
                     "runContract": run["experimentSha256"],
                     "runStrategy": run.get("strategySha256"),
                     "runLimit": run.get("strategyLimit"),
+                    "notionalPercent": run.get("notionalPercent", 0),
+                    "sizingSha256": run.get("sizingSha256"),
                 }
                 if isinstance(contract, tuple)
                 else {}

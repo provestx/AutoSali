@@ -36,7 +36,7 @@ class Account:
         rows = objects(api.positions())
         orders = objects(api.open_orders())
         stops = objects(api.stops())
-        now = clock()
+        now = getattr(api, "account_clock", clock)()
         for record in (balances, *rows, *orders, *stops):
             if record.get("source", "fixture") != source:
                 raise Rejected("账户快照的来源与会话不一致")

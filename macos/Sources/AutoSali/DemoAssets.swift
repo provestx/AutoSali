@@ -3,7 +3,7 @@
   import Foundation
   import SwiftUI
 
-  @MainActor struct DemoAssets: View {
+  @MainActor struct DemoAssets: View, Equatable {
     let assets: DemoSessionStatus.Assets
     let positions: [DemoSessionStatus.Position]
 
@@ -29,24 +29,28 @@
 
     var body: some View {
       Panel(summary, "币种估值已计入总权益。仅用 USDT 计算预算，余额不占合约席位。") {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 175), alignment: .leading)]) {
-          ForEach(assets.currencies) { item in
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 208), alignment: .leading)]) {
+          ForEach(assets.currencies.sorted { $0.ccy < $1.ccy }) { item in
             VStack(alignment: .leading, spacing: 3) {
-              Text(item.ccy + "  ·  " + (item.eqUsd ?? "—") + " USD").fontWeight(.semibold)
-              Text("余额 " + (item.cashBal ?? "—"))
-              Text("权益 " + (item.eq ?? "—") + "  可用 " + (item.availBal ?? "—"))
-                .foregroundStyle(.secondary)
+              amount(item.ccy + "  ·  " + (item.eqUsd ?? "—") + " USD").fontWeight(.semibold)
+              amount("余额 " + (item.cashBal ?? "—"))
+              amount("权益 " + (item.eq ?? "—")).foregroundStyle(.secondary)
+              amount("可用 " + (item.availBal ?? "—")).foregroundStyle(.secondary)
             }.font(.callout.monospacedDigit()).textSelection(.enabled)
           }
         }
         if !positions.isEmpty {
           Divider()
-          ForEach(positions) { item in
+          ForEach(positions.sorted { $0.instId < $1.instId }) { item in
             Text(item.instId + "   ·   " + item.ownership + "   ·   名义 " + (item.notionalUsd ?? "—") + " USD")
               .font(.callout.monospacedDigit())
           }
         }
-      }.accessibilityIdentifier("demo.assets")
+      }.monospacedDigit().accessibilityIdentifier("demo.assets")
+    }
+
+    private func amount(_ text: String) -> some View {
+      Text(text).lineLimit(1).minimumScaleFactor(0.8).help(text)
     }
   }
 #endif

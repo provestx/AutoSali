@@ -5,18 +5,18 @@
   import SwiftUI
 
   /// 只接收同一个官方会话的已核实快照，不从研究曲线或旧版账户补值。
-  @MainActor struct DemoHome: View {
+  @MainActor struct DemoHome: View, Equatable {
     let status: DemoSessionStatus
     let account: DemoSessionStatus.Balance
 
     var body: some View {
       VStack(alignment: .leading, spacing: 14) {
         ViewThatFits(in: .horizontal) {
-          metrics(columns: 4).frame(minWidth: 720)
+          metrics(columns: 4).frame(minWidth: 720, idealWidth: 720, maxWidth: .infinity)
           metrics(columns: 2)
         }
         if let assets = account.assetOverview {
-          DemoAssets(assets: assets, positions: account.positions ?? [])
+          DemoAssets(assets: assets, positions: account.positions ?? []).equatable()
         }
         if status.threeMinute == true {
           if let book = status.portfolio {
@@ -28,7 +28,7 @@
             HStack(alignment: .top, spacing: 14) {
               ScanSummary(status: status).frame(minWidth: 350, idealWidth: 390, maxWidth: 480)
               CandidatePanel(status: status).frame(minWidth: 445)
-            }.frame(minWidth: 835)
+            }.frame(minWidth: 835, idealWidth: 835, maxWidth: .infinity)
             VStack(spacing: 12) {
               ScanSummary(status: status)
               CandidatePanel(status: status)
@@ -76,6 +76,9 @@
             }
           }.font(.callout.monospacedDigit()).foregroundStyle(.secondary)
         }
+      }.transaction { transaction in
+        transaction.disablesAnimations = true
+        transaction.animation = nil
       }
     }
 
@@ -133,9 +136,11 @@
     private func position(_ item: Leg) -> DemoSessionStatus.Position? {
       account.positions?.first { $0.instId == item.instId }
     }
+    private var legs: [Leg] { book.items.sorted { $0.instId < $1.instId } }
     private var foreign: [DemoSessionStatus.Position] {
       let known = Set(book.items.map(\.instId))
       return (account.positions ?? []).filter { !known.contains($0.instId) }
+        .sorted { $0.instId < $1.instId }
     }
 
     var body: some View {
@@ -149,8 +154,9 @@
             .font(.headline)
         } else {
           ViewThatFits(in: .horizontal) {
-            table.fixedSize(horizontal: true, vertical: false)
-            VStack(alignment: .leading) { ForEach(book.items) { item in compact(item) } }
+            // 宽窄布局只看容器宽度，避免浮盈亏位数变化使整张表反复折叠。
+            table.frame(minWidth: 1080, idealWidth: 1080, maxWidth: .infinity, alignment: .leading)
+            VStack(alignment: .leading) { ForEach(legs) { item in compact(item) } }
           }
           ForEach(foreign) { p in
             Text("\(p.instId) · 未认领 · 净仓 \(p.pos) 张 · 浮盈亏 \(p.upl) USDT")
@@ -166,11 +172,18 @@
         LazyVGrid(
           columns: [GridItem(.adaptive(minimum: 192), alignment: .leading)], alignment: .leading
         ) {
-          budget("名义总额", book.gross, book.grossLimit)
+          budget("名义预占", book.gross, book.grossLimit)
           budget("保证金预占", book.reservedMargin, book.grossLimit)
           budget("常规风险", book.riskNormal, book.normalLimit)
           budget("兜底风险", book.riskBackup, book.backupLimit)
         }
+        Group {
+          Text(status.targetSummary(status.notionalPercent ?? 0, slots: book.limit))
+          Text(status.utilization ?? "名义使用率待仓位核实")
+          ForEach(legs) { item in
+            if let note = item.sizing { Text(item.instId + " · " + note) }
+          }
+        }.font(.caption.monospacedDigit()).foregroundStyle(.secondary)
         if let order = status.recentOrder { Text(order).font(.callout).foregroundStyle(.secondary) }
       }.accessibilityIdentifier("demo.portfolio")
     }
@@ -178,7 +191,8 @@
     private func budget(_ name: String, _ value: String, _ limit: String) -> some View {
       VStack(alignment: .leading, spacing: 3) {
         Text(name + " / 上限").font(.caption).foregroundStyle(.secondary)
-        Text(Style.decimal(value) + " / " + Style.decimal(limit))
+        let pair = Style.decimal(value) + " / " + Style.decimal(limit)
+        Text(pair).lineLimit(1).minimumScaleFactor(0.8).help(pair)
           .font(.callout.weight(.medium).monospacedDigit())
       }.accessibilityElement(children: .combine)
     }
@@ -194,7 +208,8 @@
       let raw = position(item)?.upl
       let value = raw.flatMap { Double($0) } ?? 0
       let label = value > 0 ? "盈 " : value < 0 ? "亏 " : ""
-      return Text(label + (raw ?? "待核")).foregroundStyle(
+      let amount = label + (raw ?? "待核")
+      return Text(amount).lineLimit(1).minimumScaleFactor(0.8).help(amount).foregroundStyle(
         value > 0 ? Style.teal : value < 0 ? Style.loss : Color.primary)
     }
 
@@ -206,7 +221,7 @@
       }
     }
     private var table: some View {
-      Grid(alignment: .leading, horizontalSpacing: 18, verticalSpacing: 9) {
+      Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 9) {
         GridRow {
           Text("合约")
           Text("方向")
@@ -217,13 +232,16 @@
           Text("到期 · 北京")
           Text("最近回执")
         }.font(.caption.weight(.medium)).foregroundStyle(.secondary)
-        ForEach(book.items) { item in
+        ForEach(legs) { item in
           GridRow {
             Text(item.instId).bold()
             direction(item)
-            Text(position(item)?.pos ?? "待核")
-            Text((item.notional ?? "未知") + " / " + (item.margin ?? "未知"))
-            pnl(item)
+            Text(position(item)?.pos ?? "待核").frame(width: 82, alignment: .leading)
+            VStack(alignment: .leading, spacing: 2) {
+              Text(item.notional ?? "未知").help(item.notional ?? "未知")
+              Text(item.margin ?? "未知").help(item.margin ?? "未知")
+            }.lineLimit(1).minimumScaleFactor(0.8).frame(width: 132, alignment: .leading)
+            pnl(item).frame(width: 122, alignment: .leading)
             protection(item)
             Text(DemoSessionStatus.beijingTime(item.exitAt))
             Text(item.receipt ?? "待核实")
@@ -252,20 +270,27 @@
     }
   }
 
+  @MainActor private struct ScanCountdown: View, Equatable {
+    let next: Int
+    var body: some View {
+      HStack {
+        TimelineView(.periodic(from: .now, by: 1)) { context in
+          let seconds = max(0, Int(ceil(Double(next) / 1000 - context.date.timeIntervalSince1970)))
+          Text(seconds > 0 ? String(format: "%02d:%02d", seconds / 60, seconds % 60) : "核对中")
+            .font(.title.bold().monospacedDigit()).foregroundStyle(Style.teal)
+            .lineLimit(1).minimumScaleFactor(0.8).frame(width: 82, alignment: .leading)
+        }
+        Text("下次评估 · " + DemoSessionStatus.beijingTime(next)).font(.callout.monospacedDigit())
+      }.accessibilityElement(children: .combine)
+    }
+  }
+
   @MainActor private struct ScanSummary: View {
     let status: DemoSessionStatus
     var body: some View {
       Panel("市场扫描") {
         if let next = status.nextThreeAt, status.state == .running {
-          TimelineView(.periodic(from: .now, by: 1)) { context in
-            let seconds = max(
-              0, Int(ceil(Double(next) / 1000 - context.date.timeIntervalSince1970)))
-            HStack {
-              Text(seconds > 0 ? String(format: "%02d:%02d", seconds / 60, seconds % 60) : "核对中")
-                .font(.title.bold().monospacedDigit()).foregroundStyle(Style.teal)
-              Text("下次评估 · " + DemoSessionStatus.beijingTime(next)).font(.callout)
-            }.accessibilityElement(children: .combine)
-          }
+          ScanCountdown(next: next).equatable()
         }
         if let scan = status.threeScan {
           HStack(spacing: 22) {
@@ -278,7 +303,7 @@
             ProgressView(value: Double(scan.scanVisited), total: Double(scan.scanEligible))
               .accessibilityLabel("本轮扫描进度").tint(Style.teal)
           }
-          if let gaps = scan.gapSummary { Text(gaps).fontWeight(.medium) }
+          Text(scan.gapSummary ?? "暂无缺数分类").fontWeight(.medium).monospacedDigit()
           Text(
             "本轮 " + DemoSessionStatus.beijingTime(scan.scanAt)
               + (scan.scanDone.map { " 至 " + String(DemoSessionStatus.beijingTime($0).suffix(8)) }
@@ -394,14 +419,20 @@
     }
   }
 
-  @MainActor struct DemoEquity: View {
+  @MainActor struct DemoEquity: View, Equatable {
     let status: DemoSessionStatus
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+      lhs.status.verified == rhs.status.verified && lhs.status.source == rhs.status.source
+        && lhs.status.sessionId == rhs.status.sessionId
+        && (lhs.status.account == nil) == (rhs.status.account == nil)
+        && lhs.status.series == rhs.status.series
+    }
     var body: some View {
       Panel("账户权益趋势", "USDT · 实际采集时间（北京时间）· 最多 240 个时点") {
         let series = status.trend
         if series.count < 2 {
           Text("等待下一次账户回执").foregroundStyle(.secondary)
-            .frame(maxWidth: .infinity, minHeight: 72)
+            .frame(maxWidth: .infinity, minHeight: 150)
         } else {
           let low = series.map(\.value).min()!
           let high = series.map(\.value).max()!
