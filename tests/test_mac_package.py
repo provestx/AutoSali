@@ -38,10 +38,10 @@ def test_only_expected_payload_and_no_overwrite(source):
     (source / "Scripts" / ".env").write_bytes(b"local")
     (source / "Sources" / "report.json").write_bytes(b"local")
     assert build(source).returncode == 0
-    path = source.parent / "dist" / "AutoSali-Mac-0.5.11.zip"
+    path = source.parent / "dist" / "AutoSali-Mac-0.5.12.zip"
     original = path.read_bytes()
     with ZipFile(path) as files:
-        prefix = "AutoSali-Mac-0.5.11/"
+        prefix = "AutoSali-Mac-0.5.12/"
         assert files.testzip() is None
         manifest = files.read(prefix + "SHA256SUMS").decode().splitlines()
         assert len(manifest) + 1 == len(files.namelist())
@@ -63,7 +63,7 @@ def test_no_account_in_review(source, change):
     review = source / "Sources" / "AutoSaliCore" / "Resources" / "review.json"
     review.write_text(json.dumps(json.loads(review.read_text()) | change))
     assert build(source).returncode != 0
-    assert not (source.parent / "dist" / "AutoSali-Mac-0.5.11.zip").exists()
+    assert not (source.parent / "dist" / "AutoSali-Mac-0.5.12.zip").exists()
 
 
 def test_no_links_to_external_swift_files(source):
@@ -71,15 +71,26 @@ def test_no_links_to_external_swift_files(source):
     example.write_text("outside")
     (source / "Scripts" / "link.swift").symlink_to(example)
     assert build(source).returncode != 0
-    assert not (source.parent / "dist" / "AutoSali-Mac-0.5.11.zip").exists()
+    assert not (source.parent / "dist" / "AutoSali-Mac-0.5.12.zip").exists()
 
 
-def test_three_import_works_without_swiftui_state_macro(source):
+def test_unified_install_works_without_swiftui_state_macro(source):
     # 仅装 CLT 的 Swift 6.4 / SDK 27 可能不包含 SwiftUIMacros.StateMacro。
     page = (source / "Sources/AutoSali/DemoSessionPage.swift").read_text()
     assert not re.search(r"@State\b", page)
-    assert "@StateObject private var importState = ImportState()" in page
-    assert "class ImportState: ObservableObject" in page
-    for field in ("imported", "importIssue"):
-        assert f"@Published var {field} = false" in page
-        assert f"importState.{field} =" in page
+    assert "@ObservedObject var desk: ReleaseDesk" in page
+    assert 'op: "installUnified"' in page
+    assert "NSOpenPanel" not in page and "3M 研究包" not in page
+    assert "resumeExits" in page and "exitsOnly" in page
+
+
+def test_home_dashboard_bound_to_verified_account(source):
+    app = source / "Sources" / "AutoSali"
+    page = (app / "DemoSessionPage.swift").read_text()
+    home = (app / "DemoHome.swift").read_text()
+    assert "status.verified, status.source == .official" in page
+    assert 'DisclosureGroup("资金明细与时间记录")' in page
+    assert home.count(".fundCard()") == 4 and not re.search(r"@State\b", home)
+    assert "ViewThatFits" in home and "GridRow" in home and "TimelineView" in home
+    for name in ("portfolio", "scan", "candidates"):
+        assert f"demo.{name}" in home

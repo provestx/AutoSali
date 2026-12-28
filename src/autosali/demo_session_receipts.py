@@ -97,6 +97,7 @@ class Position:
     realized: Decimal | None
     fees: Decimal | None
     funding: Decimal | None
+    margin: Decimal | None = None
 
 
 def position(rows: list[dict], symbol: str, now: int) -> Position | None:
@@ -123,6 +124,7 @@ def position(rows: list[dict], symbol: str, now: int) -> Position | None:
             optional_amount(row, "realizedPnl"),
             optional_amount(row, "fee"),
             optional_amount(row, "fundingFee"),
+            number(row["margin"]) if row.get("margin") not in ("", None) else None,
         )
         if held.at_ms > now:
             raise Rejected("持仓时间异常")

@@ -1,8 +1,6 @@
 #if os(macOS)
   import AutoSaliCore
   import AppKit
-  import CryptoKit
-  import UniformTypeIdentifiers
   import SwiftUI
 
   /// 仅横幅左侧可拖窗。切换到研究页后仍能看到后台会话，并可立即请求暂停。
@@ -38,67 +36,64 @@
     }
   }
 
-  @MainActor private final class ImportState: ObservableObject {
-    @Published var imported = false
-    @Published var importIssue = false
-  }
-
   @MainActor struct DemoSessionPage: View {
     @EnvironmentObject var model: ConsoleModel
     @ObservedObject var desk: ReleaseDesk
-    @StateObject private var importState = ImportState()
-
-    private var privatePackage: URL? {
-      Client.location()?.appendingPathComponent("ProvMO-3M-0.1.0.zip")
-    }
-
-    private func readThree(_ url: URL) throws -> Data {
-      let info = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
-      guard info.isRegularFile == true, info.isSymbolicLink != true, info.fileSize == 63982
-      else { throw ClientError.mismatch }
-      let data = try Data(contentsOf: url)
-      guard SHA256.hash(data: data).map({ String(format: "%02x", $0) }).joined()
-        == "926ae6835bdaf674254652be923dca7e311c66d9e3c4c039ad637580f5f265cf"
-      else { throw ClientError.mismatch }
-      return data
-    }
-
-    private func chooseThree() {
-      let panel = NSOpenPanel()
-      panel.title = "导入私有 ProvMO-3M 0.1.0 研究包"
-      panel.allowedContentTypes = [.zip]
-      panel.allowsMultipleSelection = false
-      guard panel.runModal() == .OK, let url = panel.url, let destination = privatePackage else { return }
-      do {
-        let data = try readThree(url)
-        try data.write(to: destination, options: .atomic)
-        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: destination.path)
-        importState.imported = try readThree(destination) == data
-        importState.importIssue = false
-      } catch { importState.importIssue = true }
-    }
     private var status: DemoSessionStatus? { model.demoStatus }
     private var configured: Bool { status?.configured == true }
     private var action: DemoSessionControls.Action {
       model.demo.mode.action
     }
     private var ready: Bool {
-      (action != .three || importState.imported) && model.demo.allows(action, at: model.now, modelReady: model.modelReady)
+      (action != .three || status?.resumeExits == true
+        || (desk.info?.unifiedReady == true && !desk.busy))
+        && model.demo.allows(action, at: model.now, modelReady: model.modelReady)
     }
     private var resuming: Bool { status?.state == .paused && status?.startedAt != nil }
 
     var body: some View {
       VStack(alignment: .leading, spacing: 16) {
         session
-        if let status, status.verified, status.source == .official, let account = status.account {
-          LazyVGrid(
-            columns: [GridItem(.adaptive(minimum: 380), spacing: 16, alignment: .topLeading)],
-            alignment: .leading, spacing: 16
-          ) {
+        if let status, let account = status.account, status.verified, status.source == .official {
+          DemoHome(status: status, account: account)
+          if status.threeMinute == true {
             DemoEquity(status: status)
-            DemoHoldings(status: status, account: account)
+          } else {
+            LazyVGrid(
+              columns: [GridItem(.adaptive(minimum: 380), spacing: 16, alignment: .topLeading)],
+              alignment: .leading, spacing: 16
+            ) {
+              DemoEquity(status: status)
+              DemoHoldings(status: status, account: account)
+            }
           }
         }
+        if let status { audit(status) }
+        if status?.startedAt != nil && status?.state != .ended {
+          DisclosureGroup("连接与模型信息") { setup }
+        } else {
+          setup
+        }
+      }
+      .fixedSize(horizontal: false, vertical: true)
+      .onAppear {
+        // 回到会话页时须重新核实本机模型，不沿用上次检查成功的副本。
+        if !desk.busy {
+          desk.info = nil
+          desk.refresh()
+        }
+      }
+      .sheet(isPresented: $model.demo.configuring) {
+        DemoSessionSetup(replacing: configured, submit: model.configureDemo)
+      }
+      .onDisappear {
+        model.demo.configuring = false
+        model.demo.cancel()
+      }
+    }
+
+    private var setup: some View {
+      VStack(alignment: .leading, spacing: 14) {
         LazyVGrid(
           columns: [GridItem(.adaptive(minimum: 340), spacing: 16)], alignment: .leading,
           spacing: 16
@@ -111,31 +106,54 @@
           Label("公开行情和旧版只读专户供查看。离线演练和研究回放不会产生模拟盘回执。", systemImage: "clock.arrow.circlepath")
         }.foregroundStyle(.secondary)
       }
-      .fixedSize(horizontal: false, vertical: true)
-      .onAppear {
-        // 回到会话页时须重新核实本机模型，不沿用上次检查成功的副本。
-        if !desk.busy {
-          desk.info = nil
-          desk.refresh()
-        }
-      }
-      .onAppear { if let url = privatePackage { importState.imported = (try? readThree(url)) != nil } }
-      .sheet(isPresented: $model.demo.configuring) {
-        DemoSessionSetup(replacing: configured, submit: model.configureDemo)
-      }
-      .onDisappear {
-        model.demo.configuring = false
-        model.demo.cancel()
-      }
+    }
+
+    private func audit(_ value: DemoSessionStatus) -> some View {
+      DisclosureGroup("资金明细与时间记录") {
+        VStack(alignment: .leading, spacing: 6) {
+          Text(value.source.title + " · 本机同步 " + DemoSessionStatus.eventTime(model.demo.snapshotAt))
+          if let stamp = value.lastAccountAt {
+            Text("上次专户回执 " + DemoSessionStatus.eventTime(stamp))
+          }
+          if let account = value.account {
+            Text(
+              "挂单 \(account.openOrders) · 策略单 \(account.stops) · "
+                + (value.pending == true ? "委托待核实" : "无未决委托"))
+          }
+          if let change = value.change {
+            Text("权益变化从 " + DemoSessionStatus.eventTime(change.since) + " 的首笔快照计算，包含转入转出及费用。")
+          }
+          Text(
+            "净转入 " + (value.bills?.transfers ?? "未知") + " · 交易费 "
+              + (value.bills?.tradingFees ?? "未知") + " · 资金费 " + (value.bills?.funding ?? "未知")
+              + " USDT")
+          if let at = value.bills?.through {
+            Text("账单截至 " + DemoSessionStatus.eventTime(at) + "，支出为负。")
+          }
+          if let scan = value.threeScan { Text(scan.summary) }
+          ForEach(value.threePoints ?? []) { point in
+            if let note = point.explanation { Text(point.instId + " · " + note) }
+          }
+          ForEach(value.portfolio?.items ?? []) { item in
+            Text(
+              item.instId + " · 常规 / 兜底风险 " + item.riskNormal + " / " + item.riskBackup + " USDT")
+          }
+        }.font(.callout.monospacedDigit()).textSelection(.enabled).frame(
+          maxWidth: .infinity, alignment: .leading)
+      }.accessibilityIdentifier("demo.audit")
     }
 
     private var session: some View {
-      Panel("模拟交易会话") {
-        HStack {
-          Text(status?.title ?? "等待后台核实").font(.title2.weight(.semibold))
-          Spacer()
-          if let name = status?.model {
-            Tag(name: name, tint: Style.violet)
+      VStack(alignment: .leading, spacing: 8) {
+        ViewThatFits(in: .horizontal) {
+          HStack(spacing: 14) {
+            identity
+            Spacer()
+            actions
+          }.frame(minWidth: 820)
+          VStack(alignment: .leading, spacing: 9) {
+            identity
+            actions
           }
         }
         if status?.canPause != true && status?.state != .finishing {
@@ -146,36 +164,31 @@
           }.pickerStyle(.menu).frame(maxWidth: 350, alignment: .leading)
             .disabled(model.disabled || status?.processing == true)
             .accessibilityIdentifier("demo.mode")
-          if action == .three {
-            HStack {
-              Button("导入 3M 研究包…") { chooseThree() }.disabled(model.disabled)
-              Text(importState.imported ? "0.1.0 · 摘要通过" : "请选择私有 ProvMO-3M-0.1.0.zip")
+          if (action == .three || action == .experiment) && status?.resumeExits != true {
+            if desk.info?.unifiedReady == true {
+              Text("ProvMO 0.1 · 双周期 r1 · 已在本机核验").foregroundStyle(.secondary)
+            } else {
+              HStack {
+                Button("一键安装 ProvMO 0.1 双周期") {
+                  var request = UpdateRequest(op: "installUnified", channel: .model)
+                  request.confirmed = true
+                  desk.send(request)
+                }.disabled(desk.busy || (status?.startedAt != nil && status?.state != .ended))
+                Text("使用已有私仓授权 · 24 小时 / 180 秒 · 纯数据候选 r1")
+              }
+              if let text = desk.progress {
+                Text(text)
+              } else if desk.failed, let text = desk.outcome {
+                Text(text).foregroundStyle(Style.loss)
+              }
             }
-            if importState.importIssue { Text("导入失败。请核对冻结 ZIP 的版本、完整性及目录权限。").foregroundStyle(Style.loss) }
           }
         }
-        HStack(spacing: 10) {
-          if status?.canPause == true {
-            Button("暂停会话") { model.pauseDemo() }
-              .buttonStyle(.borderedProminent).accessibilityIdentifier("demo.pause")
-          } else {
-            Button(action == .experiment ? (resuming ? "继续模拟实验…" : "启动模拟实验…") : (resuming ? "继续…" : "启动…")) {
-              prepare(action)
-            }
-            .buttonStyle(.borderedProminent).disabled(!ready)
-            .accessibilityIdentifier("demo.start")
-          }
-          Button(status?.state == .finishing ? "收尾中" : "结束…") { prepare(.end) }
-            .buttonStyle(.borderedProminent).tint(Style.loss).disabled(status?.canEnd != true)
-            .accessibilityIdentifier("demo.end")
-          Spacer()
-          Button("模拟盘观察") { model.page = .demoObserve }
-        }.controlSize(.large).disabled(model.busy)
-        if status?.threeMinute == true || (action == .three && status?.canPause != true && status?.experiment != true) {
-          Label("3M 模拟探索 · 未证明优势 · 10 bp 仅作对照", systemImage: "flask")
-            .font(.callout).foregroundStyle(Style.violet)
-          if status?.state == .running, let text = status?.experimentMessage {
-            Text(text).fixedSize(horizontal: false, vertical: true)
+        if status?.threeMinute == true
+          || (action == .three && status?.canPause != true && status?.experiment != true)
+        {
+          if status?.state != .running && status?.startedAt == nil {
+            Text("仅限虚拟资金 · 组合探索 v3 · 尚未证明优势 · 10 bp 仅作对照").foregroundStyle(.secondary)
           }
         } else if status?.experiment == true {
           Label(
@@ -195,20 +208,6 @@
           Label("专户观察和历史复算均不提交委托", systemImage: "lock")
             .font(.callout).foregroundStyle(.secondary)
         }
-        if let status {
-          if let account = status.account, status.verified, status.source == .official {
-            DemoHome(status: status, account: account)
-          }
-          VStack(alignment: .leading, spacing: 4) {
-            Text(
-              status.source.title + " · 本机同步 " + DemoSessionStatus.eventTime(model.demo.snapshotAt))
-            if let stamp = status.lastAccountAt, stamp > 0 {
-              Text("上次专户回执 " + DemoSessionStatus.eventTime(stamp))
-            }
-          }.font(.callout.monospacedDigit()).foregroundStyle(.secondary)
-        }
-        DemoRunExport(status: status, load: { try await Client().demoObserve($0) })
-          .id(status?.runExportID)
         if let text = model.demoProgress {
           HStack {
             ProgressView().controlSize(.small)
@@ -217,10 +216,58 @@
         } else if let issue = model.demo.fault ?? status?.problem {
           Label(issue.guidance, systemImage: "exclamationmark.triangle.fill")
             .foregroundStyle(Style.loss)
-        } else {
+        } else if status?.state != .running {
           Text(guidance).foregroundStyle(.secondary)
         }
+      }.padding(14).background(
+        Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
+    }
+
+    private var identity: some View {
+      VStack(alignment: .leading, spacing: 4) {
+        HStack(spacing: 10) {
+          Text(status?.title ?? "等待后台核实").font(.title2.weight(.semibold))
+          if status?.threeMinute == true {
+            Tag(name: "ProvMO 0.1 · 180 秒", tint: Style.violet)
+            Tag(name: "组合 v3 · 55/45")
+          } else if let name = status?.model {
+            Tag(name: name + " · 24 小时", tint: Style.violet)
+          }
+        }
+        if let start = status?.startedAt {
+          Text(
+            "北京 " + DemoSessionStatus.beijingTime(start) + " 启动"
+              + (status?.threeMinute == true ? " · 10 bp 对照 · 未证明优势" : "")
+          )
+          .font(.callout.monospacedDigit()).foregroundStyle(.secondary)
+        }
       }
+    }
+
+    private var actions: some View {
+      HStack(spacing: 10) {
+        if status?.canPause == true {
+          Button("暂停会话") { model.pauseDemo() }
+            .buttonStyle(.borderedProminent).accessibilityIdentifier("demo.pause")
+        } else {
+          Button(
+            action == .three && status?.resumeExits == true
+              ? "恢复收尾…"
+              : action == .experiment
+                ? (resuming ? "继续模拟实验…" : "启动模拟实验…") : (resuming ? "继续…" : "启动…")
+          ) {
+            prepare(action)
+          }
+          .buttonStyle(.borderedProminent).disabled(!ready)
+          .accessibilityIdentifier("demo.start")
+        }
+        Button(status?.state == .finishing ? "收尾中" : "结束…") { prepare(.end) }
+          .buttonStyle(.borderedProminent).tint(Style.loss).disabled(status?.canEnd != true)
+          .accessibilityIdentifier("demo.end")
+        DemoRunExport(status: status, load: { try await Client().demoObserve($0) })
+          .id(status?.runExportID)
+        Button("模拟盘观察") { model.page = .demoObserve }
+      }.controlSize(.regular).disabled(model.busy)
     }
 
     private var guidance: String {
@@ -232,7 +279,9 @@
       if status.source == .fixture { return "当前为离线测试数据，所有模拟盘操作已停用。" }
       if status.processing { return "本机后台正在核验，请等待结果，无需重复提交。" }
       if status.state == .finishing {
-        if status.verified && (status.threeMinute == true || (status.experiment == true && status.matchesExperiment)) {
+        if status.verified
+          && (status.threeMinute == true || (status.experiment == true && status.matchesExperiment))
+        {
           return "收尾中 · 停止新增，继续按实验退出条件监测本会话余仓并核对回执。无未决事项后结束。"
         }
         return status.verified
@@ -242,8 +291,9 @@
       if status.state == .ended { return "本次会话已结束。记录保存在「模拟盘观察」。再次启动前请验证连接。" }
       if status.threeMinute == true {
         if status.state == .blocked { return "已阻止新增，请核对专户、原委托和连接状态。" }
+        if status.resumeExits == true { return "选择 180 秒模拟探索 并确认恢复收尾，只管理已登记的组合，不再开仓。" }
         if status.unresolved { return "请核对委托、持仓与保护。暂停时不会主动发出退出委托。请勿重复提交。" }
-        if status.state == .running { return "全市场分批评估，全球模拟专户最多一仓。暂停停止策略，结束停止新增并核对余仓。" }
+        if status.state == .running { return "全市场分批评估，不同币可同时多空，最多三个币种，单币不加仓。暂停停止策略，结束停止新增并核对余仓。" }
         if status.state == .paused { return "选择 3M 模拟探索继续，或结束后重新验证再切换模式。" }
       }
       if status.experiment == true && status.state != .paused {
@@ -255,7 +305,9 @@
         if status.hasPosition == true { return "持续核对已有仓位和保护状态。请在「模拟盘观察」查看回执。" }
         return "请在「模拟盘观察」查看预测、方向与回执。没有合格信号时保持等待。"
       }
-      if status.experiment == true && status.state == .paused && !status.unresolved && action != .experiment {
+      if status.experiment == true && status.state == .paused && !status.unresolved
+        && action != .experiment
+      {
         return "保留原实验记录。选择「官方模拟实验」并确认后继续，或结束本次会话。"
       }
       if status.experiment == true && status.state == .paused && status.unresolved {
@@ -282,7 +334,7 @@
       if action == .monitor { return "启动后记录专户变化。Daily 与 3M 模拟委托需另行确认。" }
       if action == .three {
         if status.startedAt != nil { return "请先结束当前会话，再验证同一模拟账户。" }
-        return "导入私有 0.1.0 ZIP 后可启动。每 180 秒分批扫描，BTC、ETH 以外为未验证外推。"
+        return "请先核验双周期 r1。每 180 秒分批扫描，BTC、ETH 以外为未验证外推。"
       }
       if !model.modelReady { return "请在 ProvMO 页面安装并核对 0.1。未核准前可选择「仅观察专户」。" }
       if action == .experiment {
@@ -344,7 +396,7 @@
     private var selection: some View {
       Panel("2   模型与用途", "按所选运行模式验证本机版本") {
         HStack {
-          Text("Daily 本机版本").foregroundStyle(.secondary)
+          Text("本机版本").foregroundStyle(.secondary)
           Spacer()
           Text(version).fontWeight(.medium)
         }
@@ -356,7 +408,8 @@
 
     private var version: String {
       if desk.busy { return "正在核对…" }
-      if desk.info?.damaged == true { return "校验未通过" }
+      if desk.info?.unifiedReady == true { return "ProvMO 0.1 · 双周期 r1" }
+      if desk.info?.damaged == true || desk.info?.unifiedDamaged == true { return "校验未通过" }
       guard desk.info != nil else { return "未核实" }
       return desk.current.map { "ProvMO " + $0.manifest.version } ?? "未安装"
     }
@@ -382,12 +435,18 @@
         detail = "核对模拟专户后，使用 ProvMO 0.1 复算历史数据。不会提交委托。暂停研究后仍会刷新专户。"
         button = resuming ? "确认继续" : "确认启动"
       case .three:
+        if proposal.exitsOnly {
+          title = "只恢复原模拟组合收尾？"
+          detail = "核对各币在途回执和实仓，保护不足、止损触发或目标到期时只减本会话余仓。不再开仓。"
+          button = "恢复收尾"
+          break
+        }
         title = "确认启动三分钟模拟探索？"
         detail = """
-          仅限本人 OKX 官方模拟盘虚拟资金。ProvMO-3M 0.1.0 仅提供预测，另授权 AutoSali 全市场探索规则 v2。
+          仅限本人 OKX 官方模拟盘虚拟资金。ProvMO 0.1 的 180 秒实验头仅提供预测，另授权 AutoSali 全市场组合探索规则 v3。
           立即读取 31 根完整分钟线，每 180 秒评估一次。目标从最近收盘整分钟起算 180 秒，中途启动时剩余时间更短。
           分批扫描合格 USDT 永续。BTC、ETH 为原域，其他币种未经验证，同意用外推结果尝试模拟交易。上涨概率至少 55% 且预计收益为正做多，至多 45% 且收益为负做空，否则空仓。10 bp 对照不限制探索，预计收益可能低于成本，尚未证明优势。
-          全账户最多一仓，空仓才尝试最小张数逐仓 IOC，沿用 1–10 倍杠杆，不加仓。约 1% 本机止损和约 2% 模拟盘兜底，目标到期只减仓。暂停或断网须自行核对余仓。
+          最多三个币种，可同时持有不同币的多仓和空仓。名义总额与保证金预占各限权益的 25%，多空不抵扣。仅最小张数逐仓 IOC，沿用 1–10 倍杠杆，不加仓。约 1% 本机止损和约 2% 模拟盘兜底，目标到期只减仓。暂停或断网须自行核对余仓。
           我确认本人非商业使用，所在地区和数据用途获准，同意独立记录研究反馈，不自动上传。
           """
         button = "确认含外推的全市场探索"
@@ -416,7 +475,8 @@
       }
       return Alert(
         title: Text(title), message: Text(detail),
-        primaryButton: proposal.action == .delete || proposal.action == .experiment || proposal.action == .three
+        primaryButton: proposal.action == .delete || proposal.action == .experiment
+          || proposal.action == .three
           ? .destructive(Text(button)) { model.confirmDemo(proposal) }
           : .default(Text(button)) { model.confirmDemo(proposal) },
         secondaryButton: .cancel(Text("取消")) { model.demo.cancel() })

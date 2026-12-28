@@ -103,7 +103,7 @@ def _quote(reader, product, direction):
     return mark, ask if direction == Side.LONG else bid, first
 
 
-def proposal(reader, funds, side, target, *, reference=None, symbol=SYMBOL):
+def proposal(reader, funds, side, target, *, reference=None, symbol=SYMBOL, other=None):
     if symbol != SYMBOL and reference is None:
         raise Rejected(UNSAFE)
     if side not in SIDES:
@@ -151,7 +151,7 @@ def proposal(reader, funds, side, target, *, reference=None, symbol=SYMBOL):
         backup,
         terms,
         LIMITS,
-        Exposure(),
+        other or Exposure(),
         Exposure(),
         D(0),
         product.minimum,

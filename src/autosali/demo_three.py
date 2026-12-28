@@ -25,8 +25,19 @@ IDENTITY = {"model": MODEL, "modelDigest": PIN, "modelSha256": WEIGHTS, "manifes
 
 
 def load(home):
+    from .updates import unified
+
+    pin = unified.state(home)
+    if pin == unified.PACKAGE:
+        return unified.cached(home)["3m"]
+    require(pin is None, "三分钟预测已停用")
     require(home.is_absolute() and not home.is_symlink())
-    raw = read(home / FILE, 63982)
+    return load_bytes(read(home / FILE, 63982))
+
+
+def load_bytes(raw: bytes):
+    """统一模型安装器只可传入已取出的冻结纯数据成员，始终独立复验。"""
+    require(type(raw) is bytes and len(raw) == 63982)
     trusted(raw, PIN)
     with ZipFile(io.BytesIO(raw)) as archive:
         names = {"model.json", "evaluation.json", "targets.json", "inputs.json"}
@@ -105,6 +116,46 @@ def score(model, anchor, closes, volumes):
     return 1 / (1 + math.exp(-linear("logit"))), linear("return_bps")
 
 
+GAPS = {
+    "zero_volume": "窗口含零成交量分钟，模型要求每分钟有成交。",
+    "incomplete": "分钟线不足或尚未收盘确认。",
+    "discontinuous": "分钟时间戳缺口、重复或锚点不符。",
+    "clock": "读取跨整分钟或时钟异常。",
+    "transport": "读取超时或行情连接中断。",
+    "rate_limit": "行情接口限频。",
+    "invalid": "行情格式或模型输入不符。",
+}
+
+
+def diagnose(rows, t, exc):
+    kind = getattr(exc, "kind", None)
+    if kind in ("network", "timeout"):
+        return "transport"
+    if kind == "rate_limit":
+        return kind
+    if isinstance(exc, DemoError) and str(exc) in ("分钟行情时钟或合约不符", "分钟行情已过期"):
+        return "clock"
+    if not isinstance(rows, list):
+        return "invalid"
+    if len(rows) != COUNT:
+        return "incomplete"
+    try:
+        for i, r in enumerate(rows):
+            if not isinstance(r, list) or len(r) != 9:
+                return "invalid"
+            if r[8] != "1":
+                return "incomplete"
+            if timestamp(r[0]) != t - (i + 1) * BAR:
+                return "discontinuous"
+        if any(number(r[5]) == 0 for r in rows):
+            return "zero_volume"
+        if now_ms() >= t + BAR:
+            return "clock"
+    except (Rejected, TypeError, ArithmeticError):
+        pass
+    return "invalid"
+
+
 def window(rows, t):
     require(isinstance(rows, list) and len(rows) == COUNT)
     prices, volumes = [], []
@@ -151,6 +202,7 @@ def assess(api, model, symbol, at, prior, fixture, *, due=(), extrapolate=False)
         original = sha(f"{PIN}/{symbol}/{prior['targetStart']}".encode())
         require(prior["forecastKeySha256"] == original and prior["generatedAt"] <= at)
         return dict(prior, assessedAt=at, nextAt=at + STEP, reused=True), []
+    rows = None
     try:
         require(not prior or prior["targetStart"] < t)
         rows, received = api.research_minutes(symbol, t)
@@ -167,9 +219,8 @@ def assess(api, model, symbol, at, prior, fixture, *, due=(), extrapolate=False)
             "protocol",
         }:
             raise
-        row.update(
-            predictionKind="three_minute_gap", reason="本轮完整分钟行情或时钟未核实，跳过预测。"
-        )
+        gap = diagnose(rows, t, exc)
+        row.update(predictionKind="three_minute_gap", gapReason=gap, reason=GAPS[gap])
         return row, [row]
     row.update(
         receivedAt=received,

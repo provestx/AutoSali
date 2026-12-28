@@ -11,10 +11,21 @@ OLD_CONTRACT = sha(
 )
 
 
-RULE = "autosali.3m.explore.v2"
+V2_RULE = "autosali.3m.explore.v2"
+V2_CONTRACT = sha(
+    (
+        V2_RULE + "/" + PIN + "/OKX-demo/USDT-SWAP/extrapolation/55-45/min-ioc/one/taker-5bp/180s"
+    ).encode()
+)
+
+
+RULE = "autosali.3m.explore.v3"
 CONTRACT = sha(
     (
-        RULE + "/" + PIN + "/OKX-demo/USDT-SWAP/extrapolation/55-45/min-ioc/one/taker-5bp/180s"
+        RULE
+        + "/"
+        + PIN
+        + "/OKX-demo/USDT-SWAP/extrapolation/55-45/min-ioc/max3/gross25pct/isolated-net/taker-5bp/180s"
     ).encode()
 )
 

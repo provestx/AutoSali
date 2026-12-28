@@ -262,6 +262,9 @@ def _event(key, at, row):
             add(name, balance[field] + " USDT" if balance[field] is not None else None)
         for pos in positions or []:
             add(pos["symbol"], f"净持仓 {pos['net']} 张 · 浮动盈亏 {pos['upl'] or '—'} USDT")
+    elif kind == "risk" and row.get("predictionKind") == "three_minute_gap":
+        title = "三分钟输入未通过"
+        detail = research.three.GAPS.get(row.get("gapReason"), detail)
     elif kind == "risk" and row.get("predictionKind") == "three_scan":
         title = "三分钟市场扫描"
         for field, label in (

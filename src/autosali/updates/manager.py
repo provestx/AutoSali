@@ -33,6 +33,7 @@ from autosali.local import (
 from autosali.settings import Rejected
 from autosali.store import select_path
 
+from . import unified
 from .archive import SOFTWARE_PATHS
 from .delivery import fetch, verify_model_access
 from .incremental import SOURCE, SoftwarePlan, checked_files, software_version
@@ -194,6 +195,13 @@ class Manager:
             "legacy": (self.home / "legacy-storage").is_file(),
             "software": VERSION,
         }
+        if self.state.get("unified") not in (None, "disabled"):
+            try:
+                require(unified.state(self.home) == unified.PACKAGE)
+                unified.cached(self.home)
+                data["unifiedBuild"] = unified.BUILD
+            except (OSError, ValueError):
+                data["unifiedDamaged"] = True
         if summary := self.state.get("softwareSummary"):
             data["softwareSummary"] = summary
         for field in ("previousSoftware", "installed"):
@@ -416,6 +424,11 @@ class Manager:
         op = request["op"]
         channel = request["channel"]
         require(channel in ("model", "software"))
+        if channel == "model" and op in ("installUnified", "withdrawUnified"):
+            require(
+                request.get("confirmed") is True and set(request) == {"channel", "op", "confirmed"}
+            )
+            return unified.install(self, withdraw=op == "withdrawUnified"), None
         if op == "status":
             return "已核对本机版本", None
         if op == "predict" and channel == "model":

@@ -108,7 +108,7 @@ class Journal:
         if not self.owned or not self._held():
             raise LostControl("已失去模拟会话执行权")
 
-    def resume_flat(self, contract, model, now):
+    def resume_flat(self, contract, model, now, *, portfolio=False):
         """仅恢复同一已验证账户中未结束的实验记录。绝不恢复执行许可或原入场计划。"""
         self.check()
         sid = self.previous_id
@@ -124,7 +124,12 @@ class Journal:
         run = session[0]
         start = run.get("startedAt")
         if (
-            run.get("state") not in ("running", "paused")
+            run.get("state")
+            not in (
+                ("running", "paused", "blocked", "finishing", "recovering")
+                if portfolio
+                else ("running", "paused")
+            )
             or run.get("model") != model
             or run.get("source") != ("fixture" if self.fixture else "local")
             or run.get("experimentSha256") != contract

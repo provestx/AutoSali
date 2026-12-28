@@ -53,7 +53,7 @@ def inspect_feedback(file, home):
             and row["trainingEligible"] is False
             and row["dataSource"] == ("fixture" if fixture else "okx_public_history_candles_1m")
             and (
-                row["experimentSha256"] == policy.CONTRACT
+                row["experimentSha256"] in (policy.V2_CONTRACT, policy.CONTRACT)
                 or (row["experimentSha256"] == policy.OLD_CONTRACT and symbol in m.SYMBOLS)
             )
             and all(row[k] == v for k, v in m.IDENTITY.items())
@@ -78,7 +78,7 @@ def inspect_feedback(file, home):
             abs(p - float(row["probabilityUp"])) < 1e-12
             and abs(r - float(row["expectedReturnBps"])) < 1e-12
         )
-        if row["experimentSha256"] == policy.CONTRACT:
+        if row["experimentSha256"] in (policy.V2_CONTRACT, policy.CONTRACT):
             spread = Decimal(row["spreadBps"])
             require(row["modelDomain"] == market.domain(symbol) and 0 <= spread <= 10)
             require(

@@ -19,6 +19,7 @@ import psycopg
 
 from . import demo_assessment as assessment
 from . import demo_experiment as xp
+from . import demo_portfolio as portfolio
 from . import demo_scan as market
 from . import demo_session_a13 as a13
 from . import demo_three as three
@@ -133,6 +134,7 @@ class DemoSession:
         self._keys = keys
         self._home = home
         self._stack = ExitStack()
+        self._model_locked = False
         self._lock = RLock()
         self._active = Event()
         self._binding = None
@@ -184,8 +186,16 @@ class DemoSession:
             and not self._active.is_set()
             and (not view["startedAt"] or view.get("experiment"))
         )
+        view["resumeExits"] = bool(
+            view.get("threeMinute")
+            and self._state.get("book")
+            and self._state.get("bookContract") == exploration.CONTRACT
+            and view["verified"]
+            and view["account"]
+            and view["state"] == "paused"
+        )
         view["canThree"] = bool(
-            view["canStart"]
+            (view["canStart"] or view["resumeExits"])
             and self._binding
             and type(self._binding.api) is DemoAPI
             and not self._closing.is_set()
@@ -200,12 +210,27 @@ class DemoSession:
     def _now(self):
         return now_ms() + self._offset
 
-    def _save(self, *events: dict, **changes):
+    def _save(self, *events: dict, leg=None, **changes):
+        if leg is not None:
+            cooldown = changes.pop("cooldown", None)
+            changes = portfolio.change(self._state, leg, changes)
+            if cooldown:
+                changes["cooldowns"] = {
+                    **{k: v for k, v in self._state.get("cooldowns", {}).items() if v > now_ms()},
+                    leg: cooldown,
+                }
         checkpoint = {**self._state, **changes}
         at = now_ms()
         records = []
         for data in events:
             item = dict(data)
+            if self._view.get("unifiedBuild") and (
+                item["kind"] == "session" or "modelSha256" in item
+            ):
+                item.update(
+                    unifiedBuild=self._view["unifiedBuild"],
+                    unifiedSha256=self._view["unifiedSha256"],
+                )
             if self._binding.fixture:
                 item["source"] = "fixture"
             item.setdefault("source", "local")
@@ -259,7 +284,7 @@ class DemoSession:
                 nextTargetAt=self._view["nextTargetAt"],
             )
         if self._view.get("threeMinute"):
-            event.update(**three.IDENTITY, experimentSha256=exploration.CONTRACT, ruleVersion="2.0")
+            event.update(**three.IDENTITY, experimentSha256=exploration.CONTRACT, ruleVersion="3.0")
         self._save(*events, event)
 
     def _block(self, reason):
@@ -302,6 +327,17 @@ class DemoSession:
                 self._status("research_only", RESEARCH_ONLY)
             return self.tick()
 
+    def _pin_model(self):
+        from .local import exclusive
+        from .updates import unified
+
+        if self._home is not None and not self._model_locked:
+            self._stack.enter_context(exclusive(self._home, unified.LOCK))
+            self._model_locked = True
+            if unified.state(self._home) == unified.PACKAGE:
+                self._view["unifiedBuild"] = unified.BUILD
+                self._view["unifiedSha256"] = unified.PACKAGE
+
     def experiment(self, cancelled):
         """GUI 显式确认个人模拟实验后才取得运行权。没有外部指令、脚本或账户切换入口。"""
         with self._lock:
@@ -309,6 +345,7 @@ class DemoSession:
             if not self.snapshot()["canExperiment"] or cancelled.is_set():
                 raise Rejected("实验启动条件未满足")
             self._journal.check()
+            self._pin_model()
             try:
                 xp.check_model(self._home or data_home())
             except INVALID_DATA:
@@ -342,11 +379,15 @@ class DemoSession:
     def three_minute(self, cancelled):
         with self._lock:
             binding = self._binding
+            resume = self.snapshot()["resumeExits"]
             if not self.snapshot()["canThree"] or cancelled.is_set():
                 raise Rejected("三分钟模拟实验启动条件不符")
             self._journal.check()
+            if not resume:
+                self._pin_model()
             try:
-                three.load(self._home or data_home())
+                if not resume:
+                    three.load(self._home or data_home())
             except INVALID_DATA:
                 raise DemoError("three_model", "三分钟研究包未核实") from None
             proof = binding.api.start()
@@ -365,11 +406,14 @@ class DemoSession:
             self._view.update(
                 threeMinute=True,
                 threePoints=[],
+                threeScan=None,
                 model=three.MODEL,
                 verifiedAt=proof["at_ms"],
                 nextThreeAt=None,
             )
-            self._status("running", "三分钟实验运行中。已核对专户，按模型权限和费用门槛判断。")
+            if resume:
+                return self.finish()
+            self._status("running", "三分钟组合实验运行中。逐币评估，核对组合预算。")
             return self.tick()
 
     def _three_step(self, account):
@@ -381,7 +425,7 @@ class DemoSession:
         if not active():
             return
         new = at >= self._assess_at
-        if not new and (not self._scan or self._scan.done):
+        if not new and (not self._scan or (self._scan.done and not self._scan.waiting)):
             # 已退出当前币池的合约仍可用公开行情补记到期标签，无须重新评分。
             if (
                 self._scan
@@ -436,7 +480,7 @@ class DemoSession:
         scan = self._scan
         rows, events, qualified = [], [], []
         started = now_ms()
-        while scan.queue and active() and len(rows) < market.BATCH:
+        while not scan.done and scan.queue and active() and len(rows) < market.BATCH:
             stamp = now_ms()
             if stamp - scan.at >= market.WINDOW_MS or stamp - started >= market.SLICE_MS:
                 break
@@ -476,13 +520,14 @@ class DemoSession:
                     row.update(reason="概率或收益方向未达条件，目标空仓。")
                 elif not active():
                     row.update(reason="已暂停或收尾，不再入场。")
-                elif (
-                    scan.entered
-                    or not account.flat()
-                    or any(self._state.get(k) for k in ("pending", "holding", "exitBlocked"))
+                elif symbol in self._state.get("book", {}):
+                    row.update(reason="本币已有仓位或在途委托，不加仓。")
+                elif len(self._state.get("book", {})) >= portfolio.MAX_COINS:
+                    row.update(reason=portfolio.NO_CAPACITY)
+                elif stamp < max(
+                    self._state.get("threeCooldown", 0),
+                    self._state.get("cooldowns", {}).get(symbol, 0),
                 ):
-                    row.update(reason="已有意图、余仓或待核实回执，不新增。")
-                elif stamp < self._state.get("threeCooldown", 0):
                     row.update(reason="上次模拟意图仍在冷却期。")
                 else:
                     row.update(reason="本批候选待复核。")
@@ -493,30 +538,48 @@ class DemoSession:
             rows.append(row)
         events.extend(scan.progress(rows))
         self._save(*events)
-        # 分批记录后立即复核最强候选，不等全市场完成。一次只准一个在途意图。
-        candidates = sorted(qualified, key=market.rank)
-        for i, row in enumerate(candidates):
+        # 每次只提交一个新币意图。其余合格信号保存在本进程，下一次先核对实仓及保护。
+        candidates = sorted(scan.waiting + qualified, key=market.rank)
+        scan.waiting = []
+        attempts = 0
+        for row in candidates:
+            symbol = row["instId"]
             if not active():
                 reason = "已暂停或收尾，不再入场。"
-            elif scan.entered:
-                reason = "本轮已有优先意图，不重复开仓。"
-            elif i >= 2:
+            elif now_ms() >= row["targetStart"] + three.BAR:
+                reason = "入场时间窗已过，未提交。"
+            elif symbol in self._state.get("book", {}):
+                reason = "本币已有仓位或在途委托，不加仓。"
+            elif (
+                len(self._state.get("book", {})) >= portfolio.MAX_COINS
+                or scan.entered >= portfolio.MAX_COINS
+            ):
+                reason = portfolio.NO_CAPACITY
+            elif self._state["pending"]:
+                if len(scan.waiting) < portfolio.MAX_COINS:
+                    scan.waiting.append(row)
+                    row["reason"] = "等待前笔终态和组合复核。"
+                    continue
+                reason = "已有在途委托，超出本批候选名额。"
+            elif attempts >= 2:
                 reason = "本批复核额度已用尽，未提交。"
             else:
+                attempts += 1
+                before = scan.entered
                 reason = self._three_entry(account, row, scan)
-                if not scan.entered:
+                if scan.entered == before:
                     scan.refused += 1
             row["reason"] = reason
             self._save(
                 {
                     "kind": "risk",
                     "reason": reason,
-                    "instId": row["instId"],
+                    "instId": symbol,
                     "decisionId": row["decisionId"],
                     "scanAt": scan.at,
                 }
             )
-        if not scan.queue or now_ms() - scan.at >= market.WINDOW_MS:
+        if not scan.done and (not scan.queue or now_ms() - scan.at >= market.WINDOW_MS):
             scan.done = now_ms()
             if scan.queue:
                 self._save(*scan.groups("pending", scan.queue))
@@ -538,6 +601,20 @@ class DemoSession:
             )
 
     def _interrupt_scan(self):
+        if self._scan and self._scan.waiting:
+            self._save(
+                *(
+                    {
+                        "kind": "risk",
+                        "decisionId": row["decisionId"],
+                        "instId": row["instId"],
+                        "scanAt": self._scan.at,
+                        "reason": "本轮已中断或结束，不再提交。",
+                    }
+                    for row in self._scan.waiting
+                )
+            )
+            self._scan.waiting.clear()
         if self._scan and not self._scan.done and self._scan.queue:
             self._save(*self._scan.groups("pending", self._scan.queue))
             self._scan = None
@@ -545,7 +622,9 @@ class DemoSession:
     def _three_entry(self, account, entry, scan):
         t = entry["targetStart"]
         try:
-            order, quote = self._binding.api.short_horizon_order(account.balance, entry)
+            order, quote = self._binding.api.short_horizon_order(
+                account, entry, self._state.get("book", {})
+            )
         except INVALID_DATA as exc:
             if isinstance(exc, DemoError) and exc.kind not in (
                 "validation",
@@ -553,7 +632,10 @@ class DemoSession:
                 "rejected",
             ):
                 raise
-            if isinstance(exc, DemoError) and str(exc) in market.SAFE_REASONS:
+            if isinstance(exc, DemoError) and str(exc) in market.SAFE_REASONS | {
+                portfolio.NO_CAPACITY,
+                portfolio.UNVERIFIED,
+            }:
                 return str(exc)
             return "合约、杠杆、保护或风险预算复核失败。"
         if (
@@ -566,10 +648,19 @@ class DemoSession:
             order, entry["decisionId"], order.signal.terms.mark, self._journal.session_id
         )
         pending.update(exitAt=entry["targetEnd"], entryUntil=t + three.BAR)
-        scan.entered = True
+        scan.entered += 1
         entry["priority"] = True
         self._submit(
-            pending, quote_ms=quote, exitBlocked=False, threeCooldown=now_ms() + three.STEP
+            pending,
+            quote_ms=quote,
+            exitBlocked=False,
+            cooldown=now_ms() + three.STEP,
+            face=amount(order.signal.instrument.contract_value),
+            reserve=pending["reserve"],
+            direction=entry["side"],
+            quantity=pending["body"]["sz"],
+            filled="0",
+            report="intent",
         )
         return "已登记优先意图，请核对委托回执。"
 
@@ -791,7 +882,17 @@ class DemoSession:
                     }
                 )
                 restored = {}
-                if (
+                if previous and previous.get("book"):
+                    if model is not None or previous.get("bookContract") != exploration.CONTRACT:
+                        raise Rejected(portfolio.UNVERIFIED)
+                    restored = self._journal.resume_flat(
+                        exploration.CONTRACT, three.MODEL, now_ms(), portfolio=True
+                    )
+                    if not restored:
+                        raise Rejected(portfolio.UNVERIFIED)
+                    restored.update(experiment=False, threeMinute=True)
+                    self._state["finishing"] = False
+                elif (
                     model is None
                     and previous
                     and not any(
@@ -902,7 +1003,16 @@ class DemoSession:
 
     def _account(self, account: Account):
         current = account.view()
-        if self._state["holding"]:
+        if self._view.get("threeMinute"):
+            summary = portfolio.summary(account, self._state.get("book", {}), self._now())
+            self._view["portfolio"] = summary
+            current["portfolio"] = summary
+            protection = (
+                {"verified": all(item["covered"] for item in summary["items"]), "at": self._now()}
+                if summary["items"]
+                else None
+            )
+        elif self._state["holding"]:
             covered = account.covered(self._state["holding"], self._now())
             protection = {"verified": covered, "at": self._now()}
         else:
@@ -934,13 +1044,22 @@ class DemoSession:
 
     def _submit(self, pending, *events, quote_ms=None, **changes):
         self._check()
-        self._save(*events, order_event(pending, "intent"), pending=pending, **changes)
+        leg = pending["body"]["instId"] if self._view.get("threeMinute") else None
+        self._save(*events, order_event(pending, "intent"), leg=leg, pending=pending, **changes)
         # 独立提交后才允许写请求。即使进程在此退出，恢复也只能查原单。
         if not self._active.is_set() or (
             quote_ms is not None and not 0 <= self._now() - quote_ms < QUOTE_MS
         ):
-            self._save(order_event(pending, "rejected"), pending=None)
-            self._block("暂停或报价已过期，未发送本次委托")
+            self._save(
+                order_event(pending, "rejected"),
+                leg=leg,
+                pending=None,
+                **({"report": "rejected"} if leg else {}),
+            )
+            if leg:
+                self._view["experimentStatus"] = "已暂停或报价过期，本币未发送。"
+            else:
+                self._block("暂停或报价已过期，未发送本次委托")
             return
         self._check()
         try:
@@ -968,16 +1087,33 @@ class DemoSession:
                 "rate_limit",
                 "paused",
             ):
-                self._save(order_event(pending, "rejected"), pending=None)
-                self._block("模拟委托被拒，保留意图并暂停。不会再次提交该信号。")
+                self._save(
+                    order_event(pending, "rejected"),
+                    leg=leg,
+                    pending=None,
+                    **({"report": "rejected"} if leg else {}),
+                )
+                if leg and error.kind in ("validation", "rejected", "rate_limit", "paused"):
+                    self._view["experimentStatus"] = "本币委托被拒，保留记录，不重发。"
+                else:
+                    self._block("模拟委托被拒，保留意图并暂停。不会再次提交该信号。")
             else:
-                self._save(order_event(pending, "unknown"))
-                self._block(UNRESOLVED)
+                if leg:
+                    self._save(
+                        order_event(pending, "unknown"),
+                        leg=leg,
+                        pending={**pending, "state": "unknown"},
+                        issue=UNRESOLVED,
+                    )
+                    self._view["experimentStatus"] = UNRESOLVED
+                else:
+                    self._save(order_event(pending, "unknown"))
+                    self._block(UNRESOLVED)
             return
         updated = {**pending, "ordId": oid, "state": "accepted"}
         if row.get("ts"):
             updated["updatedAt"] = timestamp(row["ts"])
-        self._save(order_event(updated, "accepted", remote=True), pending=updated)
+        self._save(order_event(updated, "accepted", remote=True), leg=leg, pending=updated)
         if self._binding.experiment:
             self._view["experimentStatus"] = "模拟委托已受理，等待核对实际成交和余仓。"
 
@@ -1042,7 +1178,7 @@ class DemoSession:
                 raise Rejected("撤单回执与原单不符")
             self._save({"kind": "risk", "reason": "撤余请求已受理，等待委托终态"})
 
-    def _protective_exit(self, holding):
+    def _protective_exit(self, holding, *, leg=None):
         detail, fills = self._binding.api.protective_fills(holding)
         self._source(detail)
         common = {
@@ -1081,9 +1217,9 @@ class DemoSession:
                     fillPnl=trade.get("fillPnl"),
                 )
             )
-        self._save(*events, holding=None)
+        self._save(*events, leg=leg, holding=None)
         self._view["protection"] = None
-        self._view["experimentStatus"] = "已核实交易所保护单成交，专户无余仓。"
+        self._view["experimentStatus"] = "已核实交易所保护单成交，本币无余仓。"
 
     def _monitor(self, account):
         holding = self._state["holding"]
@@ -1201,6 +1337,177 @@ class DemoSession:
             exitBlocked=False,
         )
 
+    def _portfolio_tick(self):
+        book = self._state.get("book", {})
+        if book and self._state.get("bookContract") != exploration.CONTRACT:
+            raise Rejected(portfolio.UNVERIFIED)
+        # 每笔按原合约、原编号对账。一个币暂时查不到，其他币仍要检查只减仓条件。
+        evidence = {}
+        for symbol, leg in book.items():
+            if pending := leg.get("pending"):
+                try:
+                    evidence[symbol] = self._lookup(pending)
+                except DemoError as exc:
+                    if exc.kind not in (
+                        "network",
+                        "timeout",
+                        "rate_limit",
+                        "protocol",
+                        "validation",
+                    ):
+                        raise
+                except (ValueError, ArithmeticError):
+                    pass
+        account = Account.read(self._binding.api, self._now, self._binding.source)
+        for symbol in sorted(book):
+            try:
+                self._portfolio_leg(symbol, portfolio.scoped(account, symbol), evidence.get(symbol))
+            except LostControl:
+                raise
+            except INVALID_DATA as exc:
+                if isinstance(exc, DemoError) and exc.kind in (
+                    "permission",
+                    "authentication",
+                    "account",
+                    "clock",
+                    "ip",
+                    "environment",
+                    "redirect",
+                ):
+                    raise
+                # 局部未知时保留预占，不能据此推定空仓或重复执行。
+                self._leg_issue(symbol, "本币回执、余仓或保护待核实，禁止重发。")
+
+        self._account(account)
+        book = self._state.get("book", {})
+        if self._state.get("finishing"):
+            if not book and account.flat() and self._view["verified"]:
+                labels = list(three.closing_labels(self._binding.api, self._journal, now_ms()))
+                if labels:
+                    self._save(*labels)
+                return self.end(confirmed=True)
+            return self.snapshot()
+        if self._active.is_set():
+            if not book and not account.flat():
+                self._block("专户存在未认领仓位、挂单或保护单，停止新增。")
+            else:
+                self._three_step(account)
+        # 提交本身不会改变最后的实仓快照。仍需明确显示承诺和在途风险。
+        self._view["portfolio"] = portfolio.summary(
+            account, self._state.get("book", {}), self._now()
+        )
+        return self.snapshot()
+
+    def _leg_issue(self, symbol, reason):
+        leg = self._state["book"][symbol]
+        if leg.get("issue") != reason:
+            self._save(
+                {"kind": "risk", "instId": symbol, "reason": reason}, leg=symbol, issue=reason
+            )
+        self._view["experimentStatus"] = reason
+
+    def _portfolio_leg(self, symbol, account, evidence):
+        leg = self._state["book"][symbol]
+        pending, holding = leg.get("pending"), leg.get("holding")
+        if pending:
+            if evidence is None:
+                self._leg_issue(symbol, UNRESOLVED)
+                return
+            updated, holding, events = reconcile(
+                pending, evidence, account, holding, self._binding.source
+            )
+            if holding and not pending["body"]["reduceOnly"]:
+                holding["average"] = amount(account.positions[symbol].average)
+            if events:
+                self._save(
+                    *events,
+                    leg=symbol,
+                    pending=updated,
+                    holding=holding,
+                    report=evidence.state,
+                    filled=amount(evidence.cumulative),
+                    issue=None,
+                )
+            if updated:
+                if (
+                    self._active.is_set()
+                    and self._binding.executor
+                    and not self._closing.is_set()
+                    and not updated["body"]["reduceOnly"]
+                    and not updated["cancelRequested"]
+                    and updated["sessionId"] == self._journal.session_id
+                    and updated["body"]["clOrdId"] in self._binding.api._owned
+                ):
+                    # 只撤本进程确认拥有的在途 IOC 余量。重启后仅查询原单。
+                    self._save(
+                        {"kind": "risk", "instId": symbol, "reason": "正在请求撤销本币剩余委托。"},
+                        leg=symbol,
+                        pending={**updated, "cancelRequested": True},
+                    )
+                    self._check()
+                    key = updated["body"]["clOrdId"]
+                    result = self._binding.executor.cancel(symbol, key)
+                    self._source(result)
+                    if accepted(result, key) != updated["ordId"]:
+                        raise Rejected(portfolio.UNVERIFIED)
+                return
+            self._binding.api._terminal_verified(pending["body"]["clOrdId"], evidence.order_id)
+            self._view["experimentStatus"] = (
+                "模拟成交已核实，逐币检查保护与退出条件。"
+                if holding
+                else "原委托已核实，本币无余仓。"
+            )
+            if not holding:
+                return
+            leg = self._state["book"][symbol]
+        if not holding:
+            return
+        if account.flat():
+            self._protective_exit(holding, leg=symbol)
+            return
+        pos = account.positions.get(symbol)
+        account.confirmed(symbol, number(holding["net"], signed=True))
+        if pos.average != number(holding["average"], positive=True) or account.orders:
+            raise Rejected(portfolio.UNVERIFIED)
+        if leg.get("exitBlocked"):
+            self._leg_issue(symbol, "只减仓未全部成交，保留余仓，须人工核查。")
+            return
+        now = self._now()
+        covered = account.covered(holding, now)
+        stopped = pos.net * (pos.mark - number(holding["normal"], positive=True)) <= 0
+        expired = now >= holding["exitAt"]
+        if covered and not stopped and not expired:
+            if leg.get("issue"):
+                self._save(leg=symbol, issue=None)
+            return
+        if not self._active.is_set() or not self._binding.executor:
+            self._leg_issue(symbol, "本币需要退出，须确认恢复收尾或自行核实。")
+            return
+        reason = (
+            "本币目标到期，仅退出实际余仓。"
+            if expired
+            else ("本币触及本机保护价，仅退出实际余仓。" if stopped else PROTECTION_ERROR)
+        )
+        close = intent(
+            reduce_only(holding, account, now),
+            holding["decisionId"],
+            pos.mark,
+            self._journal.session_id,
+        )
+        close.update(threeExit=True, exitAt=holding["exitAt"])
+        self._submit(
+            close,
+            {
+                "kind": "risk",
+                "reason": reason,
+                "instId": symbol,
+                "decisionId": holding["decisionId"],
+            },
+            exitBlocked=True,
+            quantity=close["body"]["sz"],
+            filled="0",
+        )
+
     def tick(self) -> dict:
         with self._lock:
             if not self._binding:
@@ -1208,6 +1515,8 @@ class DemoSession:
             try:
                 check_environment()
                 self._journal.check()
+                if self._view.get("threeMinute"):
+                    return self._portfolio_tick()
                 pending = self._state["pending"]
                 evidence = self._lookup(pending) if pending else None
                 account = Account.read(self._binding.api, self._now, self._binding.source)
@@ -1223,12 +1532,6 @@ class DemoSession:
                         and account.flat()
                         and self._view["verified"]
                     ):
-                        if self._view.get("threeMinute"):
-                            labels = list(
-                                three.closing_labels(self._binding.api, self._journal, now_ms())
-                            )
-                            if labels:
-                                self._save(*labels)
                         return self.end(confirmed=True)
                     return self.snapshot()
                 if (
@@ -1247,10 +1550,7 @@ class DemoSession:
                 elif self._state["holding"]:
                     self._monitor(account)
                 elif self._active.is_set():
-                    if self._view.get("threeMinute"):
-                        if not account.flat():
-                            self._block("模拟专户存在未认领的持仓或挂单，停止新增。")
-                    elif self._binding.executor is None:
+                    if self._binding.executor is None:
                         if self._view["model"] is None:
                             return self.snapshot()
                         if not self._view["decisions"]:
@@ -1269,9 +1569,7 @@ class DemoSession:
                                 self._experiment_step(account)
                             else:
                                 self._decide(account)
-                if self._binding and self._view.get("threeMinute"):
-                    self._three_step(account)
-                elif self._binding and self._binding.experiment:
+                if self._binding and self._binding.experiment:
                     self._assess(account)
             except (psycopg.Error, LostControl):
                 self.request_pause()
@@ -1329,6 +1627,7 @@ class DemoSession:
         self._binding = self._journal = None
         self._offset = 0
         self._stack.close()
+        self._model_locked = False
 
     def close(self):
         self.request_pause()

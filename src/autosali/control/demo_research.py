@@ -10,6 +10,7 @@ from autosali import demo_three as three
 from autosali import demo_three_strategy as exploration
 from autosali.market import DAY, HOUR
 from autosali.okx.wire import Rejected, check_symbol, number, objects
+from autosali.updates import unified
 
 from . import demo_a13
 
@@ -191,7 +192,7 @@ def _three(row, event, at, cutoff):
     kind = row["predictionKind"]
     market_source = "fixture" if row["source"] == "fixture" else "okx_public_history_candles_1m"
     contract = row.get("experimentSha256", exploration.OLD_CONTRACT)
-    modern = contract == exploration.CONTRACT
+    modern = contract in (exploration.V2_CONTRACT, exploration.CONTRACT)
     if (
         (not modern and (contract != exploration.OLD_CONTRACT or symbol not in three.SYMBOLS))
         or row.get("dataSource") != market_source
@@ -211,7 +212,11 @@ def _three(row, event, at, cutoff):
         barMs=three.BAR,
         horizonMs=three.STEP,
         cadenceMs=three.STEP,
-        ruleVersion=exploration.RULE if modern else exploration.OLD_RULE,
+        ruleVersion={
+            exploration.OLD_CONTRACT: exploration.OLD_RULE,
+            exploration.V2_CONTRACT: exploration.V2_RULE,
+            exploration.CONTRACT: exploration.RULE,
+        }[contract],
         experimentSha256=contract,
         modelDomain=market.domain(symbol),
         forecastKeySha256=digest(row.get("forecastKeySha256")),
@@ -240,6 +245,8 @@ def _three(row, event, at, cutoff):
             event["spreadBps"] = format(spread, "f")
     if kind == "three_minute_gap":
         event.update(labelStatus="no_prediction", result="skip")
+        if row.get("gapReason") in three.GAPS:
+            event["gapReason"] = row["gapReason"]
         return
     t = event["targetStart"]
     end = event["targetEnd"]
@@ -317,6 +324,8 @@ def record(conn, key, at, row, cutoff, through=None):
         event["decisionId"] = stable_id("decision", row["decisionId"])
     if kind in ("order", "fill"):
         event["ordId"] = stable_id("order", symbol, row.get("ordId"))
+    if row.get("unifiedBuild") == unified.BUILD and row.get("unifiedSha256") == unified.PACKAGE:
+        event.update(unifiedBuild=unified.BUILD, unifiedSha256=unified.PACKAGE)
     if kind in ("session", "risk", "error", "decision", "order"):
         event["reason"] = reason(row)
     if kind == "risk" and row.get("scanAt"):
@@ -325,7 +334,7 @@ def record(conn, key, at, row, cutoff, through=None):
         status = row["scanStatus"]
         names = row.get("scanSymbols", [])
         if (
-            row["experimentSha256"] != exploration.CONTRACT
+            row["experimentSha256"] not in (exploration.V2_CONTRACT, exploration.CONTRACT)
             or status not in market.STATUSES
             or not isinstance(names, list)
             or len(names) > 32
@@ -335,7 +344,7 @@ def record(conn, key, at, row, cutoff, through=None):
             predictionKind="three_scan",
             scanStatus=status,
             scanDone=time_ms(row.get("scanDone")),
-            experimentSha256=exploration.CONTRACT,
+            experimentSha256=row["experimentSha256"],
             trainingEligible=False,
             dataSource="fixture"
             if row["source"] == "fixture"
@@ -557,6 +566,52 @@ def record(conn, key, at, row, cutoff, through=None):
             slippageSource="fill_vs_reference" if bps is not None else None,
         )
     elif kind == "account":
+        if "portfolio" in row:
+            book = row["portfolio"]
+            legs = objects(book["items"])
+            if len(legs) > 3 or book["limit"] != 3 or type(book["verified"]) is not bool:
+                raise Rejected("组合快照异常")
+            event.update(portfolioItems=[], portfolioVerified=book["verified"])
+            for k in (
+                "gross",
+                "reservedMargin",
+                "riskNormal",
+                "riskBackup",
+                "grossLimit",
+                "normalLimit",
+                "backupLimit",
+            ):
+                event[k] = amount(book, k)
+            for leg in legs:
+                if (
+                    leg["direction"] not in ("long", "short")
+                    or leg["report"]
+                    not in (*ORDER_REPORTS, "unknown", "accepted", "intent", "rejected")
+                    or any(type(leg[k]) is not bool for k in ("covered", "reducing"))
+                ):
+                    raise Rejected("组合快照异常")
+                event["portfolioItems"].append(
+                    {
+                        "instId": check_symbol(leg["instId"]),
+                        "exitAt": time_ms(leg["exitAt"]),
+                        **{k: leg[k] for k in ("covered", "reducing", "direction", "report")},
+                        **{
+                            k: amount(leg, k)
+                            for k in (
+                                "normalPx",
+                                "backupPx",
+                                "reservedMargin",
+                                "riskNormal",
+                                "riskBackup",
+                                "gross",
+                                "margin",
+                                "notional",
+                                "quantity",
+                                "filled",
+                            )
+                        },
+                    }
+                )
         event.update(
             **{field: amount(row, field) for field in BALANCES},
             **{

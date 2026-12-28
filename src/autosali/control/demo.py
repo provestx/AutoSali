@@ -164,6 +164,8 @@ class DemoController:
                 bills=None,
                 series=[],
                 baseline=None,
+                portfolio=None,
+                resumeExits=False,
             )
         if (
             not self._official(view)
@@ -225,8 +227,7 @@ class DemoController:
             or not self.connected
             or not self._official(view)
             or not view.get("canThree")
-            or view["pending"]
-            or view["hasPosition"]
+            or ((view["pending"] or view["hasPosition"]) and not view.get("resumeExits"))
             or view["orderAccess"] is not False
         ):
             _refuse()
@@ -242,7 +243,7 @@ class DemoController:
         ):
             _refuse()
         if op == "demoEnd":
-            if not self.connected or view["finishing"]:
+            if not self.connected or view["finishing"] or view.get("resumeExits"):
                 _refuse()
             self.cancelled.set()
             self.session.request_finish()
@@ -266,6 +267,8 @@ class DemoController:
             "demoEnd": "finishing",
             "demoPause": "stopping",
         }.get(op, "checking")
+        if op == "demoThree" and view.get("resumeExits"):
+            op = "resumeThreeExits"
         self.pending = (op, keys)
         self.wake.set()
         return {}
@@ -296,7 +299,9 @@ class DemoController:
             demo_vault.delete()
             self._marker(False)
             return _resting(self.conn)
-        if op == "demoThree":
+        if op in ("demoThree", "resumeThreeExits"):
+            if self.session.snapshot()["resumeExits"] != (op == "resumeThreeExits"):
+                _refuse()
             return self.session.three_minute(self.cancelled)
         if op == "demoExperiment":
             return self.session.experiment(self.cancelled)
@@ -328,6 +333,8 @@ class DemoController:
                 if not self.pending:
                     try:
                         delay = PERIOD if self.connected else None
+                        if delay and self.view.get("threeMinute") and self.view.get("pending"):
+                            delay = min(delay, 1.5)
                         scan = self.view.get("threeScan")
                         if (
                             delay
@@ -359,7 +366,14 @@ class DemoController:
                 keys = None
                 if op == "tick" and any(
                     self.view.get(k) != result.get(k)
-                    for k in ("state", "sessionId", "pending", "hasPosition", "verified")
+                    for k in (
+                        "state",
+                        "sessionId",
+                        "pending",
+                        "hasPosition",
+                        "verified",
+                        "resumeExits",
+                    )
                 ):
                     self.revision = uuid4().hex
                 self.view = result
