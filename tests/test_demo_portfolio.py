@@ -788,6 +788,16 @@ def multi_catalog(catalog, monkeypatch, request):
         from test_strategy_portfolio_v3 import five_channel as signed_channel
 
         from autosali.strategies.portfolio import FIVE_PRESETS as PRESETS
+    if (
+        getattr(request.node, "callspec", None)
+        and request.node.callspec.params.get("five") == "exits"
+    ):
+        from test_strategy_portfolio_v4 import exit_channel as signed_channel
+
+        from autosali.strategies import portfolio as rules
+        from autosali.strategies.portfolio import EXIT_PRESETS as PRESETS
+
+        monkeypatch.setattr(rules, "APP", "0.5.28")
     store, _ = catalog
     git = lib.GitHub()
     signed_channel(git)
@@ -808,7 +818,8 @@ def multi_catalog(catalog, monkeypatch, request):
     "five,preset,limit",
     [(False, i, n) for i in range(3) for n in range(1, 4)]
     + [(True, 3, n) for n in range(1, 6)]
-    + [(True, i, 5) for i in range(3)],
+    + [(True, i, 5) for i in range(3)]
+    + [("exits", 3, 5)],
 )
 async def test_finder_multi_plan(
     pg_db, venues, clock, monkeypatch, tmp_path, keychain, multi_catalog, five, preset, limit
@@ -818,7 +829,7 @@ async def test_finder_multi_plan(
     )
     monkeypatch.setattr(demo, "PERIOD", 0.1)
     # 两侧到 0.5 的距离须相同，否则按 16 位概率排序会优先选择多个多头。
-    contract = strategy.FIVE if five else strategy.MULTI
+    contract = strategy.EXITS if five == "exits" else strategy.FIVE if five else strategy.MULTI
     maximum = 5 if five else 3
     strength = [(0.5625, 11), (0.54, 6), (0.53, 0.1), (0.505, 0.1)][preset]
 
@@ -901,7 +912,7 @@ async def test_finder_multi_plan(
         assert (
             live["strategy"]["rule"]["version"]
             == identity["strategyVersion"]
-            == ("3.0.0" if five else "2.0.0")
+            == ("4.0.0" if five == "exits" else "3.0.0" if five else "2.0.0")
         )
         assert live["strategy"]["rule"]["id"] == identity["strategyId"]
         assert live["strategy"]["rule"]["maxPositions"] == maximum
@@ -2988,3 +2999,74 @@ def test_research_projection_is_one_way(pg_db, venues, clock, tmp_path):
         assert all(f["decisionMidPx"] and f["midSlippageBps"] is not None for f in fills)
         assert all(x["orderId"] not in venues.orders for x in items)
         assert not db.execute("SELECT count(*) FROM event WHERE kind='prediction'").fetchone()[0]
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize("five", ["exits"])
+@pytest.mark.parametrize("preset", range(4))
+@pytest.mark.parametrize("profit", [True, False])
+def test_portfolio_exits(
+    pg_db, venues, clock, tmp_path, multi_catalog, monkeypatch, five, preset, profit
+):
+    identity = multi_catalog(preset, 5)
+    venues.products = venues.products[:2]
+    monkeypatch.setattr(
+        three, "score", lambda m, t, c, v: (0.375, -45) if c[0] == "99.5" else (0.625, 45)
+    )
+    with closing(DemoSession(pg_db[0], KEYS, home=tmp_path)) as session:
+        session.connect()
+        session.three_minute(
+            Event(), identity=identity, target_percent=10, rolling=True, cost_aware=True
+        )
+        session.tick()
+        live = session.tick()
+        assert len(venues.posts) == 2 and len(venues.positions) == 2
+        rule = live["strategy"]["rule"]
+        move = D(rule["takeProfitBps"] if profit else -rule["stopLossBps"]) / 100
+        assert {D(pos["pos"]) > 0 for pos in venues.positions.values()} == {False, True}
+        multi_catalog((preset + 1) % 4, 1)
+        for pos in venues.positions.values():
+            sign = 1 if D(pos["pos"]) > 0 else -1
+            pos["markPx"] = str(100 + sign * (move - (D(".0001") if profit else D("-.0001"))))
+        session.tick()
+        assert len(venues.posts) == 2
+        for pos in venues.positions.values():
+            pos["markPx"] = str(100 + (move if D(pos["pos"]) > 0 else -move))
+        if preset == 3:
+            clock[0] += three.STEP
+        session.tick()
+        assert len(venues.posts) == 4 and all(o["reduceOnly"] for _, o in venues.posts[2:])
+        assert {o["instId"] for _, o in venues.posts[2:]} == {BTC, ETH}
+        reason = "策略止盈" if profit else "策略止损"
+        assert sum(reason in str(e.get("reason")) for e in records(pg_db[0])) == 2
+        session.tick()
+        assert len([o for _, o in venues.posts if o["reduceOnly"]]) == 2
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize("five", ["exits"])
+def test_exit_one_leg_only(pg_db, venues, clock, tmp_path, multi_catalog, monkeypatch, five):
+    identity = multi_catalog(1, 5)
+    venues.products = venues.products[:2]
+    monkeypatch.setattr(
+        three, "score", lambda m, t, c, v: (0.375, -45) if c[0] == "99.5" else (0.625, 45)
+    )
+    with closing(DemoSession(pg_db[0], KEYS, home=tmp_path)) as session:
+        session.connect()
+        session.three_minute(Event(), identity=identity, target_percent=10, rolling=True)
+        session.tick()
+        session.tick()
+        assert set(venues.positions) == {BTC, ETH}
+        other = dict(venues.protection[ETH])
+        btc = venues.positions[BTC]
+        btc["markPx"] = "100.8" if D(btc["pos"]) > 0 else "99.2"
+        account = session._read_account()
+        with pytest.raises(portfolio.PortfolioCheck, match="策略退出线"):
+            portfolio.validate(
+                account, session._state["book"], clock[0], limit=5, strategy=session._strategy
+            )
+        session.tick()
+        session.tick()
+        assert set(venues.positions) == {ETH} and venues.protection[ETH] == other
+        assert len(venues.posts) == 3
+        assert venues.posts[-1][1]["reduceOnly"] and venues.posts[-1][1]["instId"] == BTC

@@ -314,7 +314,7 @@
                   Text("逐币核验，按确认的预算执行。未证明优势，可保持空仓。")
                     .font(.callout).foregroundStyle(.secondary)
                 } else {
-                  Text("旧版限 1 币。在策略中心检查新策略，安装并选择 3.0.0 后可选 1–5 币。")
+                  Text("旧版限 1 币。在策略中心检查新策略，安装并选择五币策略后可选 1–5 币。")
                     .foregroundStyle(.secondary)
                 }
               } else {

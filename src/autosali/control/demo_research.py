@@ -239,6 +239,7 @@ def _three(row, event, at, cutoff):
             exploration.CATALOG: exploration.CATALOG_RULE,
             exploration.MULTI: exploration.MULTI_RULE,
             exploration.FIVE: exploration.FIVE_RULE,
+            exploration.EXITS: exploration.EXIT_RULE,
         }[contract],
         experimentSha256=contract,
         modelDomain=market.domain(symbol),

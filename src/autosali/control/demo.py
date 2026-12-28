@@ -224,12 +224,17 @@ class DemoController:
             required.update(("notionalPercent", "sizingSha256"))
         catalog = op == "demoThree" and req.get("contract") in demo_three_strategy.CATALOGS
         identity = {"strategyId", "strategyVersion", "strategySha256"}
-        multi = catalog and req["contract"] in (demo_three_strategy.MULTI, demo_three_strategy.FIVE)
+        multi = catalog and req["contract"] != demo_three_strategy.CATALOG
         if multi:
             limit = req.get("strategyLimit")
-            five = req["contract"] == demo_three_strategy.FIVE
+            versions = {
+                demo_three_strategy.MULTI: "2.0.0",
+                demo_three_strategy.FIVE: "3.0.0",
+                demo_three_strategy.EXITS: "4.0.0",
+            }
+            five = req["contract"] != demo_three_strategy.MULTI
             if (
-                (req.get("strategyVersion") == "3.0.0") != five
+                req.get("strategyVersion") != versions[req["contract"]]
                 or type(limit) is not int
                 or not 1 <= limit <= (5 if five else 3)
             ):
@@ -310,6 +315,7 @@ class DemoController:
                 catalog
                 and (
                     view.get("resumeExits")
+                    or (not multi and req.get("strategyVersion") == "4.0.0")
                     or not all(isinstance(req[k], str) and len(req[k]) <= 64 for k in identity)
                 )
             )

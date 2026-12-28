@@ -963,7 +963,9 @@ class DemoAPI:
                 held, extra = approval[5:]
                 fresh = Account.read(self, self._reader.server_ms, self._source)
                 limit = self._strategy.positions if self._strategy else portfolio.MAX_COINS
-                other = portfolio.validate(fresh, held, self._reader.server_ms(), limit=limit)
+                other = portfolio.validate(
+                    fresh, held, self._reader.server_ms(), limit=limit, strategy=self._strategy
+                )
                 if symbol in held or len(held) >= limit:
                     raise Rejected(portfolio.NO_CAPACITY)
                 from ..demo_experiment_risk import FULL, max_size
@@ -1325,7 +1327,7 @@ class DemoAPI:
             raise Rejected(portfolio.UNVERIFIED)
         self.sizing = {}
         funds = account.balance
-        other = portfolio.validate(account, book, at, limit=limit)
+        other = portfolio.validate(account, book, at, limit=limit, strategy=self._strategy)
         cash = self._target_percent == FULL
         settled = portfolio.settled_margin(account, book) if cash else Decimal(0)
         side = "buy" if direction == "long" else "sell"

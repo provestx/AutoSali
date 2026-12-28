@@ -39,6 +39,8 @@ REASONS = {
     "cost": "单侧费率或退出价差超限，停止续持。",
     "depth": "退出方向五基点内可见深度不足以覆盖余仓，停止续持。",
     "stop": "触及原保护价，停止续持。",
+    "strategy_stop": "标记价触及本场策略止损线，仅退出本币实际余仓。",
+    "strategy_profit": "标记价触及本场策略止盈线，仅退出本币实际余仓。",
     "finish": "已收尾或未获续持授权，仅处理原仓退出。",
     "recovery": "原仓在故障期间已到复评时刻，按原保护规则退出。",
 }
@@ -234,6 +236,9 @@ def decision(api, model, leg, plan, prior, due, fixture, on_fault, *, cost_aware
     net = number(held["net"], signed=True)
     if net * (mark - number(held["normal"], positive=True)) <= 0:
         return "stop", facts, []
+    signal = strategy.exit_signal(plan, net, number(held["average"], positive=True), mark)
+    if signal:
+        return signal, facts, []
     if (
         not end <= three.now_ms() < end + GRACE
         or not 0 <= api.account_clock() - quote < market.QUOTE_MS

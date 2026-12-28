@@ -689,10 +689,18 @@ extension DemoSessionTests {
     XCTAssertThrowsError(try status(["account":funds,"lastAccountAt":time]))
   }
 
-  private func verifyChoice(_ name: String, _ p: Int, _ floor: Int, _ digest: String, _ revision: String, five: Bool = false) throws {
+  func testExitPlans() throws {
+    let revision = String(repeating: "a", count: 32)
+    for (id, p, floor) in [("conservative",5500,10),("balanced",5400,5),("explore",5200,0),("aggressive",5050,0)] {
+      let plan = try XCTUnwrap(RunStrategy.exitPreset(id))
+      try verifyChoice(id, p, floor, plan.digest, revision, five: true, exits: true)
+    }
+  }
+
+  private func verifyChoice(_ name: String, _ p: Int, _ floor: Int, _ digest: String, _ revision: String, five: Bool = false, exits: Bool = false) throws {
     let maximum = five ? 5 : 3
-    let version = five ? "3.0.0" : "2.0.0"
-    let rule: [String: Any] = five ? [
+    let version = exits ? "4.0.0" : five ? "3.0.0" : "2.0.0"
+    var rule: [String: Any] = five ? [
       "id": name, "version": version, "engine": "autosali.direction.3m.v3", "schema": "autosali.strategy.v3",
       "minApp":"0.5.16","maxAppExclusive":"0.6.0","horizonSeconds":180,"comparisonBps":10,
       "longProbBps": p, "shortProbBps": 10000-p, "floorBps": floor, "maxPositions": maximum
@@ -701,6 +709,14 @@ extension DemoSessionTests {
       "minApp": "0.5.14", "maxAppExclusive": "0.6.0", "horizonSeconds": 180,
       "longPercent": p, "shortPercent": 100 - p, "floorBps": floor, "comparisonBps": 10, "maxPositions": 3
     ]
+    if exits {
+      let levels = try XCTUnwrap(RunStrategy.exitPreset(name))
+      rule["engine"] = "autosali.direction.3m.v4"
+      rule["schema"] = "autosali.strategy.v4"
+      rule["minApp"] = "0.5.28"
+      rule["takeProfitBps"] = levels.profit
+      rule["stopLossBps"] = levels.loss
+    }
     let row: [String: Any] = [
       "digest": digest, "rule": rule, "installed": true, "compatible": true,
       "newerAvailable": false, "bytes": 252
@@ -709,6 +725,14 @@ extension DemoSessionTests {
     let plan = RunStrategy(entry)
     XCTAssertTrue(plan.valid)
     XCTAssertFalse(plan.selecting(maximum+1).valid)
+    if exits {
+      XCTAssertTrue(plan.rule.thresholds.contains("止盈") && plan.rule.thresholds.contains("止损"))
+      var forged = row
+      rule["stopLossBps"] = 99
+      forged["rule"] = rule
+      let altered = try JSONDecoder().decode(StrategyEntry.self, from: JSONSerialization.data(withJSONObject: forged))
+      XCTAssertFalse(RunStrategy(altered).valid)
+    }
     if name == "aggressive" {
       XCTAssertTrue(plan.rule.thresholds.contains("50.5%") && plan.rule.thresholds.contains("49.5%"))
     }
@@ -764,7 +788,7 @@ extension DemoSessionTests {
       XCTAssertEqual(body["strategyId"] as? String, name)
       XCTAssertEqual(body["strategyLimit"] as? Int, limit)
       XCTAssertEqual(body["strategySha256"] as? String, digest)
-      XCTAssertEqual(body["contract"] as? String, five ? DemoSessionStatus.fiveContract : DemoSessionStatus.multiContract)
+      XCTAssertEqual(body["contract"] as? String, exits ? DemoSessionStatus.exitContract : five ? DemoSessionStatus.fiveContract : DemoSessionStatus.multiContract)
       XCTAssertNil(controls.confirm(proposal, at: time, modelReady: true))
     }
   }

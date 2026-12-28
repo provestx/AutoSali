@@ -237,6 +237,9 @@ def _event(key, at, row):
         strategy = from_fields(row)
         add("冻结策略", strategy.rule.id + " " + strategy.rule.version)
         add("本场币种上限", str(strategy.positions))
+        if "strategyTakeProfitBps" in row:
+            add("策略止盈（基点）", str(strategy.rule.takeProfitBps))
+            add("策略止损（基点）", str(strategy.rule.stopLossBps))
         add("策略摘要", strategy.rule.digest)
     if kind == "error" and "faultKind" in row:
         from autosali import demo_fault

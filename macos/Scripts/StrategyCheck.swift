@@ -30,17 +30,29 @@ import Foundation
       guard chosen.choice?.id == baseline.id else { throw ClientError.mismatch }
       let client = StrategyClient(root: root, home: home)
       let offers = try await client.run(.check)
-      guard offers.available == 2,
-        let balanced = offers.rows.first(where: { $0.rule.id == "balanced" }),
+      let exits = CommandLine.arguments.last == "v4"
+      if exits {
+        guard offers.revision == 4, offers.rows.count == 14,
+          offers.rows.filter({ $0.rule.exits && $0.rule.exitSummary != nil }).count == 4
+        else { throw ClientError.mismatch }
+      }
+      guard offers.available == (exits ? 13 : 2),
+        let balanced = offers.rows.first(where: { $0.rule.id == "balanced" && $0.rule.exits == exits }),
         !balanced.installed, (try? offers.confirmation(.select, row: balanced)) == nil
       else { throw ClientError.mismatch }
       let installed = try await client.run(offers.confirmation(.install, row: balanced))
-      guard installed.choice?.id == baseline.id, installed.available == 1,
+      guard installed.choice?.id == baseline.id, installed.available == offers.available - 1,
         let ready = installed.rows.first(where: { $0.id == balanced.id }), ready.installed
       else { throw ClientError.mismatch }
       let selected = try await client.run(installed.confirmation(.select, row: ready))
       guard selected.choice?.id == balanced.id, selected.previous == baseline.id
       else { throw ClientError.mismatch }
+      if exits {
+        guard selected.choice?.rule.takeProfitBps == 80, selected.choice?.rule.stopLossBps == 40,
+          selected.choice?.rule.thresholds.contains("止盈 0.8% · 止损 0.4%") == true
+        else { throw ClientError.mismatch }
+        print("策略 0.4 离线联调通过 · 四档止盈止损与旧版共存")
+      }
       let restored = try await local.run(selected.confirmation(.rollback, row: baseline))
       let refreshed = try await local.run(.status)
       guard restored.choice?.id == baseline.id, refreshed.token == restored.token

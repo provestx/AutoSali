@@ -1,6 +1,6 @@
 """AutoSali 独立模拟探索规则。权重包没有交易权限，用户必须另行确认此规则。"""
 
-from decimal import Decimal
+from decimal import Decimal, localcontext
 
 from .demo_three import COST, PIN
 from .updates.payload import sha
@@ -95,11 +95,49 @@ FIVE_RULE = "autosali.3m.catalog.v3"
 FIVE = sha(
     (FIVE_RULE + "/" + CONTRACT + "/autosali.direction.3m.v3/limit1-5/explicit-digest").encode()
 )
-CATALOGS = (CATALOG, MULTI, FIVE)
-NAMES = {FIVE: FIVE_RULE, MULTI: MULTI_RULE, CATALOG: CATALOG_RULE}
+EXIT_RULE = "autosali.3m.catalog.v4"
+EXITS = sha(
+    (
+        EXIT_RULE
+        + "/"
+        + CONTRACT
+        + "/autosali.direction.3m.v4/limit1-5/explicit-digest/average-mark-bps/inclusive/reduce-only"
+    ).encode()
+)
+CATALOGS = (CATALOG, MULTI, FIVE, EXITS)
+NAMES = {EXITS: EXIT_RULE, FIVE: FIVE_RULE, MULTI: MULTI_RULE, CATALOG: CATALOG_RULE}
+
+
+def exit_signal(frozen, net, average, mark):
+    """成交均价到标记价的方向收益，含边界，不按杠杆放大，也不抵扣费用。"""
+    from .strategies.contract import require
+    from .strategies.portfolio import ExitRule
+
+    if not frozen or not isinstance(frozen.rule, ExitRule):
+        return None
+    require(
+        all(type(x) is Decimal and x.is_finite() for x in (net, average, mark))
+        and net != 0
+        and average > 0
+        and mark > 0,
+        "无法核实止盈止损参考价",
+    )
+    # 接口允许整数及小数各 32 位，不能让默认精度把未触线的价格舍入为已触线。
+    with localcontext() as ctx:
+        ctx.prec = 72
+        move = (mark - average) * (10000 if net > 0 else -10000)
+        if move <= -average * frozen.rule.stopLossBps:
+            return "strategy_stop"
+        if move >= average * frozen.rule.takeProfitBps:
+            return "strategy_profit"
+    return None
 
 
 def execution(frozen):
+    from .strategies.portfolio import ExitRule
+
+    if isinstance(frozen.rule, ExitRule):
+        return EXITS
     return {1: CATALOG, 3: MULTI, 5: FIVE}[frozen.rule.maxPositions]
 
 
@@ -112,6 +150,11 @@ def frozen_fields(frozen):
             if rule.maxPositions == 5
             else {"strategyLong": rule.longPercent, "strategyShort": rule.shortPercent}
         ),
+        **(
+            {"strategyTakeProfitBps": rule.takeProfitBps, "strategyStopLossBps": rule.stopLossBps}
+            if execution(frozen) == EXITS
+            else {}
+        ),
         strategyFloor=rule.floorBps,
         strategyMin=rule.minApp,
         strategyMax=rule.maxAppExclusive,
@@ -120,14 +163,20 @@ def frozen_fields(frozen):
 
 def from_fields(row):
     from .strategies.contract import ENGINE, PACK, FrozenStrategy, Rule, require
-    from .strategies.portfolio import ENGINE_V2, FIVE_PRESETS, PACK_V2, PRESETS
+    from .strategies.portfolio import ENGINE_V2, EXIT_PRESETS, FIVE_PRESETS, PACK_V2, PRESETS
 
-    if any(row["strategySha256"] == r.digest for r in FIVE_PRESETS):
-        frozen = FrozenStrategy(
-            next(r for r in FIVE_PRESETS if row["strategySha256"] == r.digest), row["strategyLimit"]
-        )
+    plan = next(
+        (r for r in (*FIVE_PRESETS, *EXIT_PRESETS) if row["strategySha256"] == r.digest), None
+    )
+    if plan not in EXIT_PRESETS:
         require(
-            row.get("experimentSha256", FIVE) == FIVE
+            "strategyTakeProfitBps" not in row and "strategyStopLossBps" not in row,
+            "策略退出条件不符",
+        )
+    if plan is not None:
+        frozen = FrozenStrategy(plan, row["strategyLimit"])
+        require(
+            row.get("experimentSha256", execution(frozen)) == execution(frozen)
             and all(
                 type(row.get(k)) is type(v) and row.get(k) == v
                 for k, v in frozen_fields(frozen).items()
@@ -138,7 +187,7 @@ def from_fields(row):
         )
         return frozen
     require(
-        row.get("experimentSha256") != FIVE
+        row.get("experimentSha256") not in (FIVE, EXITS)
         and "strategyLongProbBps" not in row
         and "strategyShortProbBps" not in row,
         "策略版本不符",

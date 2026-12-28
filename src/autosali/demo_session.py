@@ -2802,6 +2802,13 @@ class DemoSession:
             self._leg_issue(symbol, "原仓保护归属未核实，只观察，须人工核对。")
             return
         stopped = pos.net * (pos.mark - number(holding["normal"], positive=True)) <= 0
+        signal = exploration.exit_signal(self._strategy, pos.net, pos.average, pos.mark)
+        if covered and not stopped and signal:
+            if not self._active.is_set() or not self._binding.executor:
+                self._leg_issue(symbol, "本币触及策略退出线，须确认恢复收尾或自行核实。")
+                return
+            self._close_leg(symbol, account, holding, review.REASONS[signal])
+            return
         expired = now >= holding["exitAt"]
         if (
             covered
