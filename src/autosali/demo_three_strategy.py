@@ -36,6 +36,11 @@ SIZING = sha(
 )
 
 
+REVIEW = sha(
+    b"autosali.3m.review.v1/okx-demo/same-plan/new-180s/full-protection/no-add/max10/grace30s/fee5/spread10/exit-slip10/flat-first"
+)
+
+
 def direction(p, r, *, comparison=False):
     floor = COST if comparison else 0
     if p >= Decimal(".55") and r > floor:

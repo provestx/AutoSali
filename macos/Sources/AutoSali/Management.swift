@@ -256,6 +256,7 @@
     @StateObject private var filter = LogFilter()
     var body: some View {
       Heading(title: "运行日志", detail: "本机审计与离线脚本分开显示，时间线不会作为模拟盘交易回报。")
+      OperationsExport()
       if let s = model.snapshot {
         if !s.alerts.isEmpty { Panel("待核实告警") { MessageList(items: s.alerts) } }
         Panel("后台日志") {

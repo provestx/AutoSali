@@ -9,10 +9,12 @@ public struct DemoObserveQuery: Encodable, Hashable, Sendable {
   public let decisionId: String?
   public let timeline: Bool?
   public let export: DemoResearch.Cursor?
+  public let dayStart: Int?
 
   public init(
     sessionId: String? = nil, kind: DemoObservation.Kind? = nil, before: Int? = nil,
-    decisionId: String? = nil, export: DemoResearch.Cursor? = nil, timeline: Bool = false
+    decisionId: String? = nil, export: DemoResearch.Cursor? = nil, timeline: Bool = false,
+    dayStart: Int? = nil
   ) {
     self.sessionId = sessionId
     self.kind = kind
@@ -20,6 +22,7 @@ public struct DemoObserveQuery: Encodable, Hashable, Sendable {
     self.decisionId = decisionId
     self.timeline = timeline ? true : nil
     self.export = export
+    self.dayStart = dayStart
   }
 
   public func load(_ exchange: @escaping @Sendable (Data) throws -> Data) async throws
@@ -33,7 +36,8 @@ public struct DemoObserveQuery: Encodable, Hashable, Sendable {
       before.map({ $0 > 0 && sessionId != nil }) ?? true,
       decisionId.map({ DemoObservation.validID($0) && sessionId != nil }) ?? true,
       timeline == nil || (kind == nil && export == nil),
-      export == nil || (sessionId != nil && kind == nil && before == nil && decisionId == nil)
+      dayStart == nil || (export != nil && sessionId == nil && (dayStart ?? 0) > 0),
+      export == nil || ((sessionId != nil || dayStart != nil) && kind == nil && before == nil && decisionId == nil)
     else { throw ClientError.mismatch }
     return try await Task.detached(priority: .utility) {
       var body = try JSONEncoder().encode(self)
@@ -161,7 +165,15 @@ public struct DemoObservation: Decodable, Sendable {
       return value.range(of: #"\A-?[0-9]{1,32}(?:\.[0-9]{1,32})?\z"#, options: .regularExpression)
         != nil
     }
+    if let start = query.dayStart {
+      guard schema == 1, mode == "demo", start > 0, start <= at, sessions.isEmpty,
+        sessionId == nil, events.isEmpty, decision == nil, curve.isEmpty, positions == nil,
+        positionsAt == nil, !more, export?.dayStart == start || export == nil
+      else { throw ClientError.mismatch }
+      return self
+    }
     guard schema == 1, mode == "demo", at > 0, (query.export == nil) == (export == nil),
+      export?.dayStart == nil,
       sessions.count <= 100, events.count <= 40, curve.count <= 240,
       Set(sessions.map(\.id)).count == sessions.count,
       sessions.allSatisfy({

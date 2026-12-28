@@ -76,6 +76,12 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
   public let strategy: RunStrategy?
   public let fault: RunDiagnostic?
   public static let sizingContract = "769d4b2a8f32a63dcc8aa8a40c057349f01d72d530125be2eddaea7e3288829c"
+  public static let publicContract = "352c32e0c171baf510a7e999fb60eb4b1c42724f7de99aa38b314643a4658388"
+  public let featureSha256: String?
+  public var featureSource: String { featureSha256 == nil ? "模拟行情" : "匿名公开行情" }
+  public static let reviewContract = "4d51f33c2c6e032ed0dec2963536adc8ad14bf09384303d0ecaf1dd621aa2f3c"
+  public let reviewSha256: String?
+  public var rolling: Bool { reviewSha256 != nil && state == .running }
   public let sizingSha256: String?
   public let recoveryChecks, notionalPercent: Int?
   public static let percentages = [0, 5, 10, 15, 20, 25]
@@ -125,6 +131,7 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
     public let items: [Leg]
     public let limit: Int
     public let verified: Bool
+    public let checkingReceipt: Bool?
     public let riskNormal, riskBackup, reservedMargin, gross, grossLimit, normalLimit, backupLimit: String
     fileprivate var valid: Bool {
       guard (1...5).contains(limit), items.count <= limit, Set(items.map(\.instId)).count == items.count,
@@ -145,8 +152,18 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
     public struct Leg: Decodable, Equatable, Identifiable, Sendable {
       public let instId, direction, normalPx, backupPx, reservedMargin, riskNormal, riskBackup, gross: String
       public let report, quantity, filled: String
+      public let extensions, firstOpenedAt, reviewedAt: Int?
       public let exitAt: Int
       public let covered, reducing: Bool
+      public let sizeCaps: [String:String]?
+      public var capsSummary: String? {
+        guard let sizeCaps else { return nil }
+        return sizeCaps.keys.sorted().compactMap { key -> String? in
+          guard let title = DemoSessionStatus.sizeReasons[key], let raw = sizeCaps[key],
+            Double(raw)?.isFinite == true else { return nil }
+          return title + " " + raw
+        }.joined(separator: " · ")
+      }
       public let targetQty, plannedQty, sizeReason: String?
       public var sizing: String? {
         guard let targetQty, let plannedQty, let sizeReason,
@@ -167,7 +184,7 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
       }
     }
   }
-  static let sizeReasons = ["budget":"目标预算","exposure":"原有敞口","depth":"双向盘口深度","tier":"风险档位",
+  static let sizeReasons = ["budget":"目标预算","exposure":"原有敞口","depth":"入场限价内深度","exitDepth":"退出侧深度","tier":"风险档位",
     "exchange":"交易所上限","available":"可用资金与预留","margin":"保证金限额","risk":"止损与风险预算","lot":"按步长取整"]
   public let threeScan: MarketScan?
   public struct MarketScan: Decodable, Equatable, Sendable {
@@ -175,7 +192,7 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
     public let scanPredicted, scanRemaining, scanRefused, scanQuoteExcluded, scanReused: Int
     public let scanDone: Int?
     public let scanGaps: [String: Int]?
-    private static let categories = ["zero_volume":"31 分钟窗口含零量分钟", "incomplete":"31 分钟输入不足或未确认",
+    private static let categories = ["spec":"两端合约规格不符","zero_volume":"31 分钟窗口含零量分钟", "incomplete":"31 分钟输入不足或未确认",
       "discontinuous":"时间缺口", "clock":"时钟或迟到", "transport":"连接中断",
       "rate_limit":"限频", "invalid":"输入异常"]
     public var gapSummary: String? {
@@ -238,13 +255,15 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
     public let generatedAt, receivedAt, targetStart, targetEnd: Int?
     public let side, probabilityUp, expectedReturnBps: String?
     public let reused: Bool?
+    public let featureSha256: String?
     public let gapReason, sizeReason, plannedQty: String?
     public let zeroMinutes, lastZeroAt: Int?
     public let modelDomain, reason: String?
     public var explanation: String? {
       if gapReason == "zero_volume", let zeroMinutes, (1...31).contains(zeroMinutes),
         let lastZeroAt, lastZeroAt > 0, lastZeroAt <= assessedAt {
-        return "模拟行情 vol · 31 分钟内 \(zeroMinutes) 根零量 · 最近北京 " + DemoSessionStatus.beijingTime(lastZeroAt)
+        let source = featureSha256 == nil ? "模拟行情" : "匿名公开行情"
+        return source + " vol · 31 分钟内 \(zeroMinutes) 根零量 · 最近北京 " + DemoSessionStatus.beijingTime(lastZeroAt)
       }
       if let sizeReason, let plannedQty, Double(plannedQty) != nil,
          let cause = DemoSessionStatus.sizeReasons[sizeReason] {
@@ -489,6 +508,12 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
     if let portfolio {
       guard portfolio.limit == (strategy?.capacity ?? 3), threeMinute == true, portfolio.valid, account != nil else { throw ClientError.mismatch }
     }
+    if let featureSha256, threeMinute != true || featureSha256 != Self.publicContract { throw ClientError.mismatch }
+    if let reviewSha256 {
+      guard threeMinute == true, reviewSha256 == Self.reviewContract,
+        portfolio?.items.allSatisfy({ (0...9).contains($0.extensions ?? 0) }) != false
+      else { throw ClientError.mismatch }
+    }
     if let notionalPercent, !Self.percentages.contains(notionalPercent) { throw ClientError.mismatch }
     if (notionalPercent ?? 0) > 0 && (threeMinute != true || sizingSha256 != Self.sizingContract) { throw ClientError.mismatch }
     if let recoveryChecks, (threeMinute != true || verified || !(0...1).contains(recoveryChecks)) { throw ClientError.mismatch }
@@ -695,6 +720,7 @@ public enum DemoSessionFault: Error, Sendable, Equatable {
 public enum DemoSessionRequest: Sendable {
   case configure(DemoSessionInput)
   case catalog(RunStrategy)
+  case configuredThree(RunStrategy?, Int, Bool, Bool)
   case sized(RunStrategy?, Int)
   case verify, delete, start, monitor, experiment, three, pause, end
 
@@ -705,19 +731,27 @@ public enum DemoSessionRequest: Sendable {
       var confirmed: Bool?
       var revision, contract: String?
       var strategyId, strategyVersion, strategySha256: String?
-      var sizingSha256: String?
+      var sizingSha256, reviewSha256, featureSha256: String?
       var strategyLimit, notionalPercent: Int?
     }
     var body: Body
     var request = self
     var target: Int?
-    if case .sized(let strategy, let percent) = self {
+    var renew = false
+    var usePublic = false
+    if case .configuredThree(let strategy, let percent, let hold, let market) = self {
+      guard DemoSessionStatus.percentages.contains(percent) else { throw ClientError.mismatch }
+      renew = hold
+      usePublic = market
+      if percent > 0 { target = percent }
+      request = strategy.map { .catalog($0) } ?? .three
+    } else if case .sized(let strategy, let percent) = self {
       guard percent > 0, DemoSessionStatus.percentages.contains(percent) else { throw ClientError.mismatch }
       target = percent
       request = strategy.map { .catalog($0) } ?? .three
     }
     switch request {
-    case .sized: throw ClientError.mismatch
+    case .sized, .configuredThree: throw ClientError.mismatch
     case .configure(let input):
       guard input.issue == nil else { throw ClientError.mismatch }
       body = Body(
@@ -749,6 +783,8 @@ public enum DemoSessionRequest: Sendable {
     case .end: body = Body(op: "demoEnd", confirmed: true)
     }
     if target != nil { body.sizingSha256 = DemoSessionStatus.sizingContract }
+    if usePublic { body.featureSha256 = DemoSessionStatus.publicContract }
+    if renew { body.reviewSha256 = DemoSessionStatus.reviewContract }
     body.notionalPercent = target
     if body.op != "demoPause" { body.revision = revision }
     var data = try JSONEncoder().encode(body)
@@ -786,6 +822,8 @@ public struct DemoSessionControls: Sendable {
     fileprivate let at: Int
     fileprivate let status: DemoSessionStatus
     public let strategy: RunStrategy?
+    public let publicInput: Bool
+    public let rolling: Bool
     public let notionalPercent: Int
     public var budget: String { status.targetSummary(notionalPercent, slots: strategy?.capacity ?? 3) }
     public var exitsOnly: Bool { status.resumeExits == true }
@@ -812,15 +850,24 @@ public struct DemoSessionControls: Sendable {
     didSet { if oldValue != mode { cancel() } }
   }
   public var useCatalog = false { didSet { if oldValue != useCatalog { cancel() } } }
+  public var publicInput = false { didSet { if oldValue != publicInput { cancel() } } }
+  public var rolling = true { didSet { if oldValue != rolling { cancel() } } }
   public var notionalPercent = 0 { didSet { if oldValue != notionalPercent { cancel() } } }
-  public var positionLimit = 1 { didSet { if oldValue != positionLimit { cancel() } } }
-  public var nextStrategy: RunStrategy? {
-    didSet {
-      if oldValue != nextStrategy {
-        positionLimit = 1
-        cancel()
-      }
+  // 目录刷新可能短暂返回 nil。按完整规则摘要保留草稿，不能把库条目的默认 1 写回用户选择。
+  private var limits: [String: Int] = [:]
+  public var positionLimit: Int {
+    get {
+      guard let pick = nextStrategy else { return 1 }
+      return limits[pick.digest] ?? (pick.rule.five ? 5 : 1)
     }
+    set {
+      guard let pick = nextStrategy, newValue != positionLimit else { return }
+      limits[pick.digest] = newValue
+      cancel()
+    }
+  }
+  public var nextStrategy: RunStrategy? {
+    didSet { if oldValue != nextStrategy { cancel() } }
   }
   private var selectedPlan: RunStrategy? { nextStrategy?.selecting(positionLimit) }
   public var selected: Bool {
@@ -895,7 +942,9 @@ public struct DemoSessionControls: Sendable {
     let pick = status.startedAt != nil ? status.strategy : (useCatalog ? selectedPlan : nil)
     let target = status.startedAt == nil ? notionalPercent : (status.notionalPercent ?? 0)
     confirming = Confirmation(action: action, at: now, status: status,
-      strategy: action == .three && status.resumeExits != true ? pick : nil, notionalPercent: target)
+      strategy: action == .three && status.resumeExits != true ? pick : nil,
+      publicInput: status.startedAt == nil ? publicInput : status.featureSha256 != nil,
+      rolling: status.startedAt == nil ? rolling : status.reviewSha256 != nil, notionalPercent: target)
     approvalID = confirming?.id
   }
 
@@ -908,6 +957,8 @@ public struct DemoSessionControls: Sendable {
     guard let status, now >= proposal.at, now - proposal.at < 60_000,
       status.sessionId == proposal.status.sessionId, status.state == proposal.status.state,
       status.revision == proposal.status.revision, status.resumeExits == proposal.status.resumeExits,
+      status.featureSha256 == proposal.status.featureSha256,
+      status.reviewSha256 == proposal.status.reviewSha256,
       status.strategy == proposal.status.strategy, status.notionalPercent == proposal.status.notionalPercent,
       status.source == proposal.status.source, status.verifiedAt == proposal.status.verifiedAt,
       allows(proposal.action, at: now, modelReady: modelReady)
@@ -916,6 +967,9 @@ public struct DemoSessionControls: Sendable {
     case .monitor: return .monitor
     case .three:
       submittedRevision = status.revision
+      if (proposal.rolling || proposal.publicInput) && !proposal.exitsOnly {
+        return .configuredThree(proposal.strategy, proposal.notionalPercent, proposal.rolling, proposal.publicInput)
+      }
       if proposal.notionalPercent > 0 && !proposal.exitsOnly { return .sized(proposal.strategy, proposal.notionalPercent) }
       if let pick = proposal.strategy { return .catalog(pick) }
       return .three

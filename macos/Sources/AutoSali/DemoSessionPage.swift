@@ -212,6 +212,7 @@
             actions
           }
         }
+        DemoDayExport(load: { try await Client().demoObserve($0) })
         if let status, status.finishing == true || status.state == .finishing {
           VStack(alignment: .leading, spacing: 5) {
             Label(status.finishSummary, systemImage: "clock.arrow.circlepath").font(.headline)
@@ -258,6 +259,14 @@
           || (action == .three && status?.canPause != true && status?.experiment != true)
         {
           if status?.state != .running && status?.startedAt == nil {
+            Toggle("用 OKX 匿名公开行情预测 · 实验", isOn: $model.demo.publicInput)
+              .accessibilityIdentifier("demo.publicInput")
+            Text(model.demo.publicInput ? "仅匿名读取同合约已收盘分钟线。偏离模拟标记价超过 20 基点不新增，断流不换源。委托、深度和回执仍限官方模拟盘。" : "预测与执行均使用 OKX 模拟盘。稀疏合约可能缺少有效分钟线。")
+              .font(.callout).foregroundStyle(.secondary)
+            Toggle("连续持仓 · 每 180 秒复评", isOn: $model.demo.rolling)
+              .accessibilityIdentifier("demo.rolling")
+            Text(model.demo.rolling ? "新信号同向且风险、盘口与保护合格才续持，不加仓。最多 10 个窗口，约 30 分钟。" : "每个预测窗口到期只减仓退出。")
+              .font(.callout).foregroundStyle(.secondary)
             budgetPicker
             Toggle(
               "使用策略库 · " + (model.demo.nextStrategy?.label ?? "请先在策略中心选择"),
@@ -280,6 +289,7 @@
                     }
                   }.pickerStyle(.segmented).frame(maxWidth: 360)
                     .accessibilityIdentifier("strategy.limit")
+                  Text("确认后本场最多 \(model.demo.positionLimit) 币 · 切换策略后请核对各自上限").bold()
                   Text("逐币核验，名义总额和保证金各限 USDT 权益 25%。未证明优势，可保持空仓。")
                     .font(.callout).foregroundStyle(.secondary)
                 } else {
@@ -565,12 +575,19 @@
         } else {
           rule = "组合 v3 · 上涨概率至少 55% 且预计收益为正做多，至多 45% 且收益为负做空，否则空仓。最多三个币种，可同时持有不同币的多仓和空仓"
         }
+        let feed = proposal.publicInput
+          ? "预测和标签使用匿名公开成交线。只读，不连真实账户。模拟标记价偏离参考价超过 20 基点时不新增。"
+          : "预测和标签使用官方模拟行情。"
+        let review = proposal.rolling
+          ? "每 180 秒按原策略复评，同向且风险、费用、盘口与保护合格才续持，最多十个窗口。反向、缺数或超时只减仓退出，核实平仓后再等新信号。"
+          : "目标到期只减仓退出。"
         title = "确认启动三分钟模拟探索？"
         detail = """
           仅限本人 OKX 官方模拟盘虚拟资金。ProvMO 0.1 的 180 秒实验头仅提供预测，本次授权以下规则。
           立即读取 31 根完整分钟线，每 180 秒评估一次。目标从最近收盘整分钟起算 180 秒，中途启动时剩余时间更短。
+          \(feed) 按模拟盘口最多 100 档、入场限价 5 基点和退出侧 20 基点核对深度。
           分批扫描合格 USDT 永续。BTC、ETH 为原域，其他币种未经验证，同意用外推结果尝试模拟交易。10 bp 费用对照，预计收益可能低于成本，尚未证明优势。
-          \(rule)。名义总额与保证金预占各限权益的 25%，多空不抵扣。\(proposal.budget)。逐仓 IOC，沿用 1–10 倍杠杆，不加仓。约 1% 本机止损和约 2% 模拟盘兜底，目标到期只减仓。暂停或断网须自行核对余仓。
+          \(rule)。名义总额与保证金预占各限权益的 25%，多空不抵扣。\(proposal.budget)。逐仓 IOC，沿用 1–10 倍杠杆，不加仓。约 1% 本机止损和约 2% 模拟盘兜底。\(review)暂停或断网须自行核对余仓。
           我确认本人非商业使用，所在地区和数据用途获准，同意独立记录研究反馈，不自动上传。
           """
         button = "确认含外推的全市场探索"

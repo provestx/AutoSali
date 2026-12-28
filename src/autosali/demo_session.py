@@ -21,6 +21,7 @@ from . import demo_assessment as assessment
 from . import demo_experiment as xp
 from . import demo_fault as fault
 from . import demo_portfolio as portfolio
+from . import demo_review as review
 from . import demo_scan as market
 from . import demo_session_a13 as a13
 from . import demo_three as three
@@ -260,6 +261,10 @@ class DemoSession:
         for data in events:
             item = dict(data)
             if self._view.get("threeMinute"):
+                if self._state.get("featureSha256") == three.PUBLIC:
+                    item["featureSha256"] = three.PUBLIC
+                if self._state.get("reviewSha256") == exploration.REVIEW:
+                    item["reviewSha256"] = exploration.REVIEW
                 item["notionalPercent"] = self._state.get("notionalPercent", 0)
                 if item["notionalPercent"]:
                     item["sizingSha256"] = exploration.SIZING
@@ -268,6 +273,9 @@ class DemoSession:
                 if "experimentSha256" in item:
                     item["experimentSha256"] = exploration.execution(self._strategy)
                 if item["kind"] == "session":
+                    item["requestedLimit"] = self._state["strategyRecord"]["strategy"].get(
+                        "strategyLimit", 1
+                    )
                     item["ruleVersion"] = exploration.NAMES[exploration.execution(self._strategy)]
             if self._view.get("unifiedBuild") and (
                 item["kind"] == "session" or "modelSha256" in item
@@ -554,10 +562,34 @@ class DemoSession:
             resume_record=previous,
         )
 
-    def three_minute(self, cancelled, *, identity=None, target_percent=0):
+    def three_minute(
+        self, cancelled, *, identity=None, target_percent=0, rolling=False, public_input=False
+    ):
         with self._lock:
             binding = self._binding
             resume = self.snapshot()["resumeExits"]
+            feature = three.PUBLIC if public_input else None
+            if (
+                type(public_input) is not bool
+                or (resume and public_input)
+                or (
+                    not resume
+                    and self._view.get("startedAt")
+                    and self._state.get("featureSha256") != feature
+                )
+            ):
+                raise Rejected("原场次行情来源不可更换")
+            policy = exploration.REVIEW if rolling else None
+            if (
+                type(rolling) is not bool
+                or (resume and rolling)
+                or (
+                    not resume
+                    and self._view.get("startedAt")
+                    and self._state.get("reviewSha256") != policy
+                )
+            ):
+                raise Rejected("续持规则与原场次不符")
             if not self.snapshot()["canThree"] or cancelled.is_set():
                 raise Rejected("三分钟模拟实验启动条件不符")
             self._journal.check()
@@ -580,8 +612,12 @@ class DemoSession:
             ):
                 raise Rejected("本场名义预算不匹配")
             frozen = self._strategy if resume else self._freeze(identity)
+            if not resume and frozen and frozen.identity != identity:
+                raise Rejected("所选策略身份或席位与核实结果不符")
             proof = (
-                binding.api.start(strategy=frozen, target_percent=target_percent)
+                binding.api.start(
+                    strategy=frozen, target_percent=target_percent, public_input=public_input
+                )
                 if not resume
                 else binding.api.start(strategy=frozen)
             )
@@ -598,6 +634,9 @@ class DemoSession:
                 self._view.update(startedAt=now_ms(), series=[], decisions=[])
             self._strategy = frozen
             if not resume:
+                self._journal.feature = feature
+                self._state["featureSha256"] = self._view["featureSha256"] = feature
+                self._state["reviewSha256"] = self._view["reviewSha256"] = policy
                 self._state["notionalPercent"] = target_percent
                 self._view["notionalPercent"] = target_percent
                 if target_percent:
@@ -695,8 +734,27 @@ class DemoSession:
         scan = self._scan
         rows, events, qualified = [], [], []
         started = now_ms()
-        while not scan.done and scan.queue and active() and len(rows) < market.BATCH:
-            stamp = now_ms()
+        batch = market.BATCH
+        if api.features and not scan.waiting and scan.queue and not scan.done and active():
+            from itertools import islice
+
+            from .okx.features import BATCH
+
+            batch = BATCH
+            anchor = started // three.BAR * three.BAR
+            if started - anchor > three.BAR - 2200 and started - scan.at < market.WINDOW_MS:
+                self._view.update(threeScan=scan.counts())
+                return
+            symbols = [
+                x
+                for x in islice(scan.queue, batch)
+                if scan.recent.get(x, {}).get("targetEnd", 0) <= anchor
+            ]
+            if symbols and started - scan.at < market.WINDOW_MS:
+                api.features.prepare(symbols, anchor)
+        # 已核实上笔终态后先检查同轮候选，避免后续行情请求耗尽有效入场窗口。
+        while not scan.waiting and not scan.done and scan.queue and active() and len(rows) < batch:
+            stamp = started if api.features else now_ms()
             if stamp - scan.at >= market.WINDOW_MS or stamp - started >= market.SLICE_MS:
                 break
             symbol = scan.queue.popleft()
@@ -809,7 +867,11 @@ class DemoSession:
                 {
                     "kind": "risk",
                     "reason": reason,
-                    **{k: row[k] for k in ("targetQty", "plannedQty", "sizeReason") if k in row},
+                    **{
+                        k: row[k]
+                        for k in ("targetQty", "plannedQty", "sizeReason", "sizeCaps")
+                        if k in row
+                    },
                     "instId": symbol,
                     "decisionId": row["decisionId"],
                     "scanAt": scan.at,
@@ -897,6 +959,7 @@ class DemoSession:
             quote_ms=quote,
             exitBlocked=False,
             cooldown=now_ms() + three.STEP,
+            leverage=order.leverage,
             face=amount(order.signal.instrument.contract_value),
             reserve=pending["reserve"],
             direction=entry["side"],
@@ -1217,6 +1280,16 @@ class DemoSession:
                     from .strategies.portfolio import checked_entry
 
                     contract = restored.pop("runContract")
+                    if restored.get("featureSha256") not in (None, three.PUBLIC) or restored.get(
+                        "featureSha256"
+                    ) != self._state.get("featureSha256"):
+                        raise Rejected("原行情来源未核实")
+                    self._journal.feature = restored.get("featureSha256")
+                    if restored.get("reviewSha256") not in (
+                        None,
+                        exploration.REVIEW,
+                    ) or restored.get("reviewSha256") != self._state.get("reviewSha256"):
+                        raise Rejected("原续持授权无法核对")
                     saved = restored.get("notionalPercent", 0)
                     if (
                         type(saved) is not int
@@ -1248,6 +1321,8 @@ class DemoSession:
                     self._state.pop("strategyRecord", None)
                     self._state.pop("notionalPercent", None)
                     self._state.pop("sizingSha256", None)
+                    self._state.pop("featureSha256", None)
+                    self._state.pop("reviewSha256", None)
                 self._view = {
                     **self._view,
                     "model": None if binding.executor else model,
@@ -1879,6 +1954,8 @@ class DemoSession:
                 and self._binding.api._target_percent != self._state.get("notionalPercent", 0)
             )
             or self._binding.api._unknown
+            or self._view.get("featureSha256") != self._state.get("featureSha256")
+            or self._view.get("reviewSha256") != self._state.get("reviewSha256")
             or self._state.get("strategyRecord")
             != (
                 {
@@ -1945,10 +2022,14 @@ class DemoSession:
         recovering = bool(self._recovery)
         if recovering and not self._confirm_read(account):
             return self.snapshot()
+        reviews = []
         for symbol in sorted(book):
             try:
                 self._stage = "protect"
-                self._portfolio_leg(symbol, portfolio.scoped(account, symbol), evidence.get(symbol))
+                if self._portfolio_leg(
+                    symbol, portfolio.scoped(account, symbol), evidence.get(symbol)
+                ):
+                    reviews.append(symbol)
             except LostControl:
                 raise
             except INVALID_DATA as exc:
@@ -1966,6 +2047,8 @@ class DemoSession:
                 # 局部未知时保留预占，不能据此推定空仓或重复执行。
                 self._leg_issue(symbol, "本币回执、余仓或保护待核实，禁止重发。")
 
+        if reviews:
+            self._review_positions(account, reviews, recovering)
         self._account(account)
         book = self._state.get("book", {})
         if self._state.get("finishing"):
@@ -1980,6 +2063,95 @@ class DemoSession:
             account, self._state.get("book", {}), self._now(), limit=self._capacity
         )
         return self.snapshot()
+
+    def _review_positions(self, account, symbols, recovering):
+        # 先处理触发保护的仓位，再核对组合。多币同轮共用一次账户基准，不因排在前面的币退出而误判余仓。
+        self._stage = "protect"
+        book = self._state["book"]
+        permitted = not (self._review or self._state["pending"] or self._binding.api._unknown)
+        try:
+            exposure = portfolio.validate(
+                account, book, self._now(), limit=self._capacity, reconciling=True
+            )
+            portfolio.budget(account.balance, exposure, portfolio.Exposure())
+        except Rejected:
+            permitted = False
+        model = None
+        if permitted and not recovering and not self._closing.is_set():
+            try:
+                model = three.load(self._home or data_home())
+            except INVALID_DATA as exc:
+                self._fault(exc, "model")
+        recent, due = self._journal.three_history(now_ms())
+        for symbol in symbols:
+            if not self._active.is_set():
+                return
+            self._check()
+            leg = book[symbol]
+            held = leg["holding"]
+            facts, events = {}, []
+            if self._closing.is_set():
+                code = "finish"
+            elif recovering:
+                code = "recovery"
+            elif not permitted or self._review or self._binding.api._unknown:
+                code = "risk"
+            else:
+                code, facts, events = review.decision(
+                    self._binding.api,
+                    model,
+                    leg,
+                    self._strategy,
+                    recent.get(symbol),
+                    due.get(symbol, ()),
+                    self._binding.fixture,
+                    self._fault,
+                )
+            if not self._active.is_set():
+                return
+            if self._closing.is_set():
+                code = "finish"
+            if (
+                code == "renew"
+                and not held["exitAt"] <= self._now() < held["exitAt"] + review.GRACE
+            ):
+                code = "stale"
+            next_at = held["exitAt"] + three.STEP if code == "renew" else None
+            stamp = now_ms()
+            count = leg.get("extensions", 0) + int(code == "renew")
+            event = dict(
+                kind="risk",
+                instId=symbol,
+                decisionId=held["decisionId"],
+                reviewCode=code,
+                previousExitAt=held["exitAt"],
+                nextReviewAt=next_at,
+                reviewedAt=stamp,
+                firstOpenedAt=held["openedAt"],
+                extensions=count,
+                reason=review.REASONS[code],
+                **facts,
+            )
+            if events:
+                events[0]["reason"] = (
+                    review.REASONS[code] if "probabilityUp" in events[0] else events[0]["reason"]
+                )
+                if self._scan and "probabilityUp" in events[0]:
+                    self._scan.recent[symbol] = events[0]
+                    self._scan.due.pop(symbol, None)
+            if next_at:
+                self._save(
+                    *events,
+                    event,
+                    leg=symbol,
+                    holding={**held, "exitAt": next_at},
+                    extensions=count,
+                    reviewedAt=stamp,
+                )
+                self._view["experimentStatus"] = symbol + " · " + event["reason"]
+            else:
+                self._save(*events, event)
+                self._close_leg(symbol, portfolio.scoped(account, symbol), held, event["reason"])
 
     def _leg_issue(self, symbol, reason):
         self._review = True
@@ -2063,6 +2235,18 @@ class DemoSession:
             return
         stopped = pos.net * (pos.mark - number(holding["normal"], positive=True)) <= 0
         expired = now >= holding["exitAt"]
+        if (
+            covered
+            and not stopped
+            and expired
+            and self._active.is_set()
+            and self._binding.executor
+            and self._state.get("reviewSha256") == exploration.REVIEW
+            and self._view.get("reviewSha256") == exploration.REVIEW
+            and not self._closing.is_set()
+            and holding["clOrdId"] not in self._original_legs
+        ):
+            return True
         if covered and not stopped and not expired:
             if leg.get("issue"):
                 self._save(leg=symbol, issue=None)
@@ -2071,10 +2255,19 @@ class DemoSession:
             self._leg_issue(symbol, "本币需要退出，须确认恢复收尾或自行核实。")
             return
         reason = (
-            "本币目标到期，仅退出实际余仓。"
-            if expired
-            else ("本币触及本机保护价，仅退出实际余仓。" if stopped else PROTECTION_ERROR)
+            PROTECTION_ERROR
+            if not covered
+            else (
+                "本币触及本机保护价，仅退出实际余仓。"
+                if stopped
+                else "本币目标到期，仅退出实际余仓。"
+            )
         )
+        self._close_leg(symbol, account, holding, reason)
+
+    def _close_leg(self, symbol, account, holding, reason):
+        now = self._now()
+        pos = account.positions[symbol]
         close = intent(
             reduce_only(holding, account, now),
             holding["decisionId"],
@@ -2091,6 +2284,7 @@ class DemoSession:
                 "decisionId": holding["decisionId"],
             },
             exitBlocked=True,
+            **({"cooldown": now_ms() + three.BAR} if self._state.get("reviewSha256") else {}),
             quantity=close["body"]["sz"],
             filled="0",
         )

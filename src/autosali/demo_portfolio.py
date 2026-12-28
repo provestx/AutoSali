@@ -160,6 +160,9 @@ def summary(account, book, now, *, limit=MAX_COINS):
             {
                 "instId": symbol,
                 "exitAt": reference["exitAt"],
+                "extensions": leg.get("extensions", 0),
+                "reviewedAt": leg.get("reviewedAt"),
+                "firstOpenedAt": held["openedAt"] if held and "openedAt" in held else None,
                 "covered": covered,
                 "normalPx": reference["normal"],
                 "backupPx": held["backup"]
@@ -178,7 +181,11 @@ def summary(account, book, now, *, limit=MAX_COINS):
                 "quantity": pending["body"]["sz"] if pending else leg["quantity"],
                 "filled": pending["accFillSz"] if pending else leg["filled"],
                 "direction": leg["direction"],
-                **{k: leg[k] for k in ("targetQty", "plannedQty", "sizeReason") if k in leg},
+                **{
+                    k: leg[k]
+                    for k in ("targetQty", "plannedQty", "sizeReason", "sizeCaps")
+                    if k in leg
+                },
             }
         )
     eq = account.balance.equity
@@ -189,7 +196,29 @@ def summary(account, book, now, *, limit=MAX_COINS):
         ready = False
     else:
         ready = True
+    # 只有短时间内已明确受理的回执可以显示为常规核验，未知和失效保护不得降级。
+    pending = [leg["pending"] for leg in book.values() if leg.get("pending")]
+    checking = (
+        bool(pending)
+        and set(account.positions) <= set(book)
+        and not account.orders
+        and len(account.stops) == sum(i["covered"] for i in items)
+        and all(
+            row["state"] == "accepted"
+            and type(row.get("submittedAt")) is int
+            and -1000 <= now - row["submittedAt"] < 15_000
+            for row in pending
+        )
+        and all(
+            not book[i["instId"]].get("issue")
+            and (
+                i["covered"] or (i["report"] == "accepted" and not book[i["instId"]].get("holding"))
+            )
+            for i in items
+        )
+    )
     return {
+        "checkingReceipt": checking,
         "items": items,
         "limit": limit,
         "riskNormal": amount(total.normal),

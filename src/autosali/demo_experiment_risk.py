@@ -1,6 +1,6 @@
 """日频固定 BTC，三分钟探索按本人确认的名义预算逐币限额。按模拟专户实测费率、合约和杠杆复核。"""
 
-from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
+from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal, localcontext
 from uuid import uuid4
 
 from .demo_experiment import SYMBOL
@@ -12,13 +12,14 @@ from .okx.products import catalog, intersection
 from .okx.reviews import quarantined
 from .okx.wire import Endpoint, Rejected, number, objects, single, timestamp
 from .risk.portfolio import Exposure, StudyLimits, Terms, allocate
-from .risk.sizing import floor_lot
+from .risk.sizing import floor_lot, per_contract, risk_units
 
 TARGETS = (0, 5, 10, 15, 20, 25)
 SIZE_REASONS = (
     "budget",
     "exposure",
     "depth",
+    "exitDepth",
     "tier",
     "exchange",
     "available",
@@ -93,41 +94,94 @@ def _spec(reader, symbol, sized):
     return product, int(lever), mmr, fee, caps
 
 
-def _quote(reader, product, direction):
+LEVELS = 100
+IOC = D(".0005")
+EXIT_SLIP = D(".002")
+
+
+def _limit(edge, direction, tick):
+    # 买入价向下、卖出价向上取整，盘口筛选和实际委托共用同一限价。
+    mode = ROUND_FLOOR if direction == Side.LONG else ROUND_CEILING
+    with localcontext() as ctx:
+        ctx.prec = 80
+        return (edge * (1 + direction * IOC) / tick).to_integral_value(rounding=mode) * tick
+
+
+def _levels(rows, sign, product, count):
+    if not isinstance(rows, list) or not 1 <= len(rows) <= count:
+        raise Rejected(STALE)
+    levels = []
+    for row in rows:
+        if not isinstance(row, list) or len(row) != 4:
+            raise Rejected(STALE)
+        px, qty = (number(value, positive=True) for value in row[:2])
+        if count > 1 and (
+            row[2] != "0"
+            or not isinstance(row[3], str)
+            or not row[3].isascii()
+            or not row[3].isdigit()
+            or not 1 <= len(row[3]) <= 16
+            or int(row[3]) <= 0
+            or qty % product.lot
+            or (levels and sign * (px - levels[-1][0]) <= 0)
+        ):
+            raise Rejected(STALE)
+        if px % product.tick:
+            raise Rejected(STALE)
+        levels.append((px, qty))
+    return levels
+
+
+def _quote(reader, product, direction, *, daily=False, depths=None):
+    # 仅经固定模拟适配器按单一 instId 请求。OKX books 正常可不回显 instId。
     symbol = product.symbol
+    if not isinstance(direction, Side) or min(product.tick, product.lot, product.minimum) <= 0:
+        raise Rejected(STALE)
+    count = 1 if daily else LEVELS
     marked = single(reader.get(Endpoint.MARK, instType="SWAP", instId=symbol))
-    book = single(reader.get(Endpoint.BOOK, instId=symbol, sz="1"))
+    book = single(reader.get(Endpoint.BOOK, instId=symbol, sz=str(count)))
     at = reader.server_ms()
     first, last = sorted(timestamp(row.get("ts")) for row in (marked, book))
     if (
         marked.get("instId") != symbol
         or marked.get("instType") != "SWAP"
+        or book.get("instId", symbol) != symbol
+        or book.get("instType", "SWAP") != "SWAP"
         or not 0 <= at - last <= at - first < QUOTE_MS
     ):
         raise Rejected(STALE)
     mark = number(marked.get("markPx"), positive=True)
-
-    def top(key):
-        rows = book.get(key)
+    with localcontext() as ctx:
+        ctx.prec = 80
+        bids = _levels(book.get("bids"), -1, product, count)
+        asks = _levels(book.get("asks"), 1, product, count)
+        bid, ask = bids[0][0], asks[0][0]
         if (
-            not isinstance(rows, list)
-            or len(rows) != 1
-            or not isinstance(rows[0], list)
-            or len(rows[0]) != 4
+            bid >= ask
+            or ask - bid > mark * D(".001")
+            or max(abs(bid - mark), abs(ask - mark)) > mark * D(".002")
         ):
             raise Rejected(STALE)
-        return number(rows[0][0], positive=True), number(rows[0][1], positive=True)
-
-    (bid, bsize), (ask, asize) = top("bids"), top("asks")
-    if (
-        bid >= ask
-        or ask - bid > mark * D(".001")
-        or max(abs(bid - mark), abs(ask - mark)) > mark * D(".002")
-        or any(px % product.tick for px in (bid, ask))
-        or (asize if direction == Side.LONG else bsize) < product.minimum
-    ):
-        raise Rejected(STALE)
-    return mark, ask if direction == Side.LONG else bid, first, min(asize, bsize)
+        take, reverse = (asks, bids) if direction == Side.LONG else (bids, asks)
+        edge = take[0][0]
+        if daily:
+            if take[0][1] < product.minimum:
+                raise Rejected(STALE)
+            depth = take[0][1]
+        else:
+            limit = _limit(edge, direction, product.tick)
+            depth = sum(q for px, q in take if direction * (px - limit) <= 0)
+            # 反向侧用于检验当前退出流动性，不是成交承诺。保留原保护滑点
+            # 预算，同时限制相对标记价的偏离，不用反侧第一档替代入场量。
+            exit_depth = sum(
+                q
+                for px, q in reverse
+                if abs(px - reverse[0][0]) <= reverse[0][0] * EXIT_SLIP
+                and abs(px - mark) <= mark * EXIT_SLIP
+            )
+            if depths is not None:
+                depths.update(depth=depth, exitDepth=exit_depth)
+    return mark, edge, first, depth, (ask - bid) * 10000 / mark
 
 
 def proposal(
@@ -157,15 +211,19 @@ def proposal(
         raise Rejected(UNSAFE)
     direction = SIDES[side]
     product, leverage, mmr, fee, caps = _spec(reader, symbol, target_percent)
-    mark, edge, quote, depth = _quote(reader, product, direction)
+    depths = {}
+    mark, edge, quote, _, _ = _quote(
+        reader, product, direction, daily=reference is None, depths=depths
+    )
+    if reference is not None and not target_percent and min(depths.values()) < product.minimum:
+        raise Rejected(STALE)
 
     def rounded(price, up):
         return (price / product.tick).to_integral_value(
             rounding=ROUND_CEILING if up else ROUND_FLOOR
         ) * product.tick
 
-    # 买卖双方仅容忍一档小偏差。价格向有利方向取整，保护向靠近当前标记价取整。
-    price = rounded(edge * (1 + direction * D(".0005")), direction == Side.SHORT)
+    price = _limit(edge, direction, product.tick)
     # 探索仍限制双边费率和相对预测基准的价格漂移。10 基点另作冻结对照。
     if reference is not None and fee > D(".0005"):
         raise Rejected("单侧费率超过五基点，未提交。")
@@ -185,7 +243,7 @@ def proposal(
         funds.available,
         mark,
         risk_fee,
-        price * D(".002"),
+        price * EXIT_SLIP,
         max(mark * D(".02"), abs(edge - mark) * 3),
         {leverage: liquidation},
     )
@@ -198,10 +256,23 @@ def proposal(
         unit = max(mark, price) * product.contract_value
         margin = unit * (D(1) / leverage + risk_fee)
         desired = target_usdt / slots / unit
+        # 两套风险预算与 allocate 使用同一公式；最终仍由 allocate 复核。
+        risk = risk_units(
+            funds.equity,
+            held.normal,
+            held.backup,
+            *(
+                per_contract(product, direction, price, stop, risk_fee, terms.slippage)
+                for stop in (normal, backup)
+            ),
+            product.lot,
+            product.minimum,
+        )
         caps.update(
             budget=desired,
             exposure=(target_usdt - held.notional) / unit,
-            depth=depth,
+            **depths,
+            risk=risk,
             available=(funds.available - funds.equity * LIMITS.reserve_rate) / margin,
             margin=min(funds.equity * GROSS / slots, funds.equity * GROSS - held.margin) / margin,
         )
@@ -214,6 +285,7 @@ def proposal(
                 targetQty=format(floor_lot(desired, product.lot), "f"),
                 sizeReason=reason,
                 plannedQty="0",
+                sizeCaps={k: format(floor_lot(v, product.lot), "f") for k, v in caps.items()},
             )
         if requested < product.minimum:
             raise Rejected(UNSAFE)

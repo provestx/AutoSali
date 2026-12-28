@@ -192,7 +192,12 @@ def order_count(value):
 def _three(row, event, at, cutoff):
     symbol = event.get("instId") or check_symbol(row["instId"])
     kind = row["predictionKind"]
-    market_source = "fixture" if row["source"] == "fixture" else "okx_public_history_candles_1m"
+    public = row.get("featureSha256") == three.PUBLIC
+    market_source = (
+        "fixture"
+        if row["source"] == "fixture"
+        else (three.PUBLIC_SOURCE if public else "okx_public_history_candles_1m")
+    )
     contract = row.get("experimentSha256", exploration.OLD_CONTRACT)
     modern = contract in (exploration.V2_CONTRACT, exploration.CONTRACT, *exploration.CATALOGS)
     if (
@@ -210,7 +215,9 @@ def _three(row, event, at, cutoff):
         trainingEligible=False,
         modelExecutionEnabled=False,
         dataSource=market_source,
-        marketEnvironment="fixture" if row["source"] == "fixture" else "okx_demo",
+        marketEnvironment="fixture"
+        if row["source"] == "fixture"
+        else ("okx_public" if public else "okx_demo"),
         volumeField="vol",
         costBps=three.COST,
         barMs=three.BAR,
@@ -331,7 +338,47 @@ def record(conn, key, at, row, cutoff, through=None):
         "sessionId": stable_id("session", row["sessionId"]),
         "eventId": stable_id("event", row["sessionId"], key),
     }
+    from .. import demo_review
     from ..demo_experiment_risk import SIZE_REASONS, TARGETS
+
+    if "featureSha256" in row:
+        if row["featureSha256"] != three.PUBLIC:
+            raise Rejected("行情来源未核实")
+        event["featureSha256"] = three.PUBLIC
+        for field in ("faceValue", "featureTick", "featureLot", "demoTick", "demoLot"):
+            if row.get(field) is not None:
+                event[field] = amount(row, field, positive=True)
+    if "reviewSha256" in row:
+        if row["reviewSha256"] != exploration.REVIEW:
+            raise Rejected("续持契约异常")
+        event["reviewSha256"] = exploration.REVIEW
+    if "reviewCode" in row:
+        count = order_count(row.get("extensions"))
+        if (
+            kind != "risk"
+            or not event.get("reviewSha256")
+            or row["reviewCode"] not in demo_review.REASONS
+            or count is None
+            or count > demo_review.MAX_EXTENSIONS
+        ):
+            raise Rejected("续持记录未核实")
+        event.update(
+            instId=symbol,
+            reviewCode=row["reviewCode"],
+            extensions=count,
+            reviewId=stable_id("decision", row.get("reviewId")),
+            **{
+                k: time_ms(row.get(k))
+                for k in (
+                    "firstOpenedAt",
+                    "previousExitAt",
+                    "nextReviewAt",
+                    "reviewedAt",
+                    "holdQuoteAt",
+                )
+            },
+            **{k: amount(row, k) for k in ("holdFeeBps", "holdSpreadBps", "holdSlippageBps")},
+        )
 
     target = row.get("notionalPercent")
     if type(target) is int and target in TARGETS:
@@ -346,8 +393,14 @@ def record(conn, key, at, row, cutoff, through=None):
             targetQty=amount(row, "targetQty"),
             plannedQty=amount(row, "plannedQty"),
         )
+        if "sizeCaps" in row:
+            event["sizeCaps"] = {k: amount(row["sizeCaps"], k) for k in SIZE_REASONS if k != "lot"}
     if "strategySha256" in row:
         event.update(exploration.frozen_fields(exploration.from_fields(row)))
+        if kind == "session" and "requestedLimit" in row:
+            if order_count(row["requestedLimit"]) != event["strategyLimit"]:
+                raise Rejected("场次上限与授权不符")
+            event["requestedLimit"] = row["requestedLimit"]
     if kind in ("decision", "order", "fill"):
         event.update(
             a13Issues=demo_a13.issues(row),

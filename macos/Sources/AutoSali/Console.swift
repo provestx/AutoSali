@@ -51,7 +51,12 @@
       var connected = false
     }
     @Published private var backend = BackendState()
-    init() { backend.snapshot = archive }
+    private var monitor = OperationsLog.Monitor()
+    init() {
+      backend.snapshot = archive
+      OperationsLog.note(.application, .launch, .observed,
+        version: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String)
+    }
     var snapshot: Snapshot? { backend.snapshot }
     var connected: Bool { backend.connected }
     var demo: DemoSessionControls {
@@ -119,6 +124,8 @@
       demo.cancel()
       demo.fault = nil
       demoProgress = "正在提交到本机后台…"
+      let audit = OperationsLog.command(request)
+      OperationsLog.note(.session, audit, .started)
       Task {
         defer {
           busy = false
@@ -126,9 +133,12 @@
         }
         do {
           try await client.demoSession(request, revision: revision)
+          OperationsLog.note(.session, audit, .accepted)
         } catch let fault as DemoSessionFault {
+          OperationsLog.note(.session, audit, fault == .unknown ? .unknown : .failed)
           demo.fault = fault
         } catch {
+          OperationsLog.note(.session, audit, .unknown)
           demo.fault = .unknown
         }
         // 收到受理也不预判结果。让下一次快照核实验证、启动与结束状态。
@@ -139,6 +149,7 @@
     }
 
     private func receive(_ reply: Snapshot?) {
+      monitor.sample(reply)
       var next = backend
       if let reply { next.snapshot = reply }
       next.connected = reply != nil
@@ -171,7 +182,7 @@
         if notifications && connected { await notify("本机管理服务断开，请核查后台") }
         if prior != generation { return }
         if manual || connected { notice = "连接中断，已保留最近一次快照。后台操作已停用。" }
-        if connected || demo.status != nil { receive(nil) }
+        if connected || demo.status != nil { receive(nil) } else { monitor.sample(nil) }
         if pending != nil { pending = nil }
       }
     }

@@ -134,6 +134,13 @@ def describe(event, row, stamp):
             fact("持仓决策", "持有 · 不加仓")
         elif side == "空仓":
             fact("开仓决策", "未交易 · 不新增")
+    elif kind == "risk" and row.get("reviewCode"):
+        fact(
+            "执行",
+            "保持原仓和保护，不下新单"
+            if row["reviewCode"] == "renew"
+            else "退出意图，成交以回执为准",
+        )
     elif kind == "risk" and row.get("decisionId"):
         event["title"] = "执行复核"
     elif kind == "decision":

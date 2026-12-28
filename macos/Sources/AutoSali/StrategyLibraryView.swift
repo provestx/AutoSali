@@ -30,11 +30,16 @@
       busy = true
       failed = false
       notice = ""
+      let audit = OperationsAudit.Action(rawValue: request.op.rawValue) ?? .unknown
+      OperationsLog.note(.strategy, audit, .started)
       Task {
         defer { busy = false }
         do {
           let snapshot = try await client.run(request)
           state = snapshot
+          let selected = request.op == .select || request.op == .rollback
+          OperationsLog.note(.strategy, audit, .succeeded,
+            version: selected ? snapshot.choice?.rule.version : nil)
           switch request.op {
           case .check:
             notice =
@@ -44,6 +49,7 @@
           case .status: break
           }
         } catch {
+          OperationsLog.note(.strategy, audit, .failed)
           failed = true
           notice = (error as? ClientError)?.errorDescription ?? "策略库暂时不可用，请刷新后重试。"
         }
