@@ -573,10 +573,12 @@ def test_fault_readonly(pg_db, venues, clock, tmp_path, kind, status, code):
 
 
 @pytest.mark.postgres
-def test_pending_never_auto_resume(pg_db, venues, tmp_path):
+def test_unknown_pending_never_auto_resume(pg_db, venues, tmp_path):
     with closing(DemoSession(pg_db[0], KEYS, home=tmp_path)) as s:
         s.connect()
+        venues.unknown = BTC
         assert s.three_minute(Event())["pending"]
+        assert s._binding.api._unknown
         original = venues.transport.handler
 
         def fail(req):
@@ -2748,3 +2750,208 @@ def test_dynamic_slot(pg_db, venues, clock, tmp_path, multi_catalog, monkeypatch
         assert len(venues.posts) == 2 and not venues.positions
         assert sum(D(o["fee"]) for o in venues.executions.values()) == D("-.002")
         assert any("本币重入收益" in r.get("reason", "") for r in records(pg_db[0]))
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize(
+    "case",
+    [
+        "pending",
+        "timeout",
+        "closing",
+        "closing_pending",
+        "changed_after_retry",
+        "changed",
+        "risk",
+        "identity",
+        "pause",
+        "restart",
+        "long",
+        "long_finish",
+        "position_timeout",
+        "partial",
+        "repeated",
+    ],
+)
+def test_algo_read_recovery(pg_db, venues, clock, tmp_path, case):
+    venues.products = venues.products[:1]
+    old = venues.transport.handler
+    with closing(DemoSession(pg_db[0], KEYS, home=tmp_path)) as s:
+        s.connect()
+        session = s.three_minute(Event(), rolling=True)
+        sid = session["sessionId"]
+        api = s._binding.api
+        assert session["pending"]
+        pending = case not in ("timeout", "closing", "long_finish")
+        if not pending or case == "closing_pending":
+            s.tick()
+        if case == "closing_pending":
+            clock[0] += three.STEP
+            assert s.finish()["pending"] and len(venues.posts) == 2
+        count = len(venues.posts)
+        code = "51054" if case in ("timeout", "closing", "long_finish") else "51290"
+
+        def down(req):
+            if case == "position_timeout" and req.url.path.endswith("/account/positions"):
+                raise httpx.ReadTimeout("fixture")
+            if req.url.path.endswith("/trade/orders-algo-pending"):
+                return response([], code=code, msg="sensitive-fixture")
+            return old(req)
+
+        venues.transport.handler = down
+        closing_run = case in ("closing", "closing_pending", "long_finish")
+        for i in range(2):
+            view = s.finish() if case in ("closing", "long_finish") and i == 0 else s.tick()
+            assert not view["verified"] and not view["reviewRequired"] and api._write_hold
+            assert view["state"] == ("finishing" if closing_run else "running")
+            assert view["fault"]["faultPending"] == pending and view["fault"]["faultCount"] == i + 1
+            if case != "position_timeout":
+                assert (
+                    view["fault"]["faultEndpoint"] == "ALGOS" and view["fault"]["faultHTTP"] == 200
+                )
+                assert view["fault"]["faultCode"] == code
+                assert view["fault"]["faultKind"] == ("timeout" if code == "51054" else "network")
+            assert len(venues.posts) == count
+            clock[0] += 3000
+        if case in ("long", "long_finish"):
+            clock[0] += 91000
+            view = s.tick()
+            assert view["canRecover"] and not api._running and not view["verified"]
+            assert view["fault"]["faultCode"] == code
+            assert view["state"] == ("finishing" if closing_run else "blocked")
+            venues.transport.handler = old
+            assert s.tick()["canRecover"] and not api._running
+            with pytest.raises(Rejected):
+                s.recover()
+            v = s.recover(confirmed=True)
+        elif case == "pause":
+            s.pause()
+            venues.transport.handler = old
+            s.tick()
+            assert (
+                not api._running and not s.snapshot().get("canRecover") and len(venues.posts) == 1
+            )
+            with pytest.raises(Rejected):
+                s.recover(confirmed=True)
+            return
+        elif case == "restart":
+            s.close()
+            venues.transport.handler = old
+            with closing(DemoSession(pg_db[0], KEYS, home=tmp_path)) as resumed:
+                assert not resumed.connect().get("canRecover")
+                assert not resumed._active.is_set() and len(venues.posts) == 1
+            return
+        else:
+            venues.transport.handler = old
+            v = s.tick()
+        assert v["recoveryChecks"] == 1 and api._write_hold and len(venues.posts) == count
+        if case in ("repeated", "changed_after_retry"):
+            venues.transport.handler = down
+            assert s.tick()["recoveryChecks"] == 0
+            venues.transport.handler = old
+            if case == "changed_after_retry":
+                next(iter(venues.executions.values()))["fee"] = "-0.002"
+                v = s.tick()
+                assert not v["verified"] and not api._running and not v.get("canRecover")
+                assert len(venues.posts) == count
+                return
+            assert s.tick()["recoveryChecks"] == 1
+        if case == "partial":
+            venues.data["trade/fills"] = []
+            assert s.tick()["recoveryChecks"] == 0 and len(venues.posts) == 1
+            assert not s.snapshot()["verified"] and api._write_hold
+            return
+        if case == "changed":
+            next(iter(venues.executions.values()))["fee"] = "-0.002"
+        if case == "risk":
+            venues.protection.clear()
+        if case == "identity":
+            venues.data["account/config"] = [{}]
+        v = s.tick()
+        if case in ("identity", "risk", "changed"):
+            assert not v["verified"] and not api._running and not v.get("canRecover")
+            assert len(venues.posts) == count
+            return
+        if case == "closing_pending":
+            assert v["state"] == "ended" and not venues.positions
+        else:
+            assert v["state"] == ("finishing" if closing_run else "running") and v["verified"]
+            assert not api._write_hold and api._exits_only == closing_run
+            assert len(venues.protection) == 1 and v["portfolio"]["verified"]
+        assert v["sessionId"] == sid and not v["pending"] and v["fault"]["faultRecovered"]
+        assert len(venues.posts) == count
+        if case in ("closing", "long_finish"):
+            clock[0] += three.STEP
+            s.tick()
+            assert s.tick()["state"] == "ended"
+            assert len(venues.posts) == 2 and venues.posts[-1][1]["reduceOnly"]
+        rows = records(pg_db[0])
+        assert len([r for r in rows if r["kind"] == "fill"]) == len(venues.posts)
+        assert "sensitive-fixture" not in str(rows)
+
+
+@pytest.mark.postgres
+async def test_finder_confirm_read_recovery(pg_db, venues, clock, monkeypatch, tmp_path, keychain):
+    monkeypatch.setattr(
+        demo.DemoController, "_official", staticmethod(lambda v: v["source"] == "fixture")
+    )
+    monkeypatch.setattr(demo, "PERIOD", 0.1)
+    venues.products = venues.products[:1]
+    old = venues.transport.handler
+    async with socket(pg_db, tmp_path, monkeypatch) as request:
+
+        async def wait_for(predicate):
+            async with asyncio.timeout(8):
+                while True:
+                    view = (await request(op="snapshot"))["data"]["demo"]
+                    if predicate(view):
+                        return view
+                    await asyncio.sleep(0.025)
+
+        assert (await request(**CONFIG, revision=(await settled(request))["revision"]))["ok"]
+        assert (
+            await request(
+                op="demoThree",
+                confirmed=True,
+                model=three.MODEL,
+                revision=(await settled(request))["revision"],
+                contract=strategy.CONTRACT,
+                reviewSha256=strategy.DYNAMIC_REVIEW,
+            )
+        )["ok"]
+        live = await wait_for(
+            lambda v: v["state"] == "running" and not v["pending"] and v["hasPosition"]
+        )
+        assert len(venues.posts) == 1
+
+        def missing(req):
+            if req.url.path.endswith("/trade/orders-algo-pending"):
+                return response([], code="51290")
+            return old(req)
+
+        venues.transport.handler = missing
+        warning = await wait_for(lambda v: v.get("recoveryChecks") == 0)
+        assert warning["fault"]["faultEndpoint"] == "ALGOS"
+        assert not (await request(op="demoRecover", revision=warning["revision"], confirmed=True))[
+            "ok"
+        ]
+        clock[0] += 91000
+        blocked = await wait_for(lambda v: v.get("canRecover"))
+        assert blocked["state"] == "blocked" and blocked["configured"] and not blocked["verified"]
+        assert not (await request(op="demoRecover", revision=live["revision"], confirmed=True))[
+            "ok"
+        ]
+        assert not (await request(op="demoRecover", revision=blocked["revision"], confirmed=False))[
+            "ok"
+        ]
+        venues.transport.handler = old
+        command = {"op": "demoRecover", "revision": blocked["revision"], "confirmed": True}
+        assert (await request(**command))["ok"]
+        assert not (await request(**command))["ok"]
+        restored = await wait_for(lambda v: v["verified"] and v["state"] == "running")
+        assert restored["fault"]["faultRecovered"] and restored["sessionId"] == live["sessionId"]
+        assert restored["portfolio"]["verified"] and len(venues.posts) == 1
+        assert (await request(op="demoEnd", revision=restored["revision"], confirmed=True))["ok"]
+        clock[0] += three.STEP
+        await wait_for(lambda v: v["state"] == "ended")
+        assert len(venues.posts) == 2 and venues.posts[-1][1]["reduceOnly"]

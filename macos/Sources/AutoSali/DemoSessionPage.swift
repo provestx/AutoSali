@@ -153,8 +153,13 @@
       } label: {
         VStack(alignment: .leading, spacing: 4) {
           if let count = status.recoveryChecks {
-            Label("自动复核中 · \(count)/2 · 暂缓提交，连续核对原授权和持仓保护后继续", systemImage: icon)
+            Label("自动复核中 · \(count)/2 · 暂缓提交", systemImage: icon)
               .font(.callout.monospacedDigit()).foregroundStyle(Style.amber)
+            Text(report.summary).font(.callout)
+            Text(status.finishing == true ? "核清后仅继续收尾，不新增。" : "核清原单、成交、仓位和保护后继续原会话。").font(.caption)
+          } else if status.permitsRecovery {
+            Label(report.summary, systemImage: "exclamationmark.circle").foregroundStyle(Style.amber)
+            Text("自动复核已超时，执行暂停。请检查网络及模拟盘保护单，再确认复核。").font(.callout)
           } else if critical {
             Label(heading, systemImage: icon).foregroundStyle(Style.loss)
             Text(report.faultPending ? "回执未决，请核对原委托，勿重发。" : "请核对模拟专户、持仓和保护状态后再继续。")
@@ -376,7 +381,10 @@
 
     private var actions: some View {
       HStack(spacing: 10) {
-        if status?.canPause == true {
+        if status?.permitsRecovery == true {
+          Button(status?.finishing == true ? "复核并继续收尾…" : "复核并恢复原会话…") { prepare(.recover) }
+            .buttonStyle(.borderedProminent).accessibilityIdentifier("demo.recover")
+        } else if status?.canPause == true {
           Button("暂停会话") { model.pauseDemo() }
             .buttonStyle(.borderedProminent).accessibilityIdentifier("demo.pause")
         } else {
@@ -408,6 +416,10 @@
       }
       if status.source == .fixture { return "当前为离线测试数据，所有模拟盘操作已停用。" }
       if status.processing { return "本机后台正在核验，请等待结果，无需重复提交。" }
+      if status.permitsRecovery {
+        return status.finishing == true ? "只复核原仓与收尾条件，不能恢复新增。" : "保持本场策略和预算，重新核实前不提交。"
+      }
+      if status.recoveryChecks != nil { return "暂缓提交，正在按原编号只读复核，不重发委托。" }
       if status.state == .finishing {
         if status.verified
           && (status.threeMinute == true || (status.experiment == true && status.matchesExperiment))
@@ -619,6 +631,11 @@
           我确认本人非商业使用，所在地区允许，接受 OKX 数据用途限制和未经验证的实验风险。无盈利承诺。
           """
         button = "接受并启动模拟实验"
+      case .recover:
+        title = proposal.exitsOnly ? "复核并继续原场收尾？" : "复核并恢复原模拟会话？"
+        detail = "仅限原 OKX 模拟账户。连续两次核对身份、原委托、成交、仓位、保护与预算。不重发原单。"
+          + (proposal.exitsOnly ? "核清后仅继续收尾，不再开仓。" : "核清后按原策略和预算继续，可能产生新的模拟委托。")
+        button = proposal.exitsOnly ? "确认复核并收尾" : "确认复核并恢复"
       case .end:
         title = "结束本次模拟会话？"
         detail =
@@ -634,7 +651,7 @@
       return Alert(
         title: Text(title), message: Text(detail),
         primaryButton: proposal.action == .delete || proposal.action == .experiment
-          || proposal.action == .three
+          || proposal.action == .three || proposal.action == .recover
           ? .destructive(Text(button)) { model.confirmDemo(proposal) }
           : .default(Text(button)) { model.confirmDemo(proposal) },
         secondaryButton: .cancel(Text("取消")) { model.demo.cancel() })

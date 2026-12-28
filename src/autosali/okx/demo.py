@@ -79,15 +79,26 @@ def _failure(code: str, status: int) -> DemoError:
         return DemoError("permission", "模拟专户权限不足", code=code)
     if code.startswith("501") or status == 401:
         return DemoError("authentication", "模拟专户签名或身份验证失败", code=code)
-    if code in ("50011", "50061") or status == 429:
+    # 明确的业务码优先于泛化 HTTP 状态。写入途中的超时或服务异常仍走未知结果核对。
+    if code in ("50017", "50019", "50020", "50022", "50023", "51024"):
+        error = DemoError("account", "模拟专户或持仓受限，须手动复核", code=code)
+        error.diagnostic = "account_restricted"
+        return error
+    if code == "51290":
+        error = DemoError("network", "欧易策略引擎升级中", code=code)
+        error.diagnostic = "engine_upgrade"
+        return error
+    if code in ("50004", "51054", "51149", "51412"):
+        return DemoError("timeout", "模拟盘请求超时", code=code)
+    if code in ("50011", "50040", "50061") or status == 429:
         return DemoError("rate_limit", "欧易请求限频，请稍后核对", code=code)
-    if code == "50004" or status in (408, 504):
+    if status in (408, 504):
         return DemoError("timeout", "模拟盘请求超时", code=code)
     if code == "51603":
         return DemoError("not_found", "暂未查到该委托，不能据此补单", code=code)
     if code == "51016":
         return DemoError("duplicate", "客户端委托号已存在，请核对原单", code=code)
-    if status >= 500 or code in ("50001", "50013", "50026"):
+    if status >= 500 or code in ("50001", "50013", "50026", "50046"):
         return DemoError("network", "模拟盘服务暂不可用", code=code)
     if code.startswith(("51", "52")):
         return DemoError("rejected", "欧易拒绝了模拟盘请求", code=code)
@@ -413,6 +424,22 @@ class DemoAPI:
             self._write_hold = True
             self._approved_entry = None
             return self._generation
+
+    def resume_checks(self, generation, strategy, closing):
+        """只允许本进程的超时复核继续。写入闸仍闭合，任何额外暂停都会改变代次。"""
+        with self._switch:
+            if (
+                self._running
+                or not self._write_hold
+                or self._unknown
+                or self._unresolved_ids
+                or self._generation != generation
+                or self._strategy is not strategy
+                or self._exits_only != closing
+            ):
+                return False
+            self._running = True
+            return True
 
     def release_writes(self, generation, strategy, closing):
         with self._switch:

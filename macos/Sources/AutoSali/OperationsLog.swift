@@ -22,7 +22,7 @@
     static func command(_ request: DemoSessionRequest) -> OperationsAudit.Action {
       switch request {
       case .configure: return .configure
-      case .verify: return .verify
+      case .verify, .recover: return .verify
       case .delete: return .delete
       case .monitor: return .monitor
       case .pause: return .pause

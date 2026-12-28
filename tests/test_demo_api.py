@@ -227,6 +227,14 @@ def test_identity_rechecked_and_failure_disarms(exchange, overrides):
         ("50120", 200, "permission"),
         ("50004", 400, "timeout"),
         ("50026", 500, "network"),
+        ("51290", 200, "network"),
+        ("51054", 200, "timeout"),
+        ("51054", 500, "timeout"),
+        ("50046", 200, "network"),
+        ("50040", 200, "rate_limit"),
+        ("50019", 200, "account"),
+        ("51024", 200, "account"),
+        ("50022", 503, "account"),
     ],
 )
 def test_error_translation_and_no_fallback(exchange, code, status, kind):
@@ -1180,3 +1188,16 @@ def test_bills_bounded_cursor_conflict_and_official_signs(exchange, monkeypatch)
                 api.session_bills(at - 1, at)
             assert error.value.diagnostic == check
         assert not exchange.posts
+
+
+@pytest.mark.parametrize("code", ["51054", "51290", "51149", "51412", "50046"])
+def test_ambiguous_write_is_never_a_read_retry(exchange, code):
+    exchange.post = lambda _: response([dict(ACK, sCode=code)], "1")
+    with exchange.api() as api:
+        api.start()
+        with pytest.raises(DemoError) as error:
+            api.place(ENTRY)
+        assert error.value.unknown and error.value.code == code and api._unknown
+        with pytest.raises(DemoError):
+            api.place(ENTRY)
+        assert len(exchange.posts) == 1

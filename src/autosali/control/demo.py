@@ -20,6 +20,7 @@ from autosali.okx.wire import DemoKeys, DemoLookup, Rejected, check_environment,
 SHAPES = {
     "demoConfigure": {"uid", "key", "secret", "passphrase", "confirmed"},
     "demoVerify": set(),
+    "demoRecover": {"confirmed"},
     "demoThree": {"model", "confirmed", "contract"},
     "demoExperiment": {"model", "confirmed", "contract"},
     "demoStart": {"model", "confirmed"},
@@ -255,8 +256,21 @@ class DemoController:
                 _refuse()
             if op == "demoDelete" and not view["configured"]:
                 _refuse()
+        if op == "demoRecover" and (
+            not self.connected
+            or not self._official(view)
+            or not view.get("canRecover")
+            or view.get("reviewRequired")
+            or view["verified"]
+            or view.get("threeMinute") is not True
+            or view.get("orderAccess") is not False
+            or view["state"] not in ("blocked", "finishing")
+        ):
+            _refuse()
         if op == "demoVerify" and (
-            view["state"] in ("running", "observing", "research_only")
+            view.get("recoveryChecks") is not None
+            or view.get("canRecover")
+            or view["state"] in ("running", "observing", "research_only")
             or (view["finishing"] and view["verified"])
         ):
             _refuse()
@@ -409,6 +423,8 @@ class DemoController:
             return self.session.research(self.cancelled, include_model=op == "demoStart")
         if op == "demoPause":
             return self.session.pause()
+        if op == "demoRecover":
+            return self.session.recover(confirmed=True)
         if op == "demoEnd":
             return self.session.finish()
         return self.session.tick()
@@ -471,6 +487,8 @@ class DemoController:
                             delay = (
                                 1 if self.view["recoveryChecks"] else min(10, 2 ** min(4, count))
                             )
+                        if delay and self.view.get("canRecover"):
+                            delay = max(delay, 10)
                         await asyncio.wait_for(self.wake.wait(), delay)
                     except TimeoutError:
                         pass
@@ -490,6 +508,7 @@ class DemoController:
                         "hasPosition",
                         "verified",
                         "resumeExits",
+                        "canRecover",
                     )
                 ):
                     self.revision = uuid4().hex
