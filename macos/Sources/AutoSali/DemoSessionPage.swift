@@ -1,5 +1,8 @@
 #if os(macOS)
   import AutoSaliCore
+  import AppKit
+  import CryptoKit
+  import UniformTypeIdentifiers
   import SwiftUI
 
   /// 仅横幅左侧可拖窗。切换到研究页后仍能看到后台会话，并可立即请求暂停。
@@ -38,13 +41,45 @@
   @MainActor struct DemoSessionPage: View {
     @EnvironmentObject var model: ConsoleModel
     @ObservedObject var desk: ReleaseDesk
+    @State private var imported = false
+    @State private var importIssue = false
+
+    private var privatePackage: URL? {
+      Client.location()?.appendingPathComponent("ProvMO-3M-0.1.0.zip")
+    }
+
+    private func readThree(_ url: URL) throws -> Data {
+      let info = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
+      guard info.isRegularFile == true, info.isSymbolicLink != true, info.fileSize == 63982
+      else { throw ClientError.mismatch }
+      let data = try Data(contentsOf: url)
+      guard SHA256.hash(data: data).map({ String(format: "%02x", $0) }).joined()
+        == "926ae6835bdaf674254652be923dca7e311c66d9e3c4c039ad637580f5f265cf"
+      else { throw ClientError.mismatch }
+      return data
+    }
+
+    private func chooseThree() {
+      let panel = NSOpenPanel()
+      panel.title = "导入私有 ProvMO-3M 0.1.0 研究包"
+      panel.allowedContentTypes = [.zip]
+      panel.allowsMultipleSelection = false
+      guard panel.runModal() == .OK, let url = panel.url, let destination = privatePackage else { return }
+      do {
+        let data = try readThree(url)
+        try data.write(to: destination, options: .atomic)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: destination.path)
+        imported = try readThree(destination) == data
+        importIssue = false
+      } catch { importIssue = true }
+    }
     private var status: DemoSessionStatus? { model.demoStatus }
     private var configured: Bool { status?.configured == true }
     private var action: DemoSessionControls.Action {
       model.demo.mode.action
     }
     private var ready: Bool {
-      model.demo.allows(action, at: model.now, modelReady: model.modelReady)
+      (action != .three || imported) && model.demo.allows(action, at: model.now, modelReady: model.modelReady)
     }
     private var resuming: Bool { status?.state == .paused && status?.startedAt != nil }
 
@@ -80,6 +115,7 @@
           desk.refresh()
         }
       }
+      .onAppear { if let url = privatePackage { imported = (try? readThree(url)) != nil } }
       .sheet(isPresented: $model.demo.configuring) {
         DemoSessionSetup(replacing: configured, submit: model.configureDemo)
       }
@@ -106,6 +142,13 @@
           }.pickerStyle(.menu).frame(maxWidth: 350, alignment: .leading)
             .disabled(model.disabled || status?.processing == true)
             .accessibilityIdentifier("demo.mode")
+          if action == .three {
+            HStack {
+              Button("导入 3M 研究包…") { chooseThree() }.disabled(model.disabled)
+              Text(imported ? "0.1.0 · 摘要通过" : "请选择私有 ProvMO-3M-0.1.0.zip")
+            }
+            if importIssue { Text("导入失败。请核对冻结 ZIP 的版本、完整性及目录权限。").foregroundStyle(Style.loss) }
+          }
         }
         HStack(spacing: 10) {
           if status?.canPause == true {
@@ -124,7 +167,13 @@
           Spacer()
           Button("模拟盘观察") { model.page = .demoObserve }
         }.controlSize(.large).disabled(model.busy)
-        if status?.experiment == true {
+        if status?.threeMinute == true || (action == .three && status?.canPause != true && status?.experiment != true) {
+          Label("3M 模拟探索 · 未证明优势 · 10 bp 仅作对照", systemImage: "flask")
+            .font(.callout).foregroundStyle(Style.violet)
+          if status?.state == .running, let text = status?.experimentMessage {
+            Text(text).fixedSize(horizontal: false, vertical: true)
+          }
+        } else if status?.experiment == true {
           Label(
             status?.matchesExperiment == true
               ? "ProvMO 0.1 · 官方模拟实验 · 仅虚拟资金" : "实验契约或模拟环境待核实",
@@ -136,7 +185,7 @@
               horizontal: false, vertical: true)
           }
         } else if action == .experiment && status?.canPause != true {
-          Label("仅此模式允许自动模拟委托。须核验实验契约并单独确认。", systemImage: "flask")
+          Label("Daily 模拟委托须核验实验契约并单独确认。", systemImage: "flask")
             .font(.callout).foregroundStyle(Style.violet)
         } else {
           Label("专户观察和历史复算均不提交委托", systemImage: "lock")
@@ -187,6 +236,11 @@
           : "收尾尚未完成。请验证原专户，核实挂单与持仓。"
       }
       if status.state == .ended { return "本次会话已结束。记录保存在「模拟盘观察」。再次启动前请验证连接。" }
+      if status.threeMinute == true {
+        if status.unresolved { return "请核对委托、持仓与保护。暂停时不会主动发出退出委托。请勿重复提交。" }
+        if status.state == .running { return "BTC 最小张数逐仓探索，ETH 仅观察。信号不符时保持空仓。" }
+        if status.state == .paused { return "选择 3M 模拟探索继续，或结束后重新验证再切换模式。" }
+      }
       if status.experiment == true && status.state != .paused {
         if !status.matchesExperiment { return "实验契约不匹配，请暂停并核对本机版本和专户。" }
         if !status.verified || status.state == .blocked {
@@ -220,7 +274,11 @@
       if status.configured == nil { return "后台尚未报告凭据状态。请核对本机版本并刷新。" }
       if !configured { return "先设置模拟盘 API。验证通过后自动监测专户，模型需单独确认。" }
       if !status.verified { return "已保存凭据。请先验证模拟专户身份、权限及连接。" }
-      if action == .monitor { return "启动后记录专户变化。仅选择官方模拟实验并确认后才可能发出模拟委托。" }
+      if action == .monitor { return "启动后记录专户变化。Daily 与 3M 模拟委托需另行确认。" }
+      if action == .three {
+        if status.startedAt != nil { return "请先结束当前会话，再验证同一模拟账户。" }
+        return "首次需导入 0.1.0 私有研究 ZIP。启动后每 180 秒按最近已收盘分钟预测，不保证成交。"
+      }
       if !model.modelReady { return "请在 ProvMO 页面安装并核对 0.1。未核准前可选择「仅观察专户」。" }
       if action == .experiment {
         if !status.matchesExperiment { return "未核实实验契约，请检查应用和本机后台版本并重新验证专户。" }
@@ -228,7 +286,7 @@
           return "请先结束当前会话，再验证专户并选择官方模拟实验。"
         }
         if !ready { return "实验尚未就绪，请刷新并核对专户、挂单、持仓及保护状态。" }
-        return "立即回读行情，随后每 3 分钟评估。当前模型预测 24 小时，尚未接入 3 分钟预测模型。"
+        return "立即回读行情，随后每 3 分钟评估。Daily 预测 24 小时，3M 需另选。"
       }
       if !ready { return "启动条件尚未满足。请核对模拟专户、模型用途和后台检查结果。" }
       return "启动后持续记录专户变化，另行复算历史样本。暂停研究后仍会刷新专户。"
@@ -281,7 +339,7 @@
     private var selection: some View {
       Panel("2   模型与用途", "按所选运行模式验证本机版本") {
         HStack {
-          Text("本机版本").foregroundStyle(.secondary)
+          Text("Daily 本机版本").foregroundStyle(.secondary)
           Spacer()
           Text(version).fontWeight(.medium)
         }
@@ -318,6 +376,16 @@
         title = resuming ? "继续研究观察？" : "启动专户观察和历史复算？"
         detail = "核对模拟专户后，使用 ProvMO 0.1 复算历史数据。不会提交委托。暂停研究后仍会刷新专户。"
         button = resuming ? "确认继续" : "确认启动"
+      case .three:
+        title = "确认启动三分钟模拟探索？"
+        detail = """
+          仅限本人 OKX 官方模拟盘虚拟资金。ProvMO-3M 0.1.0 仅提供预测，另授权 AutoSali 探索规则 v1。
+          立即读取 31 根完整分钟线，每 180 秒评估一次。目标从最近收盘整分钟起算 180 秒，中途启动时剩余时间更短。
+          BTC 上涨概率至少 55% 且预计收益为正时尝试做多，至多 45% 且收益为负时尝试做空。ETH 仅观察。10 bp 对照不限制探索，预计收益可能低于成本，尚未证明优势。
+          空仓才尝试最小张数逐仓 IOC，沿用 1–10 倍杠杆，不加仓。约 1% 本机止损和约 2% 模拟盘兜底，目标到期只减仓。暂停或断网须自行核对余仓。
+          我确认本人非商业使用，所在地区和数据用途获准，同意独立记录研究反馈，不自动上传。
+          """
+        button = "授权并启动模拟探索"
       case .experiment:
         title = "启动 ProvMO 0.1 官方模拟实验？"
         detail = """
@@ -332,7 +400,7 @@
       case .end:
         title = "结束本次模拟会话？"
         detail =
-          model.demoStatus?.experiment == true
+          (model.demoStatus?.experiment == true || model.demoStatus?.threeMinute == true)
           ? "停止新增，继续监测本会话退出条件并同步回执。结束操作不强制平仓，确认无仓及无未决事项后才结束。"
           : "立即停止新增，继续核对持仓、保护及未决回执。确认空仓且无待处理事项后结束。不会代为撤单或平仓。"
         button = "开始收尾"
@@ -343,7 +411,7 @@
       }
       return Alert(
         title: Text(title), message: Text(detail),
-        primaryButton: proposal.action == .delete || proposal.action == .experiment
+        primaryButton: proposal.action == .delete || proposal.action == .experiment || proposal.action == .three
           ? .destructive(Text(button)) { model.confirmDemo(proposal) }
           : .default(Text(button)) { model.confirmDemo(proposal) },
         secondaryButton: .cancel(Text("取消")) { model.demo.cancel() })

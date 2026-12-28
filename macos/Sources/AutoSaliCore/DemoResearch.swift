@@ -41,7 +41,7 @@ public enum DemoResearch {
     let timeUnit = "UTC_ms"
     let currency = "USDT"
     let unknown = "null"
-    let labelRule = "close[t+23h] > open[t]"
+    var labelRule = "close[t+23h] > open[t]"
     let excluded = [
       "account_identity", "credentials", "private_requests", "errors_raw", "checkpoint",
     ]
@@ -54,6 +54,7 @@ public enum DemoResearch {
     let sessionId, source: String
     let at: Int
     var cutoffUtcMs = 0
+    var threeMinuteMature: Int?
     var counts: [String: Int] = [:]
     var blocks: [Block] = []
     var sha256: String?
@@ -72,7 +73,7 @@ public enum DemoResearch {
     "changeAmount", "changePercent", "netTransfers", "tradingFees", "fundingTotal", "billsThrough",
     "publicBarsSha256", "hours", "a13Issues",
     "assessedAt", "nextAt", "markAt", "barMs", "horizonMs", "cadenceMs", "markPx", "reused",
-    "trainingEligible",
+    "trainingEligible", "inputVolumes", "expectedReturnBps", "comparisonSide", "costBps", "modelExecutionEnabled",
     "schema", "kind", "source", "recordedAt", "sessionId", "eventId",
     "instId", "decisionId", "clOrdId", "side", "referencePx", "ordId", "reason",
     "predictionId", "model", "ruleVersion", "inputCloses", "dataSource", "referenceAt",
@@ -112,6 +113,18 @@ public enum DemoResearch {
           positions.isSuperset(of: $0.keys) && $0.values.allSatisfy(scalar)
         }
       }
+      if (key == "inputCloses" || key == "inputVolumes"), kind == "risk",
+        event["predictionKind"] as? String == "three_minute" {
+        guard let numbers = value as? [String], numbers.count == 31,
+          event["model"] as? String == DemoSessionStatus.threeName,
+          event["modelExecutionEnabled"] as? Bool == false, event["trainingEligible"] as? Bool == false,
+          event["experimentSha256"] as? String == DemoSessionStatus.exploreContract,
+          event["horizonMs"] as? Int == 180_000 else { return false }
+        return numbers.allSatisfy {
+          $0.range(of: #"\A[0-9]{1,32}(?:\.[0-9]{1,32})?\z"#, options: .regularExpression) != nil
+        }
+      }
+      if key == "inputVolumes" { return false }
       if key == "inputCloses", !(value is NSNull) {
         let shadow = kind == "risk" && event["predictionKind"] as? String == "hourly_shadow"
           && event["trainingEligible"] as? Bool == false && event["labelStatus"] as? String == "excluded"
@@ -161,6 +174,12 @@ public enum DemoResearch {
         else {
           throw ClientError.mismatch
         }
+      }
+      if event["model"] as? String == DemoSessionStatus.threeName {
+        manifest.labelRule = "close[t+180s] > close[t]"
+      }
+      if event["predictionKind"] as? String == "three_minute_label", event["labelStatus"] as? String == "mature" {
+        manifest.threeMinuteMature = (manifest.threeMinuteMature ?? 0) + 1
       }
       manifest.counts[kind, default: 0] += 1
       data.append(bytes)
@@ -235,6 +254,6 @@ public enum DemoResearch {
     guard link(temp.path, file.path) == 0 else { throw ClientError.unavailable }
     return Summary(
       count: result.counts.values.reduce(0, +),
-      labels: result.counts["market_label"] ?? 0, fills: result.counts["fill"] ?? 0)
+      labels: (result.counts["market_label"] ?? 0) + (result.threeMinuteMature ?? 0), fills: result.counts["fill"] ?? 0)
   }
 }

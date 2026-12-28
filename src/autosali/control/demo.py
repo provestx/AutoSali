@@ -7,7 +7,7 @@ from uuid import uuid4
 
 from psycopg.types.json import Jsonb
 
-from autosali import demo_vault
+from autosali import demo_three, demo_three_strategy, demo_vault
 from autosali.demo_experiment import CONTRACT
 from autosali.demo_session import MODEL, MODEL_ERROR, RESEARCH_ONLY, DemoSession
 from autosali.demo_session_journal import CHECKPOINT
@@ -19,6 +19,7 @@ from autosali.okx.wire import DemoKeys, DemoLookup, Rejected, check_environment,
 SHAPES = {
     "demoConfigure": {"uid", "key", "secret", "passphrase", "confirmed"},
     "demoVerify": set(),
+    "demoThree": {"model", "confirmed", "contract"},
     "demoExperiment": {"model", "confirmed", "contract"},
     "demoStart": {"model", "confirmed"},
     "demoMonitor": {"confirmed"},
@@ -100,6 +101,7 @@ def _error(exc):
             "network",
             "timeout",
             "rate_limit",
+            "three_model",
             "model",
             "conflict",
         }
@@ -170,6 +172,7 @@ class DemoController:
             or view["state"] != "paused"
         ):
             view["canExperiment"] = False
+            view["canThree"] = False
         return view
 
     def accept(self, req):
@@ -216,6 +219,17 @@ class DemoController:
             or view["hasPosition"]
         ):
             _refuse()
+        if op == "demoThree" and (
+            req["model"] != demo_three.MODEL
+            or req["contract"] != demo_three_strategy.CONTRACT
+            or not self.connected
+            or not self._official(view)
+            or not view.get("canThree")
+            or view["pending"]
+            or view["hasPosition"]
+            or view["orderAccess"] is not False
+        ):
+            _refuse()
         if op == "demoExperiment" and (
             req["model"] != MODEL
             or req["contract"] != CONTRACT
@@ -241,10 +255,11 @@ class DemoController:
                 keys = DemoKeys(*parts) if req["uid"] else DemoLookup(*parts[1:])
             except Rejected:
                 raise DemoError("authentication", "模拟凭据格式异常") from None
-        if op in ("demoStart", "demoMonitor", "demoExperiment"):
+        if op in ("demoStart", "demoMonitor", "demoExperiment", "demoThree"):
             self.cancelled.clear()
         self.revision = uuid4().hex
         self.busy = {
+            "demoThree": "starting",
             "demoExperiment": "starting",
             "demoStart": "starting",
             "demoMonitor": "starting",
@@ -281,6 +296,8 @@ class DemoController:
             demo_vault.delete()
             self._marker(False)
             return _resting(self.conn)
+        if op == "demoThree":
+            return self.session.three_minute(self.cancelled)
         if op == "demoExperiment":
             return self.session.experiment(self.cancelled)
         if op in ("demoStart", "demoMonitor"):
@@ -312,6 +329,14 @@ class DemoController:
                     try:
                         delay = PERIOD if self.connected else None
                         point = self.view.get("assessment")
+                        if (
+                            delay
+                            and self.view.get("nextThreeAt")
+                            and self.view["state"] == "running"
+                        ):
+                            delay = min(
+                                delay, max(0.1, (self.view["nextThreeAt"] - now_ms()) / 1000)
+                            )
                         if delay and point and self.view["state"] == "running":
                             delay = min(delay, max(0.1, (point["nextAt"] - now_ms()) / 1000))
                         await asyncio.wait_for(self.wake.wait(), delay)

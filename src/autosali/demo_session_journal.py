@@ -156,6 +156,36 @@ class Journal:
             },
         }
 
+    def due_three(self, symbol, digest, anchor):
+        self.check()
+        return [
+            r[0]
+            for r in self.conn.execute(
+                """
+          SELECT d.payload FROM snapshots d WHERE category=%s AND payload->>'sessionId'=%s
+          AND payload->>'predictionKind'='three_minute' AND payload->>'instId'=%s
+          AND payload->>'modelDigest'=%s AND payload->'targetEnd'<=to_jsonb(%s::bigint)
+          AND NOT EXISTS (SELECT 1 FROM snapshots l WHERE l.category=d.category
+            AND l.payload->>'sessionId'=d.payload->>'sessionId'
+            AND l.payload->>'predictionKind'='three_minute_label'
+            AND l.payload->>'forecastKeySha256'=d.payload->>'forecastKeySha256')
+          ORDER BY d.id DESC LIMIT 32""",
+                (EVENTS, self.session_id, symbol, digest, anchor),
+            )
+        ]
+
+    def last_three(self, symbol, digest):
+        self.check()
+        row = self.conn.execute(
+            """
+            SELECT payload FROM snapshots WHERE category=%s AND payload->>'kind'='risk'
+            AND payload->>'predictionKind'='three_minute' AND payload->>'instId'=%s
+            AND payload->>'source'=%s AND payload->>'modelDigest'=%s
+            ORDER BY id DESC LIMIT 1""",
+            (EVENTS, symbol, "fixture" if self.fixture else "local", digest),
+        ).fetchone()
+        return row[0] if row else None
+
     def forecast(self, key, *, shadow):
         """只取本地公开行情的模型输出。恢复时不按预测重建计划或订单。"""
         self.check()

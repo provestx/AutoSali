@@ -262,6 +262,19 @@ def _event(key, at, row):
             add(name, balance[field] + " USDT" if balance[field] is not None else None)
         for pos in positions or []:
             add(pos["symbol"], f"净持仓 {pos['net']} 张 · 浮动盈亏 {pos['upl'] or '—'} USDT")
+    elif kind == "risk" and row.get("predictionKind") == "three_minute":
+        title = "三分钟预测 · " + {"long": "做多", "short": "做空", "flat": "空仓"}[row["side"]]
+        add("模型版本", research.model_name(row.get("model")))
+        add("模型上涨概率", f"{number(row['probabilityUp']):.2%}")
+        add("预计收益（基点）", research.amount(row, "expectedReturnBps"))
+        add(
+            "对照目标（10 基点）",
+            {"long": "做多", "short": "做空", "flat": "空仓"}[row["comparisonSide"]],
+        )
+        add("目标结束", iso_utc(row["targetEnd"]))
+    elif kind == "risk" and row.get("predictionKind") == "three_minute_label":
+        title = "三分钟市场标签"
+        add("市场标签", "缺失" if "labelUp" not in row else "上涨" if row["labelUp"] else "未上涨")
     elif kind == "risk" and row.get("predictionKind") == "hourly_shadow":
         title = "即时滚动预测 · 仅观察"
         probability = number(row.get("probabilityUp"))

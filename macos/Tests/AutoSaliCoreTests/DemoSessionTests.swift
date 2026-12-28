@@ -322,3 +322,46 @@ final class DemoSessionTests: XCTestCase {
     }
   }
 }
+
+extension DemoSessionTests {
+  func testIndependentThreeMinuteConsentAndClock() throws {
+    let rev = String(repeating: "d", count: 32)
+    let funds: [String: Any] = [
+      "source": "okx_demo", "equity": "100", "available": "100", "upl": "0",
+      "openOrders": 0, "stops": 0, "positions": [],
+    ]
+    var values: [String: Any] = [
+      "threeContract": DemoSessionStatus.exploreContract, "canThree": true,
+      "sessionId": "demo", "revision": rev, "pending": false, "hasPosition": false,
+      "orderAccess": false, "environment": "demo", "account": funds, "lastAccountAt": time,
+    ]
+    var controls = DemoSessionControls()
+    controls.receive(try status(values), at: time)
+    XCTAssertFalse(controls.allows(.three, at: time, modelReady: true))
+    controls.mode = .three
+    XCTAssertFalse(controls.allows(.three, at: time + 20_000, modelReady: true))
+    controls.prepare(.three, at: time, modelReady: false)
+    let proposal = try XCTUnwrap(controls.confirming)
+    let request = try XCTUnwrap(controls.confirm(proposal, at: time, modelReady: false))
+    let body = try XCTUnwrap(JSONSerialization.jsonObject(with: request.encode(revision: rev)) as? [String: Any])
+    XCTAssertEqual(body["contract"] as? String, DemoSessionStatus.exploreContract)
+    XCTAssertEqual(body["op"] as? String, "demoThree")
+    XCTAssertNil(controls.confirm(proposal, at: time, modelReady: false))
+    values["state"] = "running"
+    values["canStart"] = false
+    values["canThree"] = false
+    values["threeMinute"] = true
+    values["model"] = DemoSessionStatus.threeName
+    values["nextThreeAt"] = time + 180000
+    values["threePoints"] = ["BTC-USDT-SWAP", "ETH-USDT-SWAP"].map { symbol -> [String: Any] in
+      ["instId": symbol, "assessedAt": time, "nextAt": time + 180000,
+       "targetStart": time, "targetEnd": time + 180000, "generatedAt": time + 8,
+       "receivedAt": time + 5, "probabilityUp": "0.56", "expectedReturnBps": "0.42", "side": "long"]
+    }
+    let running = try status(values)
+    XCTAssertTrue(running.threePoints?.first?.signal.contains("做多") == true)
+    XCTAssertTrue(running.canPause && running.canEnd)
+    values["threeContract"] = DemoSessionStatus.experimentContract
+    XCTAssertThrowsError(try status(values))
+  }
+}

@@ -20,6 +20,8 @@ import psycopg
 from . import demo_assessment as assessment
 from . import demo_experiment as xp
 from . import demo_session_a13 as a13
+from . import demo_three as three
+from . import demo_three_strategy as exploration
 from .demo_history import read_history
 from .demo_session_journal import Journal, LostControl
 from .demo_session_labels import mature_labels
@@ -170,6 +172,7 @@ class DemoSession:
         if view["finishing"]:
             view["state"] = "finishing"
         view["contract"] = xp.CONTRACT
+        view["threeContract"] = exploration.CONTRACT
         view["canExperiment"] = bool(
             view["canStart"]
             and self._binding
@@ -178,7 +181,16 @@ class DemoSession:
             and not self._active.is_set()
             and (not view["startedAt"] or view.get("experiment"))
         )
-        if view.get("experiment"):
+        view["canThree"] = bool(
+            view["canStart"]
+            and self._binding
+            and type(self._binding.api) is DemoAPI
+            and not self._closing.is_set()
+            and not self._active.is_set()
+            and not self._state.get("exitBlocked")
+            and (not view["startedAt"] or view.get("threeMinute"))
+        )
+        if view.get("experiment") or view.get("threeMinute"):
             view["canStart"] = view["canObserve"] = False
         return view
 
@@ -242,6 +254,10 @@ class DemoSession:
                 manifestSha256=xp.MANIFEST,
                 ruleVersion="1.0",
                 nextTargetAt=self._view["nextTargetAt"],
+            )
+        if self._view.get("threeMinute"):
+            event.update(
+                **three.IDENTITY, experimentSha256=exploration.CONTRACT, ruleVersion="0.1.0"
             )
         self._save(*events, event)
 
@@ -321,6 +337,140 @@ class DemoSession:
             )
             self._status("running", "已确认仅使用模拟虚拟资金。立即评估，未满足日频条件不下单。")
             return self.tick()
+
+    def three_minute(self, cancelled):
+        with self._lock:
+            binding = self._binding
+            if not self.snapshot()["canThree"] or cancelled.is_set():
+                raise Rejected("三分钟模拟实验启动条件不符")
+            self._journal.check()
+            try:
+                three.load(self._home or data_home())
+            except INVALID_DATA:
+                raise DemoError("three_model", "三分钟研究包未核实") from None
+            proof = binding.api.start()
+            binding.validate(proof)
+            self._offset = proof["at_ms"] - now_ms()
+            if abs(self._offset) > 1000:
+                binding.api.pause()
+                raise DemoError("clock", "模拟实验时钟未核实")
+            self._binding = replace(binding, executor=binding.api, experiment=True)
+            self._active.set()
+            if cancelled.is_set() or self._closing.is_set():
+                return self.pause()
+            if not self._view["startedAt"]:
+                self._view.update(startedAt=now_ms(), series=[], decisions=[])
+            self._assess_at = 0
+            self._view.update(
+                threeMinute=True,
+                threePoints=[],
+                model=three.MODEL,
+                verifiedAt=proof["at_ms"],
+                nextThreeAt=None,
+            )
+            self._status("running", "三分钟实验运行中。已核对专户，按模型权限和费用门槛判断。")
+            return self.tick()
+
+    def _three_step(self, account):
+        at = now_ms()
+
+        def active():
+            return self._active.is_set() and not self._closing.is_set()
+
+        if not active() or at < self._assess_at:
+            return
+        try:
+            model = three.load(self._home or data_home())
+        except INVALID_DATA:
+            self._assess_at = at + three.STEP
+            self._view.update(threePoints=[], nextThreeAt=self._assess_at)
+            self._skip("模型校验失败，暂停新增，保留原仓退出检查。")
+            return
+        if not self._binding.experiment or self._binding.executor is not self._binding.api:
+            raise Rejected("运行中模型用途发生变化")
+        points = []
+        events = []
+        entry = None
+        for symbol in three.SYMBOLS:
+            prior = self._journal.last_three(symbol, three.PIN)
+            due = self._journal.due_three(symbol, three.PIN, at // three.BAR * three.BAR)
+            row, records = three.assess(
+                self._binding.api, model, symbol, at, prior, self._binding.fixture, due=due
+            )
+            if not active():
+                return
+            if records and "probabilityUp" in row:
+                p = number(row["probabilityUp"])
+                r = number(row["expectedReturnBps"], signed=True)
+                row.update(
+                    experimentSha256=exploration.CONTRACT,
+                    decisionId=uuid4().hex,
+                    side=exploration.direction(p, r),
+                    comparisonSide=exploration.direction(p, r, comparison=True),
+                )
+                if row["side"] == "flat":
+                    row.update(reason="探索概率或收益方向未达条件，目标空仓。")
+                else:
+                    if symbol != xp.SYMBOL:
+                        row.update(reason="合约不在首仓许可范围。")
+                    elif at < self._state.get("threeCooldown", 0):
+                        row.update(reason="上次模拟意图仍在冷却期。")
+                    elif (
+                        not account.flat()
+                        or self._state["pending"]
+                        or self._state["holding"]
+                        or self._state.get("exitBlocked")
+                    ):
+                        row.update(reason="尚有余仓或未决事项，本轮不新增。")
+                    else:
+                        entry = row
+                        row.update(reason="已记录三分钟信号，等待专户与风控复核。")
+            events.extend(records)
+            points.append(
+                {
+                    k: row[k]
+                    for k in (
+                        "instId",
+                        "assessedAt",
+                        "nextAt",
+                        "targetStart",
+                        "targetEnd",
+                        "generatedAt",
+                        "receivedAt",
+                        "probabilityUp",
+                        "expectedReturnBps",
+                        "side",
+                        "reused",
+                        "reason",
+                    )
+                    if k in row
+                }
+            )
+        if events:
+            self._save(*events)
+        self._view["experimentStatus"] = (
+            "已记录本分钟预测，不重复提交。" if points[0].get("reused") else points[0]["reason"]
+        )
+        self._assess_at = at + three.STEP
+        self._view.update(threePoints=points, nextThreeAt=self._assess_at)
+        if not entry or not active():
+            return
+        t = entry["targetStart"]
+        try:
+            order, quote = self._binding.api.short_horizon_order(account.balance, entry)
+        except INVALID_DATA as exc:
+            if isinstance(exc, DemoError) and exc.kind not in ("validation", "protocol"):
+                raise
+            self._skip("三分钟信号时效、合约、费用或预算复核失败。", entry["decisionId"])
+            return
+        if not active() or max(now_ms(), self._now()) >= t + three.BAR:
+            self._skip("已暂停或信号过期，不提交。", entry["decisionId"])
+            return
+        pending = intent(
+            order, entry["decisionId"], order.signal.terms.mark, self._journal.session_id
+        )
+        pending.update(exitAt=entry["targetEnd"], entryUntil=t + three.BAR)
+        self._submit(pending, quote_ms=quote, exitBlocked=False, threeCooldown=at + three.STEP)
 
     def request_finish(self):
         self._closing.set()
@@ -557,6 +707,12 @@ class DemoSession:
                     restored = self._journal.resume_flat(xp.CONTRACT, MODEL, now_ms())
                     if restored:
                         restored["nextTargetAt"] = xp.target(now_ms())
+                    else:
+                        restored = self._journal.resume_flat(
+                            exploration.CONTRACT, three.MODEL, now_ms()
+                        )
+                        if restored:
+                            restored.update(experiment=False, threeMinute=True)
                 self._view = {
                     **self._view,
                     "model": None if binding.executor else model,
@@ -687,7 +843,10 @@ class DemoSession:
         self._check()
         try:
             if self._binding.experiment and not pending["body"]["reduceOnly"]:
-                deadline = min(quote_ms + QUOTE_MS, pending["exitAt"] - DAY + xp.ENTRY_MS)
+                deadline = min(
+                    quote_ms + QUOTE_MS,
+                    pending.get("entryUntil", pending["exitAt"] - DAY + xp.ENTRY_MS),
+                )
                 row = self._binding.executor.place(deepcopy(pending["body"]), deadline=deadline)
             else:
                 row = self._binding.executor.place(deepcopy(pending["body"]))
@@ -746,7 +905,10 @@ class DemoSession:
             pending, evidence, account, self._state["holding"], self._binding.source
         )
         if events:
-            self._save(*events, pending=updated, holding=holding)
+            changes = {}
+            if pending.get("threeExit") and updated is None and holding is None and account.flat():
+                changes["exitBlocked"] = False
+            self._save(*events, pending=updated, holding=holding, **changes)
         if updated is None:
             if self._binding.experiment:
                 self._view["experimentStatus"] = (
@@ -855,8 +1017,11 @@ class DemoSession:
             self._block("当前余仓需人工核实保护和退出状态，暂停新增。")
             return
         order = reduce_only(holding, account, self._now())
+        close = intent(order, holding["decisionId"], mark, self._journal.session_id)
+        if self._view.get("threeMinute"):
+            close["threeExit"] = True
         self._submit(
-            intent(order, holding["decisionId"], mark, self._journal.session_id),
+            close,
             {"kind": "risk", "reason": reason},
             exitBlocked=True,
         )
@@ -956,6 +1121,12 @@ class DemoSession:
                         and account.flat()
                         and self._view["verified"]
                     ):
+                        if self._view.get("threeMinute"):
+                            labels = list(
+                                three.closing_labels(self._binding.api, self._journal, now_ms())
+                            )
+                            if labels:
+                                self._save(*labels)
                         return self.end(confirmed=True)
                     return self.snapshot()
                 if (
@@ -974,7 +1145,10 @@ class DemoSession:
                 elif self._state["holding"]:
                     self._monitor(account)
                 elif self._active.is_set():
-                    if self._binding.executor is None:
+                    if self._view.get("threeMinute"):
+                        if not account.flat():
+                            self._block("模拟专户存在未认领的持仓或挂单，停止新增。")
+                    elif self._binding.executor is None:
                         if self._view["model"] is None:
                             return self.snapshot()
                         if not self._view["decisions"]:
@@ -993,7 +1167,9 @@ class DemoSession:
                                 self._experiment_step(account)
                             else:
                                 self._decide(account)
-                if self._binding and self._binding.experiment:
+                if self._binding and self._view.get("threeMinute"):
+                    self._three_step(account)
+                elif self._binding and self._binding.experiment:
                     self._assess(account)
             except (psycopg.Error, LostControl):
                 self.request_pause()
