@@ -1,3 +1,7 @@
+# 0.5.19 · 模拟回执逐笔核验与分钟边界修复
+
+基于 0.5.18 正式提交 10a2635。依照 [OKX 订单](https://www.okx.com/docs-v5/en/#order-book-trading-trade-get-order-details)、[逐笔成交](https://www.okx.com/docs-v5/en/#order-book-trading-trade-get-transaction-details-last-3-days)和[历史分钟线](https://www.okx.com/docs-v5/en/#order-book-trading-market-data-get-candlesticks-history)分别处理累计量、逐笔交易时间及收盘确认。会话临时核验按原号保存在内存，待核订单及完整预占仍由账本持久化。每轮重建风险视图，仅依据当前实际净仓和原保护，提交前再次全账户核对。不把风险预占写成成交。
+
 # 0.5.18 · 逐币续持、行情覆盖和全天记录
 
 基于 0.5.17 正式提交 06c90bd。新增两个独立会话契约。续持与匿名特征均在启动时确认并冻结，不修改签名方向策略、模型权重或 Daily。匿名读取按 [OKX 文档](https://www.okx.com/docs-v5/en/#order-book-trading-market-data-get-candlesticks-history) 使用 1m、close、vol 和 confirm。行情客户端无认证字段，模拟资金写入沿用原适配器。续持只改持仓下一复评时刻，不改原预测。

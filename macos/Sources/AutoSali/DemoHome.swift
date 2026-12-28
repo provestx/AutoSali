@@ -148,11 +148,13 @@
         Text("预测及标签 · " + status.featureSource + "   /   委托及成交 · 官方模拟盘")
           .font(.caption).foregroundStyle(.secondary)
         if !book.verified {
-          if book.checkingReceipt == true && status.reviewRequired != true && status.verified && foreign.isEmpty {
+          if book.independentReview == true && status.reviewRequired != true && status.verified && foreign.isEmpty {
+            Label("原委托明细待齐 · 已预留席位及预算，其他币可独立复核", systemImage: "clock").foregroundStyle(Style.amber)
+          } else if book.checkingReceipt == true && status.reviewRequired != true && status.verified && foreign.isEmpty {
             Label("委托回执核验中 · 该席预占，核实后继续", systemImage: "clock")
               .foregroundStyle(Color.accentColor)
           } else {
-            Label("组合或回执未核实，停止新增。请核对余仓、保护与委托状态。", systemImage: "exclamationmark.triangle")
+            Label("组合核验未通过，暂缓新增。核对持仓、保护、委托与资金预算。", systemImage: "exclamationmark.triangle")
               .foregroundStyle(Style.loss)
           }
         } else if book.items.count == book.limit && status.state == .running {
@@ -193,6 +195,9 @@
           Text(status.targetSummary(status.notionalPercent ?? 0, slots: book.limit))
           Text(status.utilization ?? "名义使用率待仓位核实")
           ForEach(legs) { item in
+            if let progress = item.receiptProgress {
+              Text(progress).foregroundStyle(item.receiptReserved == true ? Style.amber : Color.secondary)
+            }
             if status.reviewSha256 != nil, let count = item.extensions, let opened = item.firstOpenedAt {
               Text("\(item.instId) · 北京 \(DemoSessionStatus.beijingTime(opened)) 开仓回执 · 已续持 \(count) 次")
             }
@@ -233,7 +238,9 @@
 
     private func protection(_ item: Leg) -> some View {
       VStack(alignment: .leading, spacing: 2) {
-        if book.checkingReceipt == true && item.report == "accepted" && !item.covered && status.reviewRequired != true {
+        if item.receiptReserved == true {
+          Text("保护匹配 · 明细待齐").foregroundStyle(Style.amber)
+        } else if book.checkingReceipt == true && item.report == "accepted" && !item.covered && status.reviewRequired != true {
           Text("成交核验中").foregroundStyle(Color.accentColor)
         } else {
           Text(item.covered ? "兜底已核实" : "兜底待核实")

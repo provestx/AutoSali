@@ -8,6 +8,30 @@ from .models import Side
 from .okx.contracts import identifier, order_update, stop_evidence
 from .okx.wire import Rejected, check_symbol, number, objects, timestamp
 
+RECEIPT_CHECKS = {
+    "receipt_total": "逐笔成交量合计与 accFillSz 尚未对齐",
+    "receipt_missing_stamp": "委托 uTime 尚未返回",
+    "receipt_stamp": "委托 uTime 晚于本次核验时钟",
+    "receipt_fill_time": "逐笔 fillTime 晚于本次核验时钟",
+    "receipt_order": "委托归属、方向、状态或累计量不符",
+    "receipt_regression": "委托 uTime 早于意图或累计量倒退",
+    "receipt_identity": "逐笔成交归属、方向或费用币种不符",
+    "receipt_trade": "逐笔成交时间、标识、限价或盈亏冲突",
+    "receipt_position": "委托终态与净仓快照尚未对齐",
+    "receipt_orders": "原委托仍在普通挂单快照中",
+    "receipt_stops": "原仓已平，保护单快照尚未撤销",
+    "bar_rollover": "取回分钟线时已跨分钟，原锚点失效",
+    "bar_skew": "交易所时钟与本机偏差超过一秒",
+    "bar_anchor": "交易所与本机不在同一根分钟线",
+}
+
+
+class ReceiptCheck(Rejected):
+    def __init__(self, check, *, retry=False):
+        super().__init__(RECEIPT_CHECKS[check])
+        self.diagnostic = check
+        self.retry = retry
+
 
 def optional_amount(row: dict, key: str) -> Decimal | None:
     value = row.get(key)
@@ -42,10 +66,17 @@ class Receipt:
 
 def receipt(order: Order, detail: dict, fills: list[dict], now: int, previous: Decimal) -> Receipt:
     # GET order 的 fillSz 只是最后一笔，而且没有推送的 fillFee。只复用共通的委托核对。
-    update = order_update({**detail, "fillSz": ""}, order)
+    try:
+        update = order_update({**detail, "fillSz": ""}, order)
+    except Rejected as exc:
+        raise ReceiptCheck("receipt_order") from exc
+    if detail.get("uTime") in (None, ""):
+        raise ReceiptCheck("receipt_missing_stamp", retry=True)
     stamp = timestamp(detail.get("uTime"))
-    if update.cumulative < previous or stamp > now or stamp < order.created_ms:
-        raise Rejected("委托时间或累计成交量异常")
+    if update.cumulative < previous or stamp < order.created_ms:
+        raise ReceiptCheck("receipt_regression")
+    if stamp > now:
+        raise ReceiptCheck("receipt_stamp", retry=stamp - now <= 1000)
     expected = {
         "instId": order.symbol,
         "instType": "SWAP",
@@ -58,7 +89,7 @@ def receipt(order: Order, detail: dict, fills: list[dict], now: int, previous: D
     trades = {}
     for row in objects(fills):
         if any(row.get(key) != value for key, value in expected.items()):
-            raise Rejected("成交与当前委托或费用币种不符")
+            raise ReceiptCheck("receipt_identity")
         trade = Trade(
             identifier(row.get("tradeId")),
             timestamp(row.get("fillTime")),
@@ -67,6 +98,8 @@ def receipt(order: Order, detail: dict, fills: list[dict], now: int, previous: D
             number(row.get("fee"), signed=True),
             optional_amount(row, "fillPnl"),
         )
+        if trade.at_ms > now:
+            raise ReceiptCheck("receipt_fill_time", retry=trade.at_ms - now <= 1000)
         if (
             trade.trade_id == "0"
             or not order.created_ms <= trade.at_ms <= now
@@ -74,9 +107,14 @@ def receipt(order: Order, detail: dict, fills: list[dict], now: int, previous: D
             or (not order.reduce_only and trade.pnl not in (None, 0))
             or trades.setdefault(trade.trade_id, trade) != trade
         ):
-            raise Rejected("逐笔成交的标识、时间、价格或盈亏冲突")
-    if sum(trade.quantity for trade in trades.values()) != update.cumulative:
-        raise Rejected("成交明细与累计成交尚未对齐")
+            raise ReceiptCheck("receipt_trade")
+    detailed = sum(trade.quantity for trade in trades.values())
+    if detailed != update.cumulative:
+        exc = ReceiptCheck("receipt_total", retry=detailed <= order.quantity)
+        # 仅作当轮风险预占证明，绝不能据此落账、推断成交或释放原编号。
+        if update.terminal and detailed < update.cumulative and previous == 0:
+            exc.reserved_qty = update.cumulative
+        raise exc
     return Receipt(
         update.exchange_id,
         detail["state"],

@@ -628,7 +628,10 @@ class DemoAPI:
     def order(self, symbol: str, client_id: str) -> dict:
         query = {"instId": check_symbol(symbol), "clOrdId": identifier(client_id)}
         self._ready()
-        row = single(self._reader.get(Endpoint.ORDER, **query))
+        matches = self._reader.get(Endpoint.ORDER, **query)
+        if matches == []:
+            raise DemoError("not_found", "原委托暂未返回，须按原号复核")
+        row = single(matches)
         _instrument(row, symbol)
         oid = _exchange_id(row.get("ordId"))
         if (
@@ -1062,7 +1065,7 @@ class DemoAPI:
         self._ready()
         if self.features:
             if self.account_clock() // 60000 * 60000 != anchor:
-                raise Rejected("分钟行情时钟或合约不符")
+                raise bar_error("bar_anchor")
             return self.features.research_minutes(symbol, anchor)
         return _minutes(self._reader, symbol, anchor)
 
@@ -1306,19 +1309,29 @@ class _PublicMinutes:
             raise _transport_error(exc) from None
 
 
+def bar_error(code):
+    exc = DemoError("validation", "分钟行情锚点校验未通过")
+    exc.diagnostic = code
+    return exc
+
+
 def _minutes(reader, symbol, anchor):
     from ..demo_three import BAR, COUNT
 
     check_symbol(symbol)
 
     at = reader.server_ms()
-    if anchor != at // BAR * BAR or abs(now_ms() - at) > 1000:
-        raise Rejected("分钟行情时钟或合约不符")
+    if abs(now_ms() - at) > 1000:
+        raise bar_error("bar_skew")
+    if anchor != at // BAR * BAR:
+        raise bar_error("bar_anchor")
     rows = reader.get(
         Endpoint.CANDLES, instId=symbol, bar="1m", after=str(anchor), limit=str(COUNT)
     )
     received = now_ms()
     server = reader.server_ms()
-    if not anchor <= server < anchor + BAR or abs(received - server) > 1000:
-        raise Rejected("分钟行情已过期")
+    if abs(received - server) > 1000:
+        raise bar_error("bar_skew")
+    if not (anchor <= server < anchor + BAR and anchor <= received < anchor + BAR):
+        raise bar_error("bar_rollover")
     return rows, received

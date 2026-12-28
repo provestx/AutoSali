@@ -82,46 +82,88 @@ def exposure(leg, pos=None):
     )
 
 
+def reserve_view(account, book, proofs, now):
+    """仅供风险校验的当轮视图。不写入持仓、成交或检查点。"""
+    result = book.copy()
+    for symbol, leg in book.items():
+        pending = leg.get("pending")
+        if not pending:
+            continue
+        body = pending["body"]
+        key = body["clOrdId"]
+        pos = account.positions.get(symbol)
+        qty = proofs.get(key)
+        if (
+            not qty
+            or not pos
+            or body["reduceOnly"]
+            or leg.get("holding")
+            or pending["state"] != "accepted"
+            or not pending.get("ordId")
+            or pending.get("cancelRequested")
+            or leg.get("exitBlocked")
+            or leg.get("issue")
+            or qty > number(body["sz"], positive=True)
+            or pos.net != (qty if body["side"] == "buy" else -qty)
+            or (pos.average - number(body["px"], positive=True)) * pos.net > 0
+            or pos.net * (pos.mark - number(pending["normal"], positive=True)) <= 0
+            or now >= pending["exitAt"]
+        ):
+            continue
+        # 这里保留完整 reserve，绝不按部分成交缩减。validate 会在提交前再核对同一实仓和原保护。
+        held = {
+            "instId": symbol,
+            "clOrdId": key,
+            "net": amount(pos.net),
+            "average": amount(pos.average),
+            "normal": pending["normal"],
+            "exitAt": pending["exitAt"],
+            "backup": body["attachAlgoOrds"][0]["slTriggerPx"],
+        }
+        if scoped(account, symbol).covered(held, now):
+            result[symbol] = dict(leg, pending=None, holding=held)
+    return result
+
+
+class PortfolioCheck(Rejected):
+    def __init__(self, code, message=UNVERIFIED):
+        super().__init__(message)
+        self.code = code
+
+
 def validate(account, book, now, *, limit=MAX_COINS, reconciling=False):
-    """新增前逐一核对所有合约。新增和退出使用不同的安全条件。"""
-    if (
-        set(account.positions) != set(book)
-        or account.orders
-        or len(account.stops) != len(book)
-        or type(limit) is not int
-        or not 1 <= limit <= MAX_SIGNED
-        or len(book) > limit
-    ):
-        raise Rejected(UNVERIFIED)
+    """新增和续持复用同一组核验；不放宽保护、资金或持仓限制。"""
+    if any(leg.get("pending") for leg in book.values()):
+        raise PortfolioCheck("pending_order")
+    if set(account.positions) != set(book):
+        raise PortfolioCheck("position_set")
+    if account.orders:
+        raise PortfolioCheck("open_orders")
+    if len(account.stops) != len(book):
+        raise PortfolioCheck("protection_count")
+    if type(limit) is not int or not 1 <= limit <= MAX_SIGNED or len(book) > limit:
+        raise PortfolioCheck("seat_cap")
     total = Exposure()
     for symbol, leg in book.items():
         held = leg.get("holding")
-        if (
-            not held
-            or leg.get("pending")
-            or leg.get("issue")
-            or leg.get("exitBlocked")
-            or held["instId"] != symbol
-        ):
-            raise Rejected(UNVERIFIED)
+        if not held or leg.get("issue") or leg.get("exitBlocked") or held["instId"] != symbol:
+            raise PortfolioCheck("leg_issue")
         pos = account.positions[symbol]
-        if (
-            pos.net != number(held["net"], signed=True)
-            or pos.average != number(held["average"], positive=True)
-            or (
-                not reconciling
-                and (
-                    pos.net * (pos.mark - number(held["normal"], positive=True)) <= 0
-                    or now >= held["exitAt"]
-                )
-            )
-            or not scoped(account, symbol).covered(held, now)
+        if pos.net != number(held["net"], signed=True):
+            raise PortfolioCheck("position_size")
+        if pos.average != number(held["average"], positive=True):
+            raise PortfolioCheck("entry_price")
+        if not reconciling and (
+            pos.net * (pos.mark - number(held["normal"], positive=True)) <= 0
+            or now >= held["exitAt"]
         ):
-            raise Rejected(UNVERIFIED)
+            raise PortfolioCheck("stop" if now < held["exitAt"] else "stale")
+        if not scoped(account, symbol).covered(held, now):
+            raise PortfolioCheck("protection")
         own = exposure(leg, pos)
         total += own
         if not fits(LIMITS, account.balance.equity, own, total):
-            raise Rejected(NO_CAPACITY)
+            raise PortfolioCheck("risk_cap", NO_CAPACITY)
     return total
 
 
@@ -134,14 +176,18 @@ def budget(funds, held, added, *, slots=1):
         or max(added.notional, added.margin) * slots > funds.equity * GROSS
         or added.normal * slots > funds.equity * TOTAL_NORMAL
         or added.backup * slots > funds.equity * TOTAL_BACKUP
-        or total.notional > funds.equity * GROSS
-        or total.margin > funds.equity * GROSS
-        or added.margin + funds.equity * LIMITS.reserve_rate > funds.available
     ):
-        raise Rejected(NO_CAPACITY)
+        raise PortfolioCheck("risk_cap", NO_CAPACITY)
+    if total.notional > funds.equity * GROSS:
+        raise PortfolioCheck("gross_cap", NO_CAPACITY)
+    if total.margin > funds.equity * GROSS:
+        raise PortfolioCheck("margin_cap", NO_CAPACITY)
+    if added.margin + funds.equity * LIMITS.reserve_rate > funds.available:
+        raise PortfolioCheck("available", NO_CAPACITY)
 
 
-def summary(account, book, now, *, limit=MAX_COINS):
+def summary(account, book, now, *, limit=MAX_COINS, proofs=None):
+    risk_book = reserve_view(account, book, proofs or {}, now)
     total = Exposure()
     items = []
     for symbol, leg in sorted(book.items()):
@@ -155,6 +201,7 @@ def summary(account, book, now, *, limit=MAX_COINS):
             and pos.net == number(held["net"], signed=True)
             and scoped(account, symbol).covered(held, now)
         )
+        reserved = bool(pending and not risk_book[symbol].get("pending"))
         reference = held or pending
         items.append(
             {
@@ -164,6 +211,7 @@ def summary(account, book, now, *, limit=MAX_COINS):
                 "reviewedAt": leg.get("reviewedAt"),
                 "firstOpenedAt": held["openedAt"] if held and "openedAt" in held else None,
                 "covered": covered,
+                "receiptReserved": reserved,
                 "normalPx": reference["normal"],
                 "backupPx": held["backup"]
                 if held
@@ -196,13 +244,22 @@ def summary(account, book, now, *, limit=MAX_COINS):
         ready = False
     else:
         ready = True
+    isolated = False
+    if any(item["receiptReserved"] for item in items):
+        try:
+            validate(account, risk_book, now, limit=limit)
+            budget(account.balance, total, Exposure())
+        except Rejected:
+            pass
+        else:
+            isolated = True
     # 只有短时间内已明确受理的回执可以显示为常规核验，未知和失效保护不得降级。
     pending = [leg["pending"] for leg in book.values() if leg.get("pending")]
     checking = (
         bool(pending)
         and set(account.positions) <= set(book)
         and not account.orders
-        and len(account.stops) == sum(i["covered"] for i in items)
+        and len(account.stops) == sum(i["covered"] or i["receiptReserved"] for i in items)
         and all(
             row["state"] == "accepted"
             and type(row.get("submittedAt")) is int
@@ -212,13 +269,16 @@ def summary(account, book, now, *, limit=MAX_COINS):
         and all(
             not book[i["instId"]].get("issue")
             and (
-                i["covered"] or (i["report"] == "accepted" and not book[i["instId"]].get("holding"))
+                i["covered"]
+                or i["receiptReserved"]
+                or (i["report"] == "accepted" and i["instId"] not in account.positions)
             )
             for i in items
         )
     )
     return {
         "checkingReceipt": checking,
+        "independentReview": isolated,
         "items": items,
         "limit": limit,
         "riskNormal": amount(total.normal),

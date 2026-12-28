@@ -41,7 +41,7 @@ from .demo_session_orders import (
     reduce_only,
     restore,
 )
-from .demo_session_receipts import accepted, receipt
+from .demo_session_receipts import ReceiptCheck, accepted, receipt
 from .demo_session_signal import MODEL, RESEARCH_ONLY, Decision
 from .market import DAY, HOUR
 from .models import Side
@@ -158,6 +158,8 @@ class DemoSession:
         self._stage = "session"
         self._deferred_fault = None
         self._original_legs = set()
+        self._receipt_faults = {}
+        self._proofs = {}
         self._review = False
         self._rechecks = None
         self._recovery = None
@@ -209,6 +211,11 @@ class DemoSession:
                 else "checking"
             )
         view["reviewRequired"] = self._review
+        if view.get("portfolio"):
+            for item in view["portfolio"]["items"]:
+                p = self._state.get("book", {}).get(item["instId"], {}).get("pending")
+                if p and (report := self._receipt_faults.get(p["body"]["clOrdId"])):
+                    item["receiptDiagnostic"] = report.copy()
         view["contract"] = xp.CONTRACT
         view["threeContract"] = exploration.CONTRACT
         view["canExperiment"] = bool(
@@ -735,16 +742,22 @@ class DemoSession:
         rows, events, qualified = [], [], []
         started = now_ms()
         batch = market.BATCH
-        if api.features and not scan.waiting and scan.queue and not scan.done and active():
+        anchor = started // three.BAR * three.BAR
+        # 同一批次用同一个已闭合分钟锚点。接近边界时仅推迟扫描，不阻塞保护/收尾。
+        scanning = not scan.waiting and scan.queue and not scan.done and active()
+        if (
+            scanning
+            and started - scan.at < market.WINDOW_MS
+            and started - anchor >= three.BAR - 2200
+        ):
+            self._view.update(threeScan=scan.counts())
+            return
+        if api.features and scanning:
             from itertools import islice
 
             from .okx.features import BATCH
 
             batch = BATCH
-            anchor = started // three.BAR * three.BAR
-            if started - anchor > three.BAR - 2200 and started - scan.at < market.WINDOW_MS:
-                self._view.update(threeScan=scan.counts())
-                return
             symbols = [
                 x
                 for x in islice(scan.queue, batch)
@@ -754,12 +767,15 @@ class DemoSession:
                 api.features.prepare(symbols, anchor)
         # 已核实上笔终态后先检查同轮候选，避免后续行情请求耗尽有效入场窗口。
         while not scan.waiting and not scan.done and scan.queue and active() and len(rows) < batch:
-            stamp = started if api.features else now_ms()
-            if stamp - scan.at >= market.WINDOW_MS or stamp - started >= market.SLICE_MS:
+            stamp = started
+            current = now_ms()
+            if (
+                current - scan.at >= market.WINDOW_MS
+                or current >= anchor + three.BAR
+                or (not api.features and current - started >= market.SLICE_MS)
+            ):
                 break
             symbol = scan.queue.popleft()
-            self._last_scan[symbol] = scan.at
-            scan.visited += 1
             prior = scan.recent.get(symbol)
             due = scan.due.get(symbol, ())
             row, records = three.assess(
@@ -773,6 +789,29 @@ class DemoSession:
                 extrapolate=True,
                 on_fault=self._fault,
             )
+            gap = row.get("gapReason")
+            retry = gap in ("bar_rollover", "bar_anchor") or (
+                not api.features and gap in ("unconfirmed", "incomplete", "discontinuous")
+            )
+            if (
+                retry
+                and symbol not in scan.retried
+                and now_ms() - scan.at + 3000 < market.WINDOW_MS
+            ):
+                # 每个币每轮至多重新排队一次。丢弃旧窗口，不复用旧时刻、不补未来数据。
+                scan.retried.add(symbol)
+                scan.queue.appendleft(symbol)
+                events.append(
+                    {
+                        "kind": "risk",
+                        "instId": symbol,
+                        "scanAt": scan.at,
+                        "reason": three.GAPS[gap] + "本轮将按新时刻复核一次。",
+                    }
+                )
+                break
+            self._last_scan[symbol] = scan.at
+            scan.visited += 1
             row.update(
                 modelDomain=market.domain(symbol),
                 scanAt=scan.at,
@@ -824,6 +863,10 @@ class DemoSession:
             rows.append(row)
         events.extend(scan.progress(rows))
         self._save(*events)
+        risk_book = portfolio.reserve_view(
+            account, self._state.get("book", {}), self._proofs, self._now()
+        )
+        wait = any(leg.get("pending") for leg in risk_book.values())
         # 每次只提交一个新币意图。其余合格信号保存在本进程，下一次先核对实仓及保护。
         candidates = sorted(scan.waiting + qualified, key=market.rank)
         scan.waiting = []
@@ -847,7 +890,7 @@ class DemoSession:
                 len(self._state.get("book", {})) >= self._capacity or scan.entered >= self._capacity
             ):
                 reason = portfolio.NO_CAPACITY
-            elif self._state["pending"]:
+            elif wait:
                 if len(scan.waiting) < self._capacity:
                     scan.waiting.append(row)
                     row["reason"] = "等待前笔终态和组合复核。"
@@ -858,7 +901,8 @@ class DemoSession:
             else:
                 attempts += 1
                 before = scan.entered
-                reason = self._three_entry(account, row, scan)
+                reason = self._three_entry(account, row, scan, risk_book)
+                wait = wait or scan.entered != before
                 row.update(self._binding.api.sizing)
                 if scan.entered == before:
                     scan.refused += 1
@@ -917,13 +961,11 @@ class DemoSession:
             self._save(*self._scan.groups("pending", self._scan.queue))
             self._scan = None
 
-    def _three_entry(self, account, entry, scan):
+    def _three_entry(self, account, entry, scan, risk_book):
         t = entry["targetStart"]
         self._binding.api.sizing = {}
         try:
-            order, quote = self._binding.api.short_horizon_order(
-                account, entry, self._state.get("book", {})
-            )
+            order, quote = self._binding.api.short_horizon_order(account, entry, risk_book)
         except INVALID_DATA as exc:
             if isinstance(exc, DemoError) and exc.kind in fault.TRANSIENT and not exc.unknown:
                 self._fault(exc, "market")
@@ -1181,6 +1223,8 @@ class DemoSession:
             self._rechecks = None
             self._stage = "connect"
             self._review = False
+            self._receipt_faults.clear()
+            self._proofs.clear()
             self._strategy = None
             self._closing.clear()
             self._attempt = self._retry_at = 0
@@ -1464,7 +1508,11 @@ class DemoSession:
         current = account.view()
         if self._view.get("threeMinute"):
             summary = portfolio.summary(
-                account, self._state.get("book", {}), self._now(), limit=self._capacity
+                account,
+                self._state.get("book", {}),
+                self._now(),
+                limit=self._capacity,
+                proofs=self._proofs,
             )
             self._view["portfolio"] = summary
             current["portfolio"] = summary
@@ -1645,9 +1693,11 @@ class DemoSession:
         except INVALID_DATA as error:
             if getattr(error, "kind", None) != "not_found":
                 raise
-            self._fault(error, "receipt", pending=True)
             # 即使暂时查不到委托也核查成交，但不凭空列表或持仓推断终态。
             api.fills(order.symbol, order.exchange_id or None)
+            if self._view.get("threeMinute"):
+                raise
+            self._fault(error, "receipt", pending=True)
             return None
         self._source(detail)
         fills = api.fills(order.symbol, detail["ordId"])
@@ -1996,12 +2046,52 @@ class DemoSession:
         )
         return True
 
+    def _receipt_wait(self, symbol, pending, exc):
+        # 只读暂缺由原币的 pending 预占，不能改变会话授权或消除其他原因的硬锁。
+        # 未知提交、身份冲突和撤单结果不明不进入该路径。
+        retry = (isinstance(exc, ReceiptCheck) and exc.retry) or (
+            isinstance(exc, DemoError)
+            and exc.kind in fault.TRANSIENT | {"not_found"}
+            and not exc.unknown
+        )
+        temporary = bool(
+            retry
+            and pending
+            and pending.get("ordId")
+            and pending["state"] == "accepted"
+            and not pending.get("cancelRequested")
+            and pending["sessionId"] == self._journal.session_id
+            and pending["body"]["clOrdId"] in self._binding.api._owned
+            and not self._review
+            and not self._binding.api._unknown
+        )
+        if temporary:
+            key = pending["body"]["clOrdId"]
+            if (
+                getattr(exc, "reserved_qty", None)
+                and self._binding.api._ids.get(key) == pending["ordId"]
+            ):
+                self._proofs[key] = exc.reserved_qty
+            # 每个原号独立记账，避免一次核验成功消除别的未决或硬锁。
+            previous = self._receipt_faults.get(key)
+            row = fault.details(exc, "receipt", now_ms(), previous, pending=True)
+            self._receipt_faults[key] = row
+            if row["faultCount"] in (1, 3) or row["faultCount"] % 10 == 0:
+                self._save({"kind": "error", "instId": symbol, "reason": fault.message(row), **row})
+            self._view["experimentStatus"] = (
+                symbol + " · 原委托只读核验中，预占席位与预算，不重发。"
+            )
+        else:
+            self._fault(exc, "receipt", pending=True)
+            self._leg_issue(symbol, UNRESOLVED)
+
     def _portfolio_tick(self):
         book = self._state.get("book", {})
         if book and self._state.get("bookContract") != exploration.CONTRACT:
             raise Rejected(portfolio.UNVERIFIED)
         # 每笔按原合约、原编号对账。一个币暂时查不到，其他币仍要检查只减仓条件。
         evidence = {}
+        self._proofs.clear()
         for symbol, leg in book.items():
             if pending := leg.get("pending"):
                 try:
@@ -2013,11 +2103,12 @@ class DemoSession:
                         "rate_limit",
                         "protocol",
                         "validation",
+                        "not_found",
                     ):
                         raise
-                    self._fault(exc, "receipt", pending=True)
+                    self._receipt_wait(symbol, pending, exc)
                 except (ValueError, ArithmeticError) as exc:
-                    self._fault(exc, "receipt", pending=True)
+                    self._receipt_wait(symbol, pending, exc)
         account = self._read_account()
         recovering = bool(self._recovery)
         if recovering and not self._confirm_read(account):
@@ -2032,6 +2123,8 @@ class DemoSession:
                     reviews.append(symbol)
             except LostControl:
                 raise
+            except ReceiptCheck as exc:
+                self._receipt_wait(symbol, book[symbol].get("pending"), exc)
             except INVALID_DATA as exc:
                 if isinstance(exc, DemoError) and exc.kind in (
                     "permission",
@@ -2047,6 +2140,30 @@ class DemoSession:
                 # 局部未知时保留预占，不能据此推定空仓或重复执行。
                 self._leg_issue(symbol, "本币回执、余仓或保护待核实，禁止重发。")
 
+        # 核对的是本次调用之前的原号。新委托不能继承旧委托的证明或故障。
+        for symbol, old in book.items():
+            p = old.get("pending")
+            if not p or p["body"]["clOrdId"] not in self._receipt_faults:
+                continue
+            current = self._state["book"].get(symbol, {})
+            scope = portfolio.scoped(account, symbol)
+            if current.get("pending") or current.get("issue") or scope.orders:
+                continue
+            held = current.get("holding")
+            if not (scope.covered(held, self._now()) if held else scope.flat()):
+                continue
+            row = dict(self._receipt_faults.pop(p["body"]["clOrdId"]), faultRecovered=now_ms())
+            self._save(
+                {
+                    "kind": "error",
+                    "instId": symbol,
+                    "reason": "原委托终态、逐笔成交、净仓与保护已核实。",
+                    **row,
+                }
+            )
+        self._proofs = {
+            key: value for key, value in self._proofs.items() if key in self._receipt_faults
+        }
         if reviews:
             self._review_positions(account, reviews, recovering)
         self._account(account)
@@ -2060,7 +2177,11 @@ class DemoSession:
                 self._three_step(account)
         # 提交本身不会改变最后的实仓快照。仍需明确显示承诺和在途风险。
         self._view["portfolio"] = portfolio.summary(
-            account, self._state.get("book", {}), self._now(), limit=self._capacity
+            account,
+            self._state.get("book", {}),
+            self._now(),
+            limit=self._capacity,
+            proofs=self._proofs,
         )
         return self.snapshot()
 
@@ -2068,16 +2189,23 @@ class DemoSession:
         # 先处理触发保护的仓位，再核对组合。多币同轮共用一次账户基准，不因排在前面的币退出而误判余仓。
         self._stage = "protect"
         book = self._state["book"]
-        permitted = not (self._review or self._state["pending"] or self._binding.api._unknown)
+        problem = None
         try:
+            risk_book = portfolio.reserve_view(account, book, self._proofs, self._now())
             exposure = portfolio.validate(
-                account, book, self._now(), limit=self._capacity, reconciling=True
+                account, risk_book, self._now(), limit=self._capacity, reconciling=True
             )
             portfolio.budget(account.balance, exposure, portfolio.Exposure())
+        except portfolio.PortfolioCheck as exc:
+            problem = exc.code
         except Rejected:
-            permitted = False
+            problem = "risk_data"
         model = None
-        if permitted and not recovering and not self._closing.is_set():
+        if (
+            not (problem or self._review or self._binding.api._unknown)
+            and not recovering
+            and not self._closing.is_set()
+        ):
             try:
                 model = three.load(self._home or data_home())
             except INVALID_DATA as exc:
@@ -2094,8 +2222,10 @@ class DemoSession:
                 code = "finish"
             elif recovering:
                 code = "recovery"
-            elif not permitted or self._review or self._binding.api._unknown:
-                code = "risk"
+            elif self._binding.api._unknown:
+                code = "unknown_order"
+            elif self._review or problem:
+                code = problem or "manual"
             else:
                 code, facts, events = review.decision(
                     self._binding.api,
@@ -2167,7 +2297,9 @@ class DemoSession:
         pending, holding = leg.get("pending"), leg.get("holding")
         if pending:
             if evidence is None:
-                self._leg_issue(symbol, UNRESOLVED)
+                # 每个暂缺原因均由 _receipt_wait 独立追踪；没有任何证据时不得略过阻断。
+                if pending["body"]["clOrdId"] not in self._receipt_faults and not leg.get("issue"):
+                    self._leg_issue(symbol, UNRESOLVED)
                 return
             updated, holding, events = reconcile(
                 pending, evidence, account, holding, self._binding.source

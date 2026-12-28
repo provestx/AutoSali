@@ -4,7 +4,7 @@ from dataclasses import dataclass, field
 from decimal import Decimal
 from uuid import uuid4
 
-from .demo_session_receipts import Position, Receipt, position, protected
+from .demo_session_receipts import Position, Receipt, ReceiptCheck, position, protected
 from .demo_session_signal import Decision
 from .ledger.types import Order
 from .market import DAY, HOUR
@@ -230,6 +230,31 @@ def reconcile(pending: dict, result: Receipt, account: Account, holding: dict | 
     ):
         raise Rejected("减仓归属或方向异常")
     net = base + order.side * result.cumulative
+    if (
+        result.terminal
+        and pending["state"] == "accepted"
+        and ("entryUntil" in pending or pending.get("threeExit"))
+    ):
+        # 只允许原编号与原方向范围内的短暂快照差；不得将反向或超额仓视为延迟。
+        actual = account.positions.get(order.symbol)
+        qty = actual.net if actual else ZERO
+        if qty != net and min(base, base + order.side * order.quantity) <= qty <= max(
+            base, base + order.side * order.quantity
+        ):
+            raise ReceiptCheck("receipt_position", retry=True)
+        if (
+            len(account.orders) == 1
+            and account.orders[0].get("ordId") == result.order_id
+            and account.orders[0].get("clOrdId") == order.client_id
+        ):
+            raise ReceiptCheck("receipt_orders", retry=True)
+        if (
+            not net
+            and holding
+            and len(account.stops) == 1
+            and account.stops[0].get("algoClOrdId") == holding["clOrdId"]
+        ):
+            raise ReceiptCheck("receipt_stops", retry=True)
     account.confirmed(order.symbol, net)
     if result.terminal:
         if account.orders:

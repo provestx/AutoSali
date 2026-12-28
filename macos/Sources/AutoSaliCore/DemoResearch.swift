@@ -132,7 +132,8 @@ public enum DemoResearch {
     }
     if let policy = event["reviewSha256"], policy as? String != DemoSessionStatus.reviewContract { return false }
     if let code = event["reviewCode"] {
-      let codes = ["renew","reverse","flat","input","stale","limit","risk","market","cost","depth","stop","finish","recovery"]
+      let codes = ["renew","reverse","flat","input","stale","limit","risk","market","cost","depth","stop","finish","recovery",
+        "manual","unknown_order","pending_order","position_set","open_orders","protection_count","seat_cap","leg_issue","position_size","entry_price","protection","risk_cap","gross_cap","margin_cap","available","risk_data"]
       guard kind == "risk", event["reviewSha256"] != nil, codes.contains(code as? String ?? ""),
         let count = event["extensions"] as? Int, (0...9).contains(count) else { return false }
     }
