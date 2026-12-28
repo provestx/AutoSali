@@ -81,7 +81,7 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
   public var featureSource: String { featureSha256 == nil ? "模拟行情" : "匿名公开行情" }
   public static let reviewContract = "47efb2cdd4f22ac95c3d7d443b6b07fb52c2e1b9704417eebe4f5355585032e9"
   public static let trialReview = "d3a19c2cb31e04d83ece3067ec8e091bd8b59f92c0978ac942d8675ad4716897"
-  public static let trialTerms = "探索试仓 · 空席按原方向规则试仓，预期可能未覆盖费用。平仓核清后同币冷却六分钟，原席六分钟内换币须新窗口且覆盖成本。轻微转弱最多缓冲两轮，明显反向或保护失效退出，最多十窗。"
+  public static let trialTerms = "探索试仓 · 空席按原方向规则试仓，预期可能未覆盖费用。本场平仓核清后同币冷却六分钟，原席六分钟内换币须新窗口且覆盖成本。正常结束且账户核清后，新场次不继承冷却。轻微转弱最多缓冲两轮，明显反向或保护失效退出，最多十窗。"
   public static let costTerms = "严格成本筛选 · 可能整场空仓。开仓须覆盖双边手续费、价差、每侧至少 1 基点滑点和 2 基点缓冲。原向概率 ≥48%、原向收益 ≥−2 基点且反手增益不足，最多缓冲两轮。反向概率 ≥52% 且收益反向、保护或行情不合格则退出。共限十窗，不直接反手。"
   public static let legacyReview = "4d51f33c2c6e032ed0dec2963536adc8ad14bf09384303d0ecaf1dd621aa2f3c"
   public let reviewSha256: String?

@@ -1460,6 +1460,9 @@ class DemoSession:
                         )
                         if restored:
                             restored.update(experiment=False, threeMinute=True)
+                        elif self._journal.previous_ended():
+                            # 先留存跨场证据，直至新连接实际读到专户空仓。中途断线也不能按时间推断。
+                            self._state["retiredSession"] = self._journal.previous_id
                 if restored.get("threeMinute"):
                     from .strategies.contract import FrozenStrategy
                     from .strategies.portfolio import checked_entry
@@ -1655,6 +1658,24 @@ class DemoSession:
     def _account(self, account: Account):
         self._stage = "account"
         current = account.view()
+        if (
+            self._state.get("retiredSession")
+            and self._state["retiredSession"] != self._journal.session_id
+            and not self._view.get("startedAt")
+            and self._view["verified"]
+            and self._flat_before()
+            and not self._outstanding()
+            and account.flat()
+        ):
+            # 只清上场的换手约束。保留旧账、日频信号水位和所有安全状态。
+            for name in (
+                "closedSeats",
+                "restUntil",
+                "cooldowns",
+                "threeCooldown",
+                "retiredSession",
+            ):
+                self._state.pop(name, None)
         if self._view.get("threeMinute"):
             summary = portfolio.summary(
                 account,

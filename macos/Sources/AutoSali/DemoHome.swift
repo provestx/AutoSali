@@ -166,7 +166,7 @@
         }
         if status.rolling {
           if status.reviewSha256 == DemoSessionStatus.trialReview {
-            Text("探索试仓 · 每 180 秒复评 · 同币平仓冷却六分钟 · 最多十窗").font(.callout)
+            Text("探索试仓 · 每 180 秒复评 · 本场同币平仓冷却六分钟 · 最多十窗").font(.callout)
           } else {
             Text(status.reviewSha256 == DemoSessionStatus.reviewContract ? "严格成本筛选 · 每 180 秒复评 · 转弱最多缓冲两轮 · 总计最多十窗" : "每 180 秒复评 · 同向合格续持 · 最多十窗").font(.callout)
           }

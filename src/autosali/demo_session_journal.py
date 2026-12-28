@@ -109,6 +109,28 @@ class Journal:
         if not self.owned or not self._held():
             raise LostControl("已失去模拟会话执行权")
 
+    def previous_ended(self):
+        """只认当前专户上次检查点对应的最终会话事件，不按时间间隔推定已结束。"""
+        self.check()
+        sid = self.previous_id
+        if (
+            not isinstance(sid, str)
+            or not re.fullmatch("[a-f0-9]{32}", sid)
+            or sid == self.session_id
+        ):
+            return False
+        row = self.conn.execute(
+            """SELECT payload FROM snapshots WHERE category=%s
+               AND payload->>'sessionId'=%s AND payload->>'kind'='session'
+               ORDER BY id DESC LIMIT 1""",
+            (EVENTS, sid),
+        ).fetchone()
+        return bool(
+            row
+            and row[0].get("state") == "ended"
+            and row[0].get("source") == ("fixture" if self.fixture else "local")
+        )
+
     def resume_closing(self, now):
         """旧版收尾只接续同一专户的原编号，不恢复旧策略、入场计划或执行权。"""
         self.check()
@@ -148,13 +170,14 @@ class Journal:
             return {}
         run = session[0]
         start = run.get("startedAt")
+        states = {"running", "paused"}
+        if portfolio or isinstance(contract, tuple):
+            # 三分钟空仓时也可能中断在阻断或重连阶段。只恢复记录，不恢复授权。
+            states.update(("blocked", "recovering"))
+        if portfolio:
+            states.add("finishing")
         if (
-            run.get("state")
-            not in (
-                ("running", "paused", "blocked", "finishing", "recovering")
-                if portfolio
-                else ("running", "paused")
-            )
+            run.get("state") not in states
             or run.get("model") != model
             or run.get("source") != ("fixture" if self.fixture else "local")
             or run.get("experimentSha256")
@@ -210,12 +233,13 @@ class Journal:
         }
 
     def three_history(self, at):
-        """一次取回仍在分钟回读范围内的记录。去重跨会话，标签只归入原会话。"""
+        """只取本场预测与标签，重启沿用原场编号。研究摘要仍按输入窗口跨场去重。"""
         from .demo_three import BAR, COUNT, PIN, STEP
 
         self.check()
         rows = self.conn.execute(
             """SELECT payload FROM snapshots WHERE category=%s AND at_ms>=%s
+            AND payload->>'sessionId'=%s
             AND payload->>'source'=%s AND payload->>'modelDigest'=%s
             AND COALESCE(payload->>'featureSha256','')=%s
             AND payload->>'predictionKind' IN ('three_minute','three_minute_label')
@@ -223,6 +247,7 @@ class Journal:
             (
                 EVENTS,
                 at - COUNT * BAR - STEP,
+                self.session_id,
                 "fixture" if self.fixture else "local",
                 PIN,
                 self.feature or "",
