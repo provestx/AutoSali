@@ -30,6 +30,10 @@
     static func money(_ value: Double) -> String {
       value.formatted(.number.precision(.fractionLength(2)))
     }
+    static func pnl(_ raw: String?) -> String {
+      guard let raw, let value = Double(raw), value.isFinite else { return "待核实" }
+      return value.formatted(.number.precision(.fractionLength(2...6)))
+    }
     static func decimal(_ raw: String) -> String {
       guard let exact = Decimal(string: raw, locale: Locale(identifier: "en_US_POSIX")) else {
         return "—"

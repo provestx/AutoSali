@@ -166,6 +166,25 @@ def _event(key, at, row):
             event["orderId"] = row["ordId"]
 
     detail = research.reason(row)
+    if row.get("edgeBps") is not None:
+        if row.get("comparedSymbol"):
+            add(
+                "同窗换币对照",
+                check_symbol(row["comparedSymbol"]) + " · 新币单侧费率上限 5 基点，仅比较",
+            )
+        else:
+            add("比较基准", "反手与续持" if row.get("reviewCode") else "新开一轮与空仓")
+        for field, label in (
+            ("edgeBps", "预测增益"),
+            ("switchCostBps", "预计增量成本含缓冲"),
+            ("edgeAfterCostBps", "扣成本后增益"),
+            ("futureFeeBps", "未来双边费率"),
+            ("spreadCostBps", "价差"),
+            ("impactCostBps", "滑点估计"),
+            ("bufferBps", "缓冲"),
+        ):
+            if value := research.amount(row, field):
+                add(label, f"{Decimal(value):+.3f} 基点")
     if row.get("predictionKind") in ("three_minute", "three_minute_label", "three_minute_gap"):
         origin = "匿名公开行情" if row.get("featureSha256") == research.three.PUBLIC else "模拟行情"
         add(
@@ -333,6 +352,14 @@ def _event(key, at, row):
         add("成交号", trade)
         fee = research.amount(row, "fee") if row.get("feeCcy") == "USDT" else None
         pnl = research.amount(row, "fillPnl")
+        if pnl is not None and fee is not None:
+            net = Decimal(pnl) + Decimal(fee)
+            detail += f" · 本笔净额 {net:+.6f} USDT"
+            add("本笔净额（不含其他成交和资金费）", f"{net:+.6f} USDT")
+        else:
+            add("本笔净额", "待核实")
+        if row.get("feeCcy") == "USDT" and (rate := research.amount(row, "actualFeeBps")):
+            add("实际费率（正为扣费）", f"{Decimal(rate):+.4f} 基点")
         add("手续费与返佣", "待核实" if fee is None else f"{fee} USDT · 负为扣费，正为返佣")
         add("本笔平仓损益", "待核实" if pnl is None else f"{pnl} USDT · 未扣费")
         add("滑点估算", _slippage(row, price))
@@ -353,12 +380,16 @@ def _event(key, at, row):
         ):
             add(name, balance[field] + " USDT" if balance[field] is not None else None)
         for pos in positions or []:
-            add(pos["symbol"], f"净持仓 {pos['net']} 张 · 浮动盈亏 {pos['upl'] or '—'} USDT")
+            value = pos.get("currentNet")
+            label = f"{Decimal(value):+.6f} USDT" if value else "待核实"
+            add(pos["symbol"], f"净持仓 {pos['net']} 张 · 当前仓净盈亏 {label}")
     elif kind == "risk" and row.get("reviewCode"):
         from .. import demo_review
 
         title = "复评 · 续持原仓" if row["reviewCode"] == "renew" else "复评 · 只减仓退出意图"
-        detail = demo_review.REASONS.get(row["reviewCode"], "复评原因未核实")
+        detail = research.reason(row) or demo_review.REASONS.get(
+            row["reviewCode"], "复评原因未核实"
+        )
         for metric, label in (
             ("firstOpenedAt", "开仓回执"),
             ("reviewedAt", "实际复评"),
@@ -726,6 +757,8 @@ def observe(conn, req: dict) -> dict:
             result["curve"] = [_balance(t, row) for t, row in reversed(samples)]
             t, latest = samples[0]
             result["positions"] = research.positions(latest)
+            if "symbolTotals" in latest:
+                result["symbolTotals"] = research.totals(latest)
             if timeline and result["positions"] is not None:
                 book = latest.get("portfolio") or {}
                 if book.get("verified") is True and type(book.get("limit")) is int:

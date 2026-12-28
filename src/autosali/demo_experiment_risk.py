@@ -214,7 +214,7 @@ def proposal(
     direction = SIDES[side]
     product, leverage, mmr, fee, caps = _spec(reader, symbol, target_percent)
     depths = {}
-    mark, edge, quote, _, _ = _quote(
+    mark, edge, quote, _, spread = _quote(
         reader, product, direction, daily=reference is None, depths=depths
     )
     if reference is not None and not target_percent and min(depths.values()) < product.minimum:
@@ -332,6 +332,12 @@ def proposal(
             sizing["sizeReason"] = "risk"
     if not product.minimum <= plan.quantity <= requested or plan.leverage != leverage:
         raise Rejected(UNSAFE)
+    if reference is not None and sizing is not None:
+        sizing.update(
+            entryFeeBps=format(fee * 10000, "f"),
+            entrySpreadBps=format(spread, ".10f"),
+            entrySlipBps=format(abs(edge - mark) * 10000 / mark, ".10f"),
+        )
     order = Order(
         uuid4().hex,
         symbol,

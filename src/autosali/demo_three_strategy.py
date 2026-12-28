@@ -58,6 +58,12 @@ REVIEW = sha(
 )
 
 
+COST_REVIEW = sha(
+    b"autosali.3m.review.v2/okx-demo/v1-safety/fee-book/entry-roundtrip/impact1bp-side/buffer2bp/hold48pct-minus2bp-max2/strong52pct/keep-seat"
+)
+REVIEWS = (REVIEW, COST_REVIEW)
+
+
 def direction(p, r, *, comparison=False):
     floor = COST if comparison else 0
     if p >= Decimal(".55") and r > floor:

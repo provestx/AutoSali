@@ -120,7 +120,7 @@ def _item(row, begin, end):
     raise BillCheck("bill_kind", row)
 
 
-def breakdown(reader, begin, end):
+def breakdown(reader, begin, end, *, evidence=None):
     try:
         now = reader.server_ms()
     except Rejected:
@@ -141,4 +141,25 @@ def breakdown(reader, begin, end):
         for row in _pages(reader, begin, end):
             key, value = _item(row, begin, end)
             totals[key] += value
+            if evidence is not None and key in ("funding", "tradingFees"):
+                try:
+                    symbol = check_symbol(row.get("instId"))
+                except Rejected:
+                    evidence["uncertain"] = True
+                    continue
+                if key == "funding":
+                    evidence["funding"].setdefault(symbol, []).append((timestamp(row["ts"]), value))
+                else:
+                    trades = evidence["trades"].setdefault(symbol, {})
+                    trade = row.get("tradeId")
+                    if (
+                        not isinstance(trade, str)
+                        or not re.fullmatch(r"[1-9][0-9]{0,39}", trade)
+                        or trade in trades
+                    ):
+                        evidence["bad"].add(symbol)
+                    else:
+                        trades[trade] = value
+                        if row.get("ordId"):
+                            evidence.setdefault("orders", {})[symbol, trade] = row["ordId"]
     return {"through": end, **{k: format(v, "f") for k, v in totals.items()}}

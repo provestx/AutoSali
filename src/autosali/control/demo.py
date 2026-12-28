@@ -201,7 +201,7 @@ class DemoController:
             required.add("featureSha256")
         rolling = "reviewSha256" in req
         if rolling:
-            if op != "demoThree" or req["reviewSha256"] != demo_three_strategy.REVIEW:
+            if op != "demoThree" or req["reviewSha256"] not in demo_three_strategy.REVIEWS:
                 _refuse()
             required.add("reviewSha256")
         target = req.get("notionalPercent", 0)
@@ -354,7 +354,9 @@ class DemoController:
         payload = {k: req[k] for k in identity} if catalog else keys
         self.pending = (
             op,
-            (payload, target, rolling, public_input) if op == "demoThree" else payload,
+            (payload, target, req.get("reviewSha256"), public_input)
+            if op == "demoThree"
+            else payload,
         )
         self.wake.set()
         return {}
@@ -394,7 +396,8 @@ class DemoController:
                     self.cancelled,
                     identity=pick,
                     target_percent=target,
-                    rolling=rolling,
+                    rolling=bool(rolling),
+                    cost_aware=rolling == demo_three_strategy.COST_REVIEW,
                     public_input=public_input,
                 )
             return self.session.three_minute(self.cancelled, identity=keys)

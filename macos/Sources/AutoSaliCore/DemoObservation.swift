@@ -118,6 +118,7 @@ public struct DemoObservation: Decodable, Sendable {
   public struct Position: Decodable, Identifiable, Sendable {
     public let symbol, net: String
     public let average, mark, upl: String?
+    public let currentNet, sessionNet, currentGross, exitEstimate: String?
     public let realizedPnl, fee, fundingFee: String?
     public let updatedAt: Int?
     public var id: String { symbol }
@@ -139,6 +140,12 @@ public struct DemoObservation: Decodable, Sendable {
   public let sessionId: String?
   public let curve: [Balance]
   public let positions: [Position]?
+  public struct CoinResult: Decodable, Sendable, Equatable, Identifiable {
+    public let symbol: String
+    public let sessionNet, grossRealized, actualFees, actualFunding, netRealized: String?
+    public var id: String { symbol }
+  }
+  public let symbolTotals: [CoinResult]?
   public let positionsAt: Int?
   public let positionLimit, occupiedSlots: Int?
   public var capacityText: String {
@@ -205,6 +212,14 @@ public struct DemoObservation: Decodable, Sendable {
       }
       return true
     }
+    if let totals = symbolTotals {
+      guard Set(totals.map(\.symbol)).count == totals.count else { throw ClientError.mismatch }
+      for coin in totals {
+        guard coin.symbol.range(of: #"\A[A-Z0-9]{1,40}-USDT-SWAP\z"#, options:.regularExpression) != nil,
+          [coin.sessionNet,coin.grossRealized,coin.actualFees,coin.actualFunding,coin.netRealized].allSatisfy(amount)
+        else { throw ClientError.mismatch }
+      }
+    }
     let trading = query.timeline == true
     let ordered = zip(events, events.dropFirst()).allSatisfy { left, right in
       if trading && left.at != right.at { return left.at > right.at }
@@ -215,7 +230,7 @@ public struct DemoObservation: Decodable, Sendable {
       positionsAt.map({ $0 == curve.last?.at }) ?? true,
       Set((positions ?? []).map(\.symbol)).count == (positions ?? []).count,
       (positions ?? []).allSatisfy({
-        [$0.net, $0.average, $0.mark, $0.upl, $0.realizedPnl, $0.fee, $0.fundingFee].allSatisfy(
+        [$0.net, $0.average, $0.mark, $0.upl, $0.currentNet, $0.sessionNet, $0.currentGross, $0.exitEstimate, $0.realizedPnl, $0.fee, $0.fundingFee].allSatisfy(
           amount)
       }),
       zip(curve, curve.dropFirst()).allSatisfy({ $0.at < $1.at }),

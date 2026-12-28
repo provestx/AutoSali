@@ -103,7 +103,7 @@
             ?? (status.startedAt == nil ? "尚未启动" : "等待第二次快照"),
           tint: tint(status.change?.amount)
         ).fundCard()
-        Metric(name: "持仓浮动盈亏", value: account.upl, caption: profitCaption, tint: tint(account.upl))
+        Metric(name: "持仓毛浮动盈亏", value: account.upl, caption: profitCaption, tint: tint(account.upl))
           .fundCard()
       }
     }
@@ -147,6 +147,10 @@
       Panel("组合持仓   ·   \(book.items.count) / \(book.limit) 席") {
         Text("预测及标签 · " + status.featureSource + "   /   委托及成交 · 官方模拟盘")
           .font(.caption).foregroundStyle(.secondary)
+        if let distribution = account.distribution {
+          Text(distribution + "   ·   空席 \(max(0,book.limit - book.items.count))")
+            .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+        }
         if !book.verified {
           if book.independentReview == true && status.reviewRequired != true && status.verified && foreign.isEmpty {
             Label("原委托明细待齐 · 已预留席位及预算，其他币可独立复核", systemImage: "clock").foregroundStyle(Style.amber)
@@ -161,7 +165,7 @@
           Label("本场 \(book.limit) 席已满 · 继续逐币管理，空出席位后再评估新仓", systemImage: "checkmark.circle")
         }
         if status.rolling {
-          Text("每 180 秒复评 · 仅同向合格时续持 · 每币最多 10 个窗口").font(.callout)
+          Text(status.reviewSha256 == DemoSessionStatus.reviewContract ? "成本感知 · 每 180 秒复评 · 转弱最多缓冲两轮 · 总计最多十窗" : "每 180 秒复评 · 同向合格续持 · 最多十窗").font(.callout)
         }
         if book.items.isEmpty && foreign.isEmpty {
           Label(account.positions == nil ? "持仓明细待核实" : "当前空仓", systemImage: "tray")
@@ -173,7 +177,7 @@
             VStack(alignment: .leading) { ForEach(legs) { item in compact(item) } }
           }
           ForEach(foreign) { p in
-            Text("\(p.instId) · 未认领 · 净仓 \(p.pos) 张 · 浮盈亏 \(p.upl) USDT")
+            Text("\(p.instId) · 未认领 · 净仓 \(p.pos) 张 · 净盈亏待核实 · 毛浮动 \(Style.pnl(p.upl)) USDT")
               .foregroundStyle(Style.loss)
           }
         }
@@ -229,10 +233,10 @@
     }
 
     private func pnl(_ item: Leg) -> some View {
-      let raw = position(item)?.upl
+      let raw = position(item)?.currentNet
       let value = raw.flatMap { Double($0) } ?? 0
-      let label = value > 0 ? "盈 " : value < 0 ? "亏 " : ""
-      let amount = label + (raw ?? "待核")
+      let label = value > 0 ? "净盈 " : value < 0 ? "净亏 " : "净额 "
+      let amount = label + Style.pnl(raw)
       return Text(amount).lineLimit(1).minimumScaleFactor(0.8).help(amount).foregroundStyle(
         value > 0 ? Style.teal : value < 0 ? Style.loss : Color.primary)
     }
@@ -257,7 +261,7 @@
           Text("方向")
           Text("净张数")
           Text("名义 / 占用")
-          Text("浮盈亏")
+          Text("当前仓净盈亏")
           Text("止损 / 兜底")
           Text(status.rolling ? "复评 · 北京" : "到期 · 北京")
           Text("最近回执")
@@ -429,13 +433,13 @@
               GridRow {
                 Text("合约")
                 Text("数量（张）").gridColumnAlignment(.trailing)
-                Text("浮动盈亏（USDT）").gridColumnAlignment(.trailing)
+                Text("当前仓净盈亏（USDT）").gridColumnAlignment(.trailing)
               }.font(.callout.weight(.medium)).foregroundStyle(.secondary)
               ForEach(positions) { p in
                 GridRow {
                   Text(p.instId + (p.pos.hasPrefix("-") ? " · 空" : " · 多"))
                   Text(p.pos)
-                  Text(p.upl).foregroundStyle(p.upl.hasPrefix("-") ? Style.loss : Style.teal)
+                  Text(Style.pnl(p.currentNet)).foregroundStyle((p.currentNet ?? "").hasPrefix("-") ? Style.loss : Color.primary)
                 }.monospacedDigit().textSelection(.enabled)
               }
             }
