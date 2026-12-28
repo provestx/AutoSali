@@ -1,0 +1,92 @@
+"""北京时间日导出，全为本机测试库合成样本。"""
+
+import hashlib
+import json
+
+import pytest
+from test_demo_observe import FILL, REQ, SESSION, insert
+
+from autosali.control import demo_observe
+from autosali.control.demo_observe import observe
+from autosali.market import DAY, HOUR
+from autosali.settings import Rejected
+
+pytestmark = pytest.mark.postgres
+START = DAY * 20000 - 8 * HOUR
+QUERY = REQ | {"dayStart": START, "export": {}}
+
+
+def test_multi_session_day_pages_anchored_and_redacted(pg_db, monkeypatch):
+    db, _, _ = pg_db
+    monkeypatch.setattr(demo_observe, "now_ms", lambda: START + DAY + 1)
+    insert(db, SESSION, sid="previous", start=START - 1, source="local")
+    insert(db, SESSION, sid="next", start=START + DAY, source="local")
+    insert(db, SESSION, sid="fixture", start=START)
+    for i in range(125):
+        insert(
+            db,
+            SESSION | {"secret": "not-for-export"},
+            sid=f"case{i}",
+            start=START + i,
+            source="local",
+        )
+    insert(db, FILL, sid="case0", start=START + 100, source="okx_demo")
+    insert(db, FILL, sid="case1", start=START + DAY - 1, source="okx_demo")
+    insert(db, SESSION, sid="final", start=START + DAY - 1, source="local")
+    first = observe(db, QUERY)
+    assert not first["sessions"] and not first["events"]
+    a = first["export"]
+    assert a["recordedCount"] == 128 and a["at"] == START + DAY - 1
+    insert(db, SESSION, sid="late", start=START + 1, source="local")
+    b = observe(db, QUERY | {"export": {k: a[k] for k in ("through", "before", "at")}})["export"]
+    assert b["before"] is None and b["through"] == a["through"]
+    assert a["duplicates"] + b["duplicates"] == 1
+    for page in (a, b):
+        raw = "\n".join(page["lines"]) + "\n"
+        assert hashlib.sha256(raw.encode()).hexdigest() == page["sha256"]
+        assert "case0" not in raw and "not-for-export" not in raw
+    records = [json.loads(line) for line in a["lines"] + b["lines"]]
+    assert len({r["eventId"] for r in records}) == len(records) == 127
+    assert len({r["sessionId"] for r in records}) == 126
+    assert sum(r["kind"] == "fill" for r in records) == 1
+    assert all(
+        START <= r["recordedAt"] < START + DAY and r["independent"] is False for r in records
+    )
+
+
+def test_current_day_empty_exact_boundary_and_bad_inputs(pg_db, monkeypatch):
+    db, _, _ = pg_db
+    monkeypatch.setattr(demo_observe, "now_ms", lambda: START + 20)
+    assert observe(db, QUERY)["export"] is None
+    insert(db, SESSION, SESSION, start=START + 20, source="local")
+    page = observe(db, QUERY)["export"]
+    assert page["recordedCount"] == 1 and page["at"] == START + 20
+    for invalid in (
+        {"dayStart": True},
+        {"dayStart": START + 1},
+        {"dayStart": START + DAY},
+        {"sessionId": "s1"},
+        {"kind": "risk"},
+        {"export": {"at": START + 21, "through": 2, "before": 1}},
+    ):
+        with pytest.raises(Rejected):
+            observe(db, QUERY | invalid)
+    insert(db, FILL, FILL | {"fillPx": "99"}, start=START, source="okx_demo")
+    with pytest.raises(Rejected):
+        observe(db, QUERY)
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"environment": "live"},
+        {"mode": "live"},
+        {"x-simulated-trading": "0"},
+        {"dataSource": "fixture"},
+    ],
+)
+def test_invalid_duplicate_cannot_hide_behind_first_trade(pg_db, extra):
+    db, _, _ = pg_db
+    insert(db, FILL, FILL | extra, start=START, source="okx_demo")
+    with pytest.raises(Rejected):
+        observe(db, QUERY)

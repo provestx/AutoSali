@@ -1,3 +1,7 @@
+# 0.5.18 · 逐币续持、行情覆盖和全天记录
+
+基于 0.5.17 正式提交 06c90bd。新增两个独立会话契约。续持与匿名特征均在启动时确认并冻结，不修改签名方向策略、模型权重或 Daily。匿名读取按 [OKX 文档](https://www.okx.com/docs-v5/en/#order-book-trading-market-data-get-candlesticks-history) 使用 1m、close、vol 和 confirm。行情客户端无认证字段，模拟资金写入沿用原适配器。续持只改持仓下一复评时刻，不改原预测。
+
 # 0.5.17 · 只读复核、名义预算与首页刷新
 
 基于 0.5.16 正式提交 b9fe0ba。对照 [OKX 余额](https://www.okx.com/docs-v5/en/#trading-account-rest-api-get-balance)、[系统时间](https://www.okx.com/docs-v5/en/#public-data-rest-api-get-system-time) 和[合约规格](https://www.okx.com/docs-v5/en/#public-data-rest-api-get-instruments)。uTime 为最后更新，闲置资产允许旧值。略超前只重新取时一次，仍晚于样本则拒绝本轮。偏差超过一秒、校时往返超过两秒均不得自动执行。临时禁写只在内存，按原执行代次、身份和策略核对，不调用启动。签名方向规则保持原样，附加定量契约独立确认。未改模型及预测标签。

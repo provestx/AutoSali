@@ -171,6 +171,7 @@
       VStack(alignment: .leading, spacing: 16) {
         HStack(alignment: .top) {
           Heading(title: "模拟盘观察", detail: "只读 · 虚拟资金 · 全部为北京时间")
+          DemoDayExport(load: load)
           if replay.loaded == key.query, let session = replay.data?.session {
             Button {
               export(session)

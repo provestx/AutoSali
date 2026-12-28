@@ -185,3 +185,11 @@ public struct RunDiagnostic: Decodable, Sendable, Equatable {
       + faultRequestId
   }
 }
+
+extension RunDiagnostic {
+  // 运维审计重用同一白名单。日志即使被替换也不能带出任意诊断文本。
+  static func auditFields(_ stage: String, _ kind: String, _ endpoint: String, _ check: String?) -> Bool {
+    stages[stage] != nil && issues[kind] != nil && endpoints[endpoint] != nil
+      && (check.map { checks[$0] != nil } ?? true)
+  }
+}

@@ -47,6 +47,7 @@ class Journal:
         self.conn = conn
         self.account = account
         self.fixture = fixture
+        self.feature = None
         self.session_id = uuid4().hex
         self.previous_id = None
         self.owned = False
@@ -172,6 +173,8 @@ class Journal:
                     "runContract": run["experimentSha256"],
                     "runStrategy": run.get("strategySha256"),
                     "runLimit": run.get("strategyLimit"),
+                    "featureSha256": run.get("featureSha256"),
+                    "reviewSha256": run.get("reviewSha256"),
                     "notionalPercent": run.get("notionalPercent", 0),
                     "sizingSha256": run.get("sizingSha256"),
                 }
@@ -213,9 +216,16 @@ class Journal:
         rows = self.conn.execute(
             """SELECT payload FROM snapshots WHERE category=%s AND at_ms>=%s
             AND payload->>'source'=%s AND payload->>'modelDigest'=%s
+            AND COALESCE(payload->>'featureSha256','')=%s
             AND payload->>'predictionKind' IN ('three_minute','three_minute_label')
             ORDER BY id DESC""",
-            (EVENTS, at - COUNT * BAR - STEP, "fixture" if self.fixture else "local", PIN),
+            (
+                EVENTS,
+                at - COUNT * BAR - STEP,
+                "fixture" if self.fixture else "local",
+                PIN,
+                self.feature or "",
+            ),
         )
         recent, due, labeled = {}, {}, set()
         for (row,) in rows:

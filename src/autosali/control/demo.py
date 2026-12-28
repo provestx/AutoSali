@@ -194,6 +194,16 @@ class DemoController:
             _refuse()
         fields = SHAPES[op]
         required = fields | {"op"}
+        public_input = "featureSha256" in req
+        if public_input:
+            if op != "demoThree" or req["featureSha256"] != demo_three.PUBLIC:
+                _refuse()
+            required.add("featureSha256")
+        rolling = "reviewSha256" in req
+        if rolling:
+            if op != "demoThree" or req["reviewSha256"] != demo_three_strategy.REVIEW:
+                _refuse()
+            required.add("reviewSha256")
         target = req.get("notionalPercent", 0)
         if op == "demoThree" and "notionalPercent" in req:
             if type(target) is not int or target not in TARGETS:
@@ -254,7 +264,17 @@ class DemoController:
         ):
             _refuse()
         if op == "demoThree" and (
-            (view.get("resumeExits") and "notionalPercent" in req)
+            (view.get("resumeExits") and (public_input or rolling or "notionalPercent" in req))
+            or (
+                view.get("startedAt")
+                and not view.get("resumeExits")
+                and view.get("featureSha256") != req.get("featureSha256")
+            )
+            or (
+                view.get("startedAt")
+                and not view.get("resumeExits")
+                and view.get("reviewSha256") != req.get("reviewSha256")
+            )
             or (
                 view.get("startedAt")
                 and not view.get("resumeExits")
@@ -322,7 +342,10 @@ class DemoController:
         if multi:
             identity.add("strategyLimit")
         payload = {k: req[k] for k in identity} if catalog else keys
-        self.pending = (op, (payload, target) if op == "demoThree" else payload)
+        self.pending = (
+            op,
+            (payload, target, rolling, public_input) if op == "demoThree" else payload,
+        )
         self.wake.set()
         return {}
 
@@ -356,9 +379,13 @@ class DemoController:
             if self.session.snapshot()["resumeExits"] != (op == "resumeThreeExits"):
                 _refuse()
             if op == "demoThree":
-                pick, target = keys
+                pick, target, rolling, public_input = keys
                 return self.session.three_minute(
-                    self.cancelled, identity=pick, target_percent=target
+                    self.cancelled,
+                    identity=pick,
+                    target_percent=target,
+                    rolling=rolling,
+                    public_input=public_input,
                 )
             return self.session.three_minute(self.cancelled, identity=keys)
         if op == "demoExperiment":
@@ -399,7 +426,12 @@ class DemoController:
                         if delay and self.view.get("finishStep") == "second":
                             delay = min(delay, 1)
                         if delay and self.view.get("threeMinute") and self.view.get("pending"):
-                            delay = min(delay, 1.5)
+                            delay = min(
+                                delay,
+                                0.75
+                                if (self.view.get("portfolio") or {}).get("checkingReceipt")
+                                else 1.5,
+                            )
                         scan = self.view.get("threeScan")
                         if (
                             delay

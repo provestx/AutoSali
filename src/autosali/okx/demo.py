@@ -352,6 +352,7 @@ class DemoAPI:
         self._unresolved_ids = set()
         self._scan_products = {}
         self._target_percent = 0
+        self.features = None
         self.sizing = {}
         self._strategy = None
         self._write_hold = False
@@ -468,7 +469,11 @@ class DemoAPI:
         }
 
     @_operation
-    def start(self, *, strategy=None, target_percent=0) -> dict:
+    def start(self, *, strategy=None, target_percent=0, public_input=False) -> dict:
+        from .features import Features
+
+        if type(public_input) is not bool:
+            raise Rejected("行情来源异常")
         from ..demo_experiment_risk import TARGETS
 
         if type(target_percent) is not int or target_percent not in TARGETS:
@@ -484,6 +489,7 @@ class DemoAPI:
         with self._switch:
             if generation != self._generation:
                 raise DemoError("paused", "启动期间已暂停模拟会话")
+            self.features = Features(self._mock_transport) if public_input else None
             self._target_percent = target_percent
             self._strategy = strategy
             self._write_hold = False
@@ -1024,6 +1030,8 @@ class DemoAPI:
         if not self._running or self._exits_only or abs(now_ms() - self._reader.server_ms()) > 1000:
             raise Rejected("未核实扫描时钟或会话")
         products, universe, unsupported = discover(self._reader)
+        if self.features:
+            self.features.match(products, self.account_clock())
         prices = quotes(self._reader, products)
         self._scan_products = {s: products[s] for s in prices}
         return products, universe, unsupported, prices
@@ -1034,6 +1042,13 @@ class DemoAPI:
 
         if self._source == "fixture" and self._mock_transport is None:
             raise Rejected("离线传输缺失")
+        if self.features:
+            from .features import Features
+
+            market = Features(self._mock_transport)
+            market.specs = self.features.specs.copy()
+            market.after, market.until = self.features.after, self.features.until
+            return market
         reader = _Reader(None, None)
         reader._offset = self._reader._offset
         reader._synced_at = self._reader._synced_at
@@ -1045,6 +1060,10 @@ class DemoAPI:
     def research_minutes(self, symbol, anchor):
         check_symbol(symbol)
         self._ready()
+        if self.features:
+            if self.account_clock() // 60000 * 60000 != anchor:
+                raise Rejected("分钟行情时钟或合约不符")
+            return self.features.research_minutes(symbol, anchor)
         return _minutes(self._reader, symbol, anchor)
 
     @_operation
@@ -1098,6 +1117,33 @@ class DemoAPI:
         return order, quote
 
     @_operation
+    def review_market(self, symbol, leg):
+        """只取既有净仓的退出侧报价、深度与现行费率，不产生意图或取得交易权。"""
+        from ..demo_experiment_risk import SIDES, _quote, _spec
+
+        self._ready()
+        if not self._running or self._write_hold or self._exits_only or self._unknown:
+            raise DemoError("paused", "未取得续持权限")
+        held = leg["holding"]
+        net = number(held["net"], signed=True)
+        product, leverage, _, fee, caps = _spec(self._reader, check_symbol(symbol), True)
+        if (
+            (
+                self.features
+                and (symbol not in self.features.specs or self.features.specs[symbol][1] != product)
+            )
+            or product.contract_value != number(leg["face"], positive=True)
+            or leverage != leg["leverage"]
+            or abs(net) % product.lot
+            or abs(net) > min(caps.values())
+        ):
+            raise Rejected("原仓规格或杠杆不符")
+        mark, edge, quote, depth, spread = _quote(
+            self._reader, product, SIDES["sell" if net > 0 else "buy"]
+        )
+        return mark, quote, depth, spread, fee * 10000, abs(mark - edge) * 10000 / mark
+
+    @_operation
     def short_horizon_order(self, account, forecast, book):
         from copy import deepcopy
 
@@ -1105,13 +1151,23 @@ class DemoAPI:
         from ..demo_experiment_risk import proposal
         from ..demo_scan import domain
         from ..demo_session_orders import QUOTE_MS
-        from ..demo_three import BAR, COST, IDENTITY, STEP
+        from ..demo_three import BAR, COST, IDENTITY, PUBLIC, PUBLIC_SOURCE, STEP
         from ..demo_three_strategy import CONTRACT, SIZING
         from ..demo_three_strategy import direction as classify
 
         self._ready()
         self._approved_entry = None
         symbol = check_symbol(forecast["instId"])
+        if forecast.get("featureSha256") != (PUBLIC if self.features else None):
+            raise Rejected("行情来源与授权不符")
+        if self.features and (
+            symbol not in self.features.specs
+            or forecast.get("dataSource")
+            != ("fixture" if self._source == "fixture" else PUBLIC_SOURCE)
+            or self.features.specs[symbol][1] != self._scan_products.get(symbol)
+            or any(forecast.get(k) != v for k, v in self.features.metadata(symbol).items())
+        ):
+            raise Rejected("公开行情与模拟合约不符")
         t = forecast["targetStart"]
         p = number(forecast["probabilityUp"])
         r = number(forecast["expectedReturnBps"], signed=True)

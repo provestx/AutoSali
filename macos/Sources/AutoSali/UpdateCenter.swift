@@ -34,7 +34,7 @@
     func currentVersion(_ channel: Channel) -> String {
       channel == .software
         ? (info?.software ?? Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString")
-          as? String ?? "0.5.17") : (current?.manifest.version ?? "未安装")
+          as? String ?? "0.5.18") : (current?.manifest.version ?? "未安装")
     }
     func refresh() {
       #if !AUTOSALI_MAC_CHECK
@@ -112,6 +112,9 @@
       guard !busy else { return }
       progress = "正在核对本机状态"
       if action.op == "check" { offers[action.channel] = nil }
+      let module: OperationsAudit.Module = action.channel == .software ? .software : .model
+      let audit = OperationsAudit.Action(rawValue: action.op)
+      if let audit { OperationsLog.note(module, audit, .started, version: action.offer?.version) }
       Task {
         defer { progress = nil }
         do {
@@ -119,6 +122,15 @@
             await self.showProgress(text)
           }
           if let state = reply.state { info = state }
+          if let audit {
+            let installed = action.channel == .software
+              ? reply.state?.installed : (reply.state?.unifiedBuild ?? reply.state?.model?.manifest.version)
+            let version = reply.offer?.version ?? action.offer?.version ?? installed
+            OperationsLog.note(module, audit, reply.ok == true ? .succeeded : .failed, version: version)
+            if reply.state?.damaged == true || reply.state?.unifiedDamaged == true {
+              OperationsLog.note(.model, .verification, .failed)
+            }
+          }
           if let value = reply.offer { offers[action.channel] = value }
           if action.op != "status" || reply.ok != true {
             failed = reply.ok != true
@@ -142,6 +154,7 @@
             prepare(action.channel, "install")
           }
         } catch {
+          if let audit { OperationsLog.note(module, audit, .unknown) }
           failed = true
           outcome = "未能完成本机核对。请从完整安装目录启动，并检查权限与磁盘空间。"
         }

@@ -245,6 +245,8 @@ async def test_finder_portfolio(pg_db, venues, clock, monkeypatch, tmp_path, key
             "model": three.MODEL,
             "revision": (await settled(request))["revision"],
         }
+        assert not (await request(**cmd, contract=strategy.CONTRACT, reviewSha256="f" * 64))["ok"]
+        assert not (await request(**cmd, contract=strategy.CONTRACT, featureSha256="0" * 64))["ok"]
         assert not (await request(**cmd, contract=strategy.V2_CONTRACT))["ok"]
         for invalid in (True, 1, 10.5, "5", 26):
             assert not (await request(**cmd, contract=strategy.CONTRACT, notionalPercent=invalid))[
@@ -258,7 +260,11 @@ async def test_finder_portfolio(pg_db, venues, clock, monkeypatch, tmp_path, key
         )["ok"]
         assert (
             await request(
-                **cmd, contract=strategy.CONTRACT, notionalPercent=10, sizingSha256=strategy.SIZING
+                **cmd,
+                contract=strategy.CONTRACT,
+                notionalPercent=10,
+                sizingSha256=strategy.SIZING,
+                reviewSha256=strategy.REVIEW,
             )
         )["ok"]
         async with asyncio.timeout(6):
@@ -268,7 +274,20 @@ async def test_finder_portfolio(pg_db, venues, clock, monkeypatch, tmp_path, key
                     break
                 await asyncio.sleep(0.03)
         assert {(o["instId"], o["side"]) for _, o in venues.posts} == {(BTC, "buy"), (ETH, "sell")}
+        assert live["reviewSha256"] == strategy.REVIEW
         assert live["notionalPercent"] == 10
+        clock[0] += three.STEP
+        async with asyncio.timeout(6):
+            while True:
+                live = await settled(request)
+                if (
+                    live.get("portfolio")
+                    and len(live["portfolio"]["items"]) == 2
+                    and all(x["extensions"] == 1 for x in live["portfolio"]["items"])
+                ):
+                    break
+                await asyncio.sleep(0.03)
+        assert len(venues.posts) == 2
         assert all(
             i["covered"] and i["quantity"] == "10" and i["sizeReason"] == "depth"
             for i in live["portfolio"]["items"]
@@ -283,6 +302,14 @@ async def test_finder_portfolio(pg_db, venues, clock, monkeypatch, tmp_path, key
         page = await request(op="demoObserve", sessionId=live["sessionId"], export={})
         events = [json.loads(line) for line in page["observation"]["export"]["lines"]]
         redacted(events)
+        reviews = [e for e in events if e.get("reviewCode") == "renew"]
+        assert len(reviews) == 2
+        for e in reviews:
+            assert e["reviewSha256"] == strategy.REVIEW and e["extensions"] == 1
+            assert e["nextReviewAt"] == e["previousExitAt"] + three.STEP
+            assert e["reviewId"] in {
+                f.get("decisionId") for f in events if f.get("predictionKind") == "three_minute"
+            }
         assert any(
             e.get("sizeReason") == "depth"
             and e["plannedQty"] == "10"
@@ -754,6 +781,28 @@ async def test_finder_multi_plan(
 
     monkeypatch.setattr(three, "score", scores)
     identity = multi_catalog(preset, limit)
+    combined = limit == 5 and preset == 3
+    if combined:
+        from autosali.okx import features
+
+        monkeypatch.setattr(features, "INTERVAL", 0)
+        old = venues.transport.handler
+
+        def public(req):
+            if req.headers.get("x-simulated-trading") == "1":
+                return old(req)
+            assert req.method == "GET" and not any(k.startswith("ok-access") for k in req.headers)
+            if req.url.path.endswith("/public/instruments"):
+                return response(venues.products)
+            assert req.url.path.endswith("/market/history-candles")
+            return response(
+                previous.minutes(
+                    int(req.url.params["after"]),
+                    previous="99.5" if req.url.params["instId"] == ETH else "102",
+                )
+            )
+
+        venues.transport.handler = public
     async with socket(pg_db, tmp_path, monkeypatch) as request:
         assert (await request(**CONFIG, revision=(await settled(request))["revision"]))["ok"]
         cmd = {
@@ -762,7 +811,14 @@ async def test_finder_multi_plan(
             "model": three.MODEL,
             "revision": (await settled(request))["revision"],
             "contract": contract,
-            **({"notionalPercent": 15, "sizingSha256": strategy.SIZING} if limit == 5 else {}),
+            **(
+                {"notionalPercent": 25 if combined else 15, "sizingSha256": strategy.SIZING}
+                if limit == 5
+                else {}
+            ),
+            **(
+                {"reviewSha256": strategy.REVIEW, "featureSha256": three.PUBLIC} if combined else {}
+            ),
             **identity,
         }
         for bad in [True, 0, maximum + 1, 1.5, "2", None]:
@@ -793,7 +849,9 @@ async def test_finder_multi_plan(
         assert all(i["covered"] for i in live["portfolio"]["items"])
         if limit == 5:
             assert len(live["threePoints"]) == 5
-            assert live["notionalPercent"] == 15 and all(o["sz"] == "10" for _, o in venues.posts)
+            assert live["notionalPercent"] == (25 if combined else 15) and all(
+                o["sz"] == "10" for _, o in venues.posts
+            )
         assert D(live["portfolio"]["gross"]) <= D(live["portfolio"]["grossLimit"])
         if limit == maximum:
             view = (await request(op="demoObserve", timeline=True, sessionId=live["sessionId"]))[
@@ -811,6 +869,12 @@ async def test_finder_multi_plan(
                     }
                 )
                 == 1
+            )
+        if combined:
+            assert live["reviewSha256"] == strategy.REVIEW and live["featureSha256"] == three.PUBLIC
+            assert any(
+                item.get("requestedLimit") == item.get("strategyLimit") == 5
+                for item in records(pg_db[0])
             )
         multi_catalog((preset + 1) % 3, 1)
         assert (await settled(request))["strategy"] == live["strategy"]
@@ -1133,7 +1197,7 @@ def test_pair_retry(pg_db, venues, clock, tmp_path, multi_catalog, monkeypatch, 
     monkeypatch.setattr(three, "score", lambda *_: (0.48, -0.1))
     with closing(DemoSession(pg_db[0], KEYS, home=tmp_path)) as s:
         s.connect()
-        s.three_minute(Event(), identity=identity)
+        s.three_minute(Event(), identity=identity, rolling=True)
         s.tick()
         v = s.tick()
         assert len(venues.positions) == len(venues.protection) == 2 and not v["pending"]
@@ -1333,3 +1397,168 @@ def test_preflight_clock_skips_unsent_intent(pg_db, venues, clock, tmp_path, mon
         assert any(
             r.get("state") == "rejected" and "未发送" in r["reason"] for r in records(pg_db[0])
         )
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize("five", [True])
+@pytest.mark.parametrize(
+    "scenario", ["renew", "reverse", "stale", "input", "cost", "stop", "restart", "limit", "flat"]
+)
+def test_rolling_portfolio(
+    pg_db, venues, clock, tmp_path, multi_catalog, monkeypatch, five, scenario
+):
+    identity = multi_catalog(3, 5)
+    count = 5 if scenario == "renew" else 1
+    venues.products = venues.products[:count]
+    with closing(DemoSession(pg_db[0], KEYS, home=tmp_path)) as s:
+        s.connect()
+        v = s.three_minute(Event(), identity=identity, target_percent=10, rolling=True)
+        for index in range(count):
+            assert v["portfolio"]["checkingReceipt"] and len(venues.posts) == index + 1
+            v = s.tick()
+        assert v["reviewSha256"] == strategy.REVIEW
+        assert len(venues.posts) == len(venues.positions) == count and not v["pending"]
+        original = dict(venues.protection)
+        for i in range(9 if scenario == "limit" else 3 if scenario == "renew" else 1):
+            clock[0] += three.STEP
+            v = s.tick()
+            assert len(venues.posts) == count, (
+                v["state"],
+                v.get("experimentStatus"),
+                [x for x in records(pg_db[0]) if x.get("reviewCode")],
+            )
+            assert venues.protection == original
+            assert all(r["extensions"] == i + 1 and r["covered"] for r in v["portfolio"]["items"])
+        if scenario == "restart":
+            s.close()
+            with closing(DemoSession(pg_db[0], KEYS, home=tmp_path)) as other:
+                restored = other.connect()
+                assert restored["resumeExits"] and restored["reviewSha256"] == strategy.REVIEW
+                clock[0] += three.STEP
+                other.tick()
+                assert len(venues.posts) == 1
+                assert other.three_minute(Event())["finishing"]
+                assert other.tick()["state"] == "ended"
+                assert len(venues.posts) == 2
+            return
+        if scenario == "renew":
+            s.finish()
+        if scenario == "reverse":
+            monkeypatch.setattr(three, "score", lambda *_: (0.42, -0.1))
+        if scenario == "flat":
+            monkeypatch.setattr(three, "score", lambda *_: (0.5, 0.0))
+        if scenario == "input":
+            monkeypatch.setattr(three, "load", lambda *_: None)
+        if scenario == "cost":
+            original_market = s._binding.api.review_market
+            monkeypatch.setattr(
+                s._binding.api,
+                "review_market",
+                lambda *args: (*original_market(*args)[:4], D(6), D(0)),
+            )
+        if scenario == "stop":
+            venues.protection.clear()
+        clock[0] += three.STEP + (31000 if scenario == "stale" else 0)
+        s.tick()
+        v = s.tick()
+        assert len(venues.posts) == 2 * count and all(
+            o["reduceOnly"] for _, o in venues.posts[count:]
+        )
+        assert not venues.positions
+        if scenario == "renew":
+            assert v["state"] == "ended"
+        rows = records(pg_db[0])
+        assert all(
+            r["targetEnd"] - r["targetStart"] == three.STEP
+            for r in rows
+            if r.get("predictionKind") == "three_minute"
+        )
+        assert sum(r.get("reviewCode") == "renew" for r in rows) == (i + 1) * count
+        if scenario not in ("renew", "stop"):
+            assert any(r.get("reviewCode") == scenario for r in rows)
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize(
+    "case",
+    ["valid", "missing", "clock", "zero", "mismatch", "redirect", "price", "retry", "refusal"],
+)
+def test_public_feature_isolation(pg_db, venues, clock, tmp_path, monkeypatch, case):
+    from autosali.control.demo_research import record
+    from autosali.okx import features
+
+    monkeypatch.setattr(features, "INTERVAL", 0)
+    monkeypatch.setattr(features.wire, "now_ms", lambda: clock[0])
+    venues.products = venues.products[:1]
+    old = venues.transport.handler
+    calls = []
+
+    def get(req):
+        if "x-simulated-trading" in req.headers:
+            assert req.headers["x-simulated-trading"] == "1" and not req.url.path.endswith(
+                "history-candles"
+            )
+            return old(req)
+        assert req.method == "GET" and req.url.host == "openapi.okx.com"
+        assert not any(
+            h.startswith("ok-access") or h in {"authorization", "cookie"} for h in req.headers
+        )
+        if req.url.path == "/api/v5/public/instruments":
+            live = dict(venues.products[0], tickSz="0.1")
+            if case == "mismatch":
+                live["ctVal"] = "123"
+            return response([live])
+        assert req.url.path == "/api/v5/market/history-candles"
+        assert req.url.params["instId"] == BTC
+        calls.append(req.url.params["after"])
+        if case == "refusal":
+            return response(status=403)
+        if case == "redirect":
+            return httpx.Response(302, headers={"location": "https://invalid.invalid/"})
+        rows = previous.minutes(int(calls[-1]), last="105" if case == "price" else "100")
+        if case == "zero":
+            rows[12][5] = "0"
+        if case == "clock":
+            clock[0] += 60000
+        if case == "missing" or (case == "retry" and len(calls) == 1):
+            rows[0][8] = "0"
+        return response(rows)
+
+    venues.transport.handler = get
+    with closing(DemoSession(pg_db[0], KEYS, home=tmp_path)) as session:
+        session.connect()
+        view = session.three_minute(Event(), target_percent=10, rolling=True, public_input=True)
+        assert view["featureSha256"] == three.PUBLIC
+        if case not in ("valid", "retry"):
+            assert not venues.posts
+            assert view["threeScan"]["scanPredicted"] == int(case == "price"), view.get("fault")
+            return
+        assert len(calls) == 1 + (case == "retry")
+        assert len(venues.posts) == 1, view
+        session.tick()
+        clock[0] += three.STEP
+        v = session.tick()
+        assert v["portfolio"]["items"][0]["extensions"] == 1
+        assert len(venues.posts) == 1
+        events = records(pg_db[0])
+        labels = [x for x in events if x.get("predictionKind") == "three_minute_label"]
+        assert len(labels) == 1 and labels[0]["featureSha256"] == three.PUBLIC
+        forecast = next(x for x in events if x.get("predictionKind") == "three_minute")
+        assert forecast["forecastKeySha256"] == labels[0]["forecastKeySha256"]
+        public = dict(forecast, source="local", dataSource=three.PUBLIC_SOURCE)
+        report = record(None, 1, forecast["generatedAt"], public, forecast["generatedAt"])[0]
+        assert report["marketEnvironment"] == "okx_public" and report["featureTick"] == "0.1"
+        with pytest.raises(Rejected):
+            record(
+                None,
+                1,
+                forecast["generatedAt"],
+                dict(public, dataSource="okx_public_history_candles_1m"),
+                forecast["generatedAt"],
+            )
+        assert next(x for x in events if x.get("sizeCaps"))["sizeCaps"]["depth"] == "10"
+        session.finish()
+        clock[0] += three.STEP
+        session.tick()
+        assert session.tick()["state"] == "ended"
+        assert len(venues.posts) == 2 and venues.posts[1][1]["reduceOnly"]

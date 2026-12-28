@@ -1,0 +1,144 @@
+"""可选的匿名分钟线。仅有两个固定公开 GET，不共享认证、连接、回执或写入通道。"""
+
+import time
+from concurrent.futures import ThreadPoolExecutor
+from threading import Lock
+from uuid import uuid4
+
+import httpx
+
+from . import wire
+from .demo import DemoError
+from .products import catalog
+
+BATCH = 4
+INTERVAL = 0.14
+MISMATCH = "公开合约与模拟合约的面值或规格未核实。"
+
+
+class Features:
+    anonymous = True
+
+    def __init__(self, transport=None):
+        if transport is not None and not isinstance(transport, httpx.MockTransport):
+            raise wire.Rejected("只接受离线夹具")
+        self.transport = transport
+        self.specs = {}
+        self.cache = {}
+        self.lock = Lock()
+        self.after = 0
+        self.until = 0
+
+    def _get(self, route, params):
+        if route not in (wire.Endpoint.PUBLIC, wire.Endpoint.CANDLES):
+            raise wire.Rejected("非匿名行情白名单")
+        with self.lock:
+            if self.until > time.monotonic():
+                raise DemoError("rate_limit", "公开行情暂缓读取")
+            time.sleep(max(0, self.after - time.monotonic()))
+            self.after = time.monotonic() + INTERVAL
+        status = None
+        try:
+            request = httpx.Request("GET", f"{wire.ORIGIN}/api/v5/{route.value}", params=params)
+            with httpx.Client(
+                transport=self.transport, timeout=1.4, trust_env=False, follow_redirects=False
+            ) as client:
+                reply = client.send(request)
+            status = reply.status_code
+            if status == 429:
+                with self.lock:
+                    self.until = time.monotonic() + 30
+                raise DemoError("rate_limit", "公开行情限频")
+            if status != 200 or reply.headers.get("x-simulated-trading", "0") != "0":
+                raise DemoError("protocol", "公开行情来源不可用")
+            body = reply.json()
+            if isinstance(body, dict) and body.get("code") in ("50011", "50040"):
+                with self.lock:
+                    self.until = time.monotonic() + 30
+                raise DemoError("rate_limit", "公开行情限频")
+            if (
+                not isinstance(body, dict)
+                or body.get("code") != "0"
+                or not isinstance(body.get("data"), list)
+            ):
+                raise DemoError("protocol", "公开行情结构异常")
+            return body["data"]
+        except DemoError as exc:
+            error = exc
+        except (httpx.HTTPError, OSError, ValueError) as exc:
+            error = DemoError(
+                "timeout" if isinstance(exc, httpx.TimeoutException) else "network",
+                "公开行情未取得",
+            )
+        error.demo_trace = (route.name, uuid4().hex, status)
+        raise error
+
+    def match(self, products, at):
+        self.cache.clear()
+        self.specs.clear()
+        public = catalog(self._get(wire.Endpoint.PUBLIC, {"instType": "SWAP"}), at).products
+        # 同名、同基币、同面值、同结算的线性永续。报价精度及下单步长各用本市场规则。
+        for symbol, demo in products.items():
+            live = public.get(symbol)
+            if (
+                live
+                and live.contract_value == demo.contract_value
+                and live.listed_ms <= at - 31 * 60000
+            ):
+                self.specs[symbol] = (live, demo, at)
+
+    def metadata(self, symbol):
+        live, demo, _ = self.specs[symbol]
+        return {
+            "faceValue": format(live.contract_value, "f"),
+            "featureTick": format(live.tick, "f"),
+            "demoTick": format(demo.tick, "f"),
+            "featureLot": format(live.lot, "f"),
+            "demoLot": format(demo.lot, "f"),
+        }
+
+    def _load(self, symbol, anchor):
+        if symbol not in self.specs or not 0 <= wire.now_ms() - self.specs[symbol][2] < 240000:
+            raise DemoError("validation", MISMATCH)
+        params = {
+            "instId": wire.check_symbol(symbol),
+            "bar": "1m",
+            "after": str(anchor),
+            "limit": "31",
+        }
+        for attempt in range(2):
+            if not anchor <= wire.now_ms() < anchor + 60000:
+                raise DemoError("validation", "分钟行情已过期")
+            rows = self._get(wire.Endpoint.CANDLES, params)
+            received = wire.now_ms()
+            if not anchor <= received < anchor + 60000:
+                raise DemoError("validation", "分钟行情已过期")
+            ready = len(rows) == 31 and all(
+                isinstance(r, list)
+                and len(r) == 9
+                and r[8] == "1"
+                and r[0] == str(anchor - (i + 1) * 60000)
+                for i, r in enumerate(rows)
+            )
+            if ready or attempt or received >= anchor + 58000:
+                return rows, received
+            time.sleep(0.18)
+
+    def prepare(self, symbols, anchor):
+        self.cache.clear()
+
+        def fetch(symbol):
+            try:
+                return self._load(symbol, anchor)
+            except DemoError as exc:
+                return exc
+
+        with ThreadPoolExecutor(max_workers=BATCH) as pool:
+            for symbol, value in zip(symbols, pool.map(fetch, symbols), strict=True):
+                self.cache[(symbol, anchor)] = value
+
+    def research_minutes(self, symbol, anchor):
+        item = self.cache.pop((symbol, anchor), None)
+        if isinstance(item, DemoError):
+            raise item
+        return item if item is not None else self._load(symbol, anchor)

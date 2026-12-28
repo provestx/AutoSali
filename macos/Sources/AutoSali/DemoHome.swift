@@ -145,9 +145,21 @@
 
     var body: some View {
       Panel("组合持仓   ·   \(book.items.count) / \(book.limit) 席") {
+        Text("预测及标签 · " + status.featureSource + "   /   委托及成交 · 官方模拟盘")
+          .font(.caption).foregroundStyle(.secondary)
         if !book.verified {
-          Label("组合或回执待核实，暂停新增", systemImage: "exclamationmark.triangle")
-            .foregroundStyle(Style.loss)
+          if book.checkingReceipt == true && status.reviewRequired != true && status.verified && foreign.isEmpty {
+            Label("委托回执核验中 · 该席预占，核实后继续", systemImage: "clock")
+              .foregroundStyle(Color.accentColor)
+          } else {
+            Label("组合或回执未核实，停止新增。请核对余仓、保护与委托状态。", systemImage: "exclamationmark.triangle")
+              .foregroundStyle(Style.loss)
+          }
+        } else if book.items.count == book.limit && status.state == .running {
+          Label("本场 \(book.limit) 席已满 · 继续逐币管理，空出席位后再评估新仓", systemImage: "checkmark.circle")
+        }
+        if status.rolling {
+          Text("每 180 秒复评 · 仅同向合格时续持 · 每币最多 10 个窗口").font(.callout)
         }
         if book.items.isEmpty && foreign.isEmpty {
           Label(account.positions == nil ? "持仓明细待核实" : "当前空仓", systemImage: "tray")
@@ -181,7 +193,13 @@
           Text(status.targetSummary(status.notionalPercent ?? 0, slots: book.limit))
           Text(status.utilization ?? "名义使用率待仓位核实")
           ForEach(legs) { item in
+            if status.reviewSha256 != nil, let count = item.extensions, let opened = item.firstOpenedAt {
+              Text("\(item.instId) · 北京 \(DemoSessionStatus.beijingTime(opened)) 开仓回执 · 已续持 \(count) 次")
+            }
             if let note = item.sizing { Text(item.instId + " · " + note) }
+            if let caps = item.capsSummary {
+              DisclosureGroup(item.instId + " · 各项张数上限") { Text(caps).textSelection(.enabled) }
+            }
           }
         }.font(.caption.monospacedDigit()).foregroundStyle(.secondary)
         if let order = status.recentOrder { Text(order).font(.callout).foregroundStyle(.secondary) }
@@ -215,8 +233,12 @@
 
     private func protection(_ item: Leg) -> some View {
       VStack(alignment: .leading, spacing: 2) {
-        Text(item.covered ? "兜底已核实" : "兜底待核实")
-          .foregroundStyle(item.covered ? Style.teal : Style.loss)
+        if book.checkingReceipt == true && item.report == "accepted" && !item.covered && status.reviewRequired != true {
+          Text("成交核验中").foregroundStyle(Color.accentColor)
+        } else {
+          Text(item.covered ? "兜底已核实" : "兜底待核实")
+            .foregroundStyle(item.covered ? Style.teal : Style.loss)
+        }
         Text(item.normalPx + " / " + item.backupPx).font(.caption)
       }
     }
@@ -229,7 +251,7 @@
           Text("名义 / 占用")
           Text("浮盈亏")
           Text("止损 / 兜底")
-          Text("到期 · 北京")
+          Text(status.rolling ? "复评 · 北京" : "到期 · 北京")
           Text("最近回执")
         }.font(.caption.weight(.medium)).foregroundStyle(.secondary)
         ForEach(legs) { item in
@@ -262,7 +284,7 @@
         HStack {
           protection(item)
           Spacer()
-          Text("到期 " + DemoSessionStatus.beijingTime(item.exitAt) + " 北京时间")
+          Text((status.rolling ? "复评 " : "到期 ") + DemoSessionStatus.beijingTime(item.exitAt) + " 北京时间")
         }
         Text(item.receipt ?? "回执待核实").fontWeight(.medium)
         Divider()

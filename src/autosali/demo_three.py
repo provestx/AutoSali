@@ -17,6 +17,10 @@ PIN = "926ae6835bdaf674254652be923dca7e311c66d9e3c4c039ad637580f5f265cf"
 MANIFEST = "5b050a52eb486dab3b0267e255d0633043ee7903a342f14b5d1708fd8b6e5f09"
 WEIGHTS = "f9777aed19428b9b57f817f8bbcc43cd18a81b15a624009f9888a2b3b0b6790a"
 FILE = "ProvMO-3M-0.1.0.zip"
+PUBLIC = sha(
+    b"autosali.3m.features.v1/anonymous-okx/history-candles/1m/31/confirmed/close-vol/same-linear-contract/demo-mark20bp/no-fallback"
+)
+PUBLIC_SOURCE = "okx_anonymous_trade_candles_1m"
 BAR = 60_000
 STEP = 180_000
 COUNT = 31
@@ -117,6 +121,7 @@ def score(model, anchor, closes, volumes):
 
 
 GAPS = {
+    "spec": "公开市场无相符的 USDT 线性永续面值，未预测。",
     "zero_volume": "31 分钟历史窗口含零成交量分钟。",
     "incomplete": "31 分钟输入不足或尚未收盘确认。",
     "discontinuous": "分钟时间戳缺口、重复或锚点不符。",
@@ -128,6 +133,10 @@ GAPS = {
 
 
 def diagnose(rows, t, exc):
+    from .okx.features import MISMATCH
+
+    if isinstance(exc, DemoError) and str(exc) == MISMATCH:
+        return "spec"
     kind = getattr(exc, "kind", None)
     if kind in ("network", "timeout"):
         return "transport"
@@ -187,7 +196,9 @@ def assess(api, model, symbol, at, prior, fixture, *, due=(), extrapolate=False,
     check_symbol(symbol)
     require(symbol in SYMBOLS or extrapolate is True)
     t = at // BAR * BAR
-    key = sha(f"{PIN}/{symbol}/{t}".encode())
+    public = getattr(api, "features", None)
+    scope = PIN if not public else PIN + "/" + PUBLIC
+    key = sha(f"{scope}/{symbol}/{t}".encode())
     base = dict(
         kind="risk",
         instId=symbol,
@@ -200,11 +211,15 @@ def assess(api, model, symbol, at, prior, fixture, *, due=(), extrapolate=False,
         modelExecutionEnabled=False,
         costBps=COST,
     )
+    if public:
+        base.update(featureSha256=PUBLIC, dataSource="fixture" if fixture else PUBLIC_SOURCE)
+        if symbol in public.specs:
+            base.update(public.metadata(symbol))
     row = dict(
         base, assessedAt=at, nextAt=at + STEP, predictionKind="three_minute", forecastKeySha256=key
     )
     if prior and prior["targetStart"] <= t < prior["targetEnd"]:
-        original = sha(f"{PIN}/{symbol}/{prior['targetStart']}".encode())
+        original = sha(f"{scope}/{symbol}/{prior['targetStart']}".encode())
         require(prior["forecastKeySha256"] == original and prior["generatedAt"] <= at)
         return dict(prior, assessedAt=at, nextAt=at + STEP, reused=True), []
     rows = None
@@ -261,6 +276,11 @@ def assess(api, model, symbol, at, prior, fixture, *, due=(), extrapolate=False,
 def labels(base, t, c, received, due):
     events = []
     for prior in due:
+        if (
+            prior.get("featureSha256") != base.get("featureSha256")
+            or prior.get("dataSource") != base["dataSource"]
+        ):
+            continue
         end = prior["targetEnd"]
         if end > t:
             continue
@@ -295,6 +315,9 @@ def closing_labels(api, journal, at, *, pending=None, on_fault=None, deadline=No
     from time import monotonic
 
     t = at // BAR * BAR
+    is_public = bool(getattr(api, "features", None)) or getattr(api, "anonymous", False)
+    if bool(getattr(journal, "feature", None)) != is_public:
+        return
     if pending is None:
         _, pending = journal.three_history(at)
     reads = 0
@@ -325,6 +348,10 @@ def closing_labels(api, journal, at, *, pending=None, on_fault=None, deadline=No
             modelExecutionEnabled=False,
             costBps=COST,
         )
+        if getattr(journal, "feature", None) == PUBLIC:
+            base.update(
+                featureSha256=PUBLIC, dataSource="fixture" if journal.fixture else PUBLIC_SOURCE
+            )
         yield from labels(base, t, c, received, due)
 
 
@@ -339,7 +366,9 @@ def final_labels(api, journal, at):
     if not any(row["targetEnd"] <= at for rows in due.values() for row in rows):
         return []
     market = api.public_minutes()
-    source = SimpleNamespace(fixture=journal.fixture)
+    if bool(getattr(journal, "feature", None)) != bool(getattr(api, "features", None)):
+        return []
+    source = SimpleNamespace(fixture=journal.fixture, feature=getattr(journal, "feature", None))
     results = Queue()
     expires = monotonic() + 1
 

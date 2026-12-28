@@ -97,7 +97,8 @@ def quotes(reader, products):
                 or not 0 < spread <= 10
                 or bid % product.tick
                 or ask % product.tick
-                or min(bsize, asize) < product.minimum
+                or bsize % product.lot
+                or asize % product.lot
             ):
                 continue
             # 永续 volCcy24h 为标的币数量，按当前中价估算 USDT 流动性。
@@ -242,6 +243,12 @@ def point(row):
         "reused",
         "reason",
         "modelDomain",
+        "featureSha256",
+        "gapReason",
+        "zeroMinutes",
+        "lastZeroAt",
+        "sizeReason",
+        "plannedQty",
         "shadowLongBps",
         "shadowShortBps",
         "shadowFlatBps",

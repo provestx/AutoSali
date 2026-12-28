@@ -346,6 +346,16 @@ extension DemoSessionTests {
     controls.receive(try status(values), at: time)
     XCTAssertFalse(controls.allows(.three, at: time, modelReady: true))
     controls.mode = .three
+    controls.prepare(.three, at: time, modelReady: false)
+    let rolling = try XCTUnwrap(controls.confirming)
+    XCTAssertTrue(rolling.rolling)
+    var fixed = controls
+    fixed.rolling = false
+    XCTAssertNil(fixed.confirm(rolling, at: time, modelReady: false))
+    let continual = try XCTUnwrap(controls.confirm(rolling, at: time, modelReady: false))
+    let options = try XCTUnwrap(JSONSerialization.jsonObject(with: continual.encode(revision: rev)) as? [String: Any])
+    XCTAssertEqual(options["reviewSha256"] as? String, DemoSessionStatus.reviewContract)
+    controls = fixed
     var sizing = controls
     sizing.notionalPercent = 15
     sizing.prepare(.three, at: time, modelReady: false)
@@ -603,20 +613,39 @@ extension DemoSessionTests {
       controls.mode = .three
       controls.useCatalog = true
       controls.nextStrategy = plan
-      XCTAssertEqual(controls.positionLimit, 1)
+      XCTAssertEqual(controls.positionLimit, maximum == 5 ? 5 : 1)
       controls.positionLimit = limit % maximum + 1
       controls.prepare(.three, at: time, modelReady: true)
       let prior = try XCTUnwrap(controls.confirming)
       controls.positionLimit = limit
+      if maximum == 5 {
+        controls.nextStrategy = nil
+        controls.receive(nil, at: time)
+        controls.receive(view, at: time)
+        controls.mode = .three
+        controls.nextStrategy = plan
+        controls.notionalPercent = 25
+        controls.publicInput = true
+        XCTAssertEqual(controls.positionLimit, limit)
+      }
       XCTAssertNil(controls.confirm(prior, at: time, modelReady: true))
       controls.prepare(.three, at: time, modelReady: true)
       let proposal = try XCTUnwrap(controls.confirming)
       XCTAssertEqual(proposal.strategy?.capacity, limit)
+      if maximum == 5 {
+        XCTAssertTrue(proposal.publicInput)
+        XCTAssertEqual(proposal.notionalPercent, 25)
+      }
       XCTAssertEqual(proposal.strategy?.allocation, plan.label + " · 最多 \(limit) 币")
       XCTAssertEqual(proposal.strategy?.fingerprint, "策略摘要 " + String(digest.prefix(12)))
       XCTAssertEqual(proposal.strategy?.rule.version, version)
       let cmd = try XCTUnwrap(controls.confirm(proposal, at: time, modelReady: true))
       let body = try XCTUnwrap(JSONSerialization.jsonObject(with: cmd.encode(revision: revision)) as? [String: Any])
+      if maximum == 5 {
+        XCTAssertEqual(body["featureSha256"] as? String, DemoSessionStatus.publicContract)
+        XCTAssertEqual(body["reviewSha256"] as? String, DemoSessionStatus.reviewContract)
+        XCTAssertEqual(body["notionalPercent"] as? Int, 25)
+      }
       XCTAssertEqual(body["strategyVersion"] as? String, version)
       XCTAssertEqual(body["strategyId"] as? String, name)
       XCTAssertEqual(body["strategyLimit"] as? Int, limit)

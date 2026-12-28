@@ -166,10 +166,17 @@ def _event(key, at, row):
             event["orderId"] = row["ordId"]
 
     detail = research.reason(row)
+    if row.get("predictionKind") in ("three_minute", "three_minute_label", "three_minute_gap"):
+        origin = "匿名公开行情" if row.get("featureSha256") == research.three.PUBLIC else "模拟行情"
+        add(
+            "行情来源",
+            "离线夹具" if source == "fixture" else "OKX " + origin + " · history-candles · 1m",
+        )
     if row.get("sizeReason") in (
         "budget",
         "exposure",
         "depth",
+        "exitDepth",
         "tier",
         "exchange",
         "available",
@@ -180,7 +187,8 @@ def _event(key, at, row):
         labels = {
             "budget": "目标预算",
             "exposure": "原有敞口",
-            "depth": "双向盘口深度",
+            "depth": "入场侧限价内累计深度" if row.get("sizeCaps") else "双向首档深度",
+            "exitDepth": "反向保护侧二十基点深度",
             "tier": "风险档位",
             "exchange": "交易所张数上限",
             "available": "可用资金与预留",
@@ -191,6 +199,16 @@ def _event(key, at, row):
         add("目标张数", research.amount(row, "targetQty"))
         add("计划张数", research.amount(row, "plannedQty"))
         add("定量约束", labels[row["sizeReason"]])
+        if isinstance(row.get("sizeCaps"), dict):
+            for field, name in labels.items():
+                if field != "lot":
+                    add(name + "上限（张）", research.amount(row["sizeCaps"], field))
+    if (
+        kind == "session"
+        and "requestedLimit" in row
+        and row.get("requestedLimit") == row.get("strategyLimit")
+    ):
+        add("确认与生效席位", str(research.order_count(row["requestedLimit"])))
     if "strategySha256" in row:
         from autosali.demo_three_strategy import from_fields
 
@@ -331,11 +349,31 @@ def _event(key, at, row):
             add(name, balance[field] + " USDT" if balance[field] is not None else None)
         for pos in positions or []:
             add(pos["symbol"], f"净持仓 {pos['net']} 张 · 浮动盈亏 {pos['upl'] or '—'} USDT")
+    elif kind == "risk" and row.get("reviewCode"):
+        from .. import demo_review
+
+        title = "复评 · 续持原仓" if row["reviewCode"] == "renew" else "复评 · 只减仓退出意图"
+        detail = demo_review.REASONS.get(row["reviewCode"], "复评原因未核实")
+        for metric, label in (
+            ("firstOpenedAt", "开仓回执"),
+            ("reviewedAt", "实际复评"),
+            ("nextReviewAt", "下次复评"),
+            ("holdQuoteAt", "盘口"),
+        ):
+            if stamp := research.time_ms(row.get(metric)):
+                add(label + "（北京时间）", display_time(stamp))
+        for metric, label in (
+            ("holdFeeBps", "单侧费率"),
+            ("holdSpreadBps", "盘口价差"),
+            ("holdSlippageBps", "退出价格偏差估计"),
+        ):
+            add(label + "（基点）", research.amount(row, metric))
+        add("累计续持次数", str(research.order_count(row.get("extensions"))))
+        if isinstance(row.get("reviewId"), str) and SESSION_ID.fullmatch(row["reviewId"]):
+            add("复评预测号", row["reviewId"])
     elif kind == "risk" and row.get("predictionKind") == "three_minute_gap":
         title = "31 分钟输入未通过"
-        add(
-            "行情来源", "离线夹具" if source == "fixture" else "OKX 模拟行情 · history-candles · 1m"
-        )
+
         add("模型成交量字段", "vol（合约张数）")
         count = research.order_count(row.get("zeroMinutes"))
         if count and count <= 31 and (latest := research.time_ms(row.get("lastZeroAt"))):
@@ -566,8 +604,12 @@ def observe(conn, req: dict) -> dict:
     timeline = req.get("timeline", False)
     sid, kind, trace = req.get("sessionId"), req.get("kind"), req.get("decisionId")
     before = req.get("before", 2**63 - 1)
+    daily = set(req) == {"op", "dayStart", "export"}
     if (
-        set(req) - {"op", "sessionId", "kind", "before", "decisionId", "export", "timeline"}
+        (
+            not daily
+            and set(req) - {"op", "sessionId", "kind", "before", "decisionId", "export", "timeline"}
+        )
         or ("timeline" in req and (timeline is not True or kind is not None or "export" in req))
         or req.get("op") != "demoObserve"
         or ("sessionId" in req and (not isinstance(sid, str) or not SESSION_ID.fullmatch(sid)))
@@ -581,7 +623,10 @@ def observe(conn, req: dict) -> dict:
         )
         or (
             "export" in req
-            and (set(req) != {"op", "sessionId", "export"} or not isinstance(req["export"], dict))
+            and (
+                (not daily and set(req) != {"op", "sessionId", "export"})
+                or not isinstance(req["export"], dict)
+            )
         )
     ):
         raise Rejected("模拟盘观察查询无效")
@@ -589,7 +634,7 @@ def observe(conn, req: dict) -> dict:
         conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         conn.execute("SET LOCAL statement_timeout='1500ms'")
         at = now_ms()
-        sessions = _sessions(conn, at)
+        sessions = [] if daily else _sessions(conn, at)
         result = {
             "schema": 1,
             "mode": "demo",
@@ -603,6 +648,13 @@ def observe(conn, req: dict) -> dict:
             "events": [],
             "more": False,
         }
+        if daily:
+            from .demo_day import export_day
+
+            result["export"] = export_day(
+                conn, req["dayStart"], req["export"], at, _event, SESSION_ID
+            )
+            return result
         if sid is None:
             if not sessions:
                 return result
