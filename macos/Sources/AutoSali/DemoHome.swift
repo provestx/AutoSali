@@ -15,6 +15,9 @@
           metrics(columns: 4).frame(minWidth: 720)
           metrics(columns: 2)
         }
+        if let assets = account.assetOverview {
+          DemoAssets(assets: assets, positions: account.positions ?? [])
+        }
         if status.threeMinute == true {
           if let book = status.portfolio {
             PortfolioPanel(book: book, account: account, status: status)
@@ -87,10 +90,10 @@
           repeating: GridItem(.flexible(), spacing: 16, alignment: .leading), count: columns),
         alignment: .leading, spacing: 10
       ) {
-        Metric(name: "账户总权益", value: account.equity, caption: "虚拟 USDT").fundCard()
+        Metric(name: "USDT 权益", value: account.equity, caption: "虚拟 USDT").fundCard()
         Metric(name: "可用资金", value: account.available, caption: "虚拟 USDT").fundCard()
         Metric(
-          name: "启动后权益变化", value: status.change?.amount ?? "—",
+          name: "启动后 USDT 变化", value: status.change?.amount ?? "—",
           caption: status.change.map {
             direction($0.amount) + " · " + Style.decimal($0.percent) + "%"
           }

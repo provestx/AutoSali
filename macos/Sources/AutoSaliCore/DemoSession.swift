@@ -70,6 +70,7 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
   public let nextTargetAt: Int?
   public let assessment: Assessment?
   public static let threeName = "ProvMO-3M 0.1.0"
+  public static let fiveContract = "4c0ead74529f10bf2520c4628970688a1bd0201f18cc5c9c4e7e4e72ebc7deba"
   public static let multiContract = "0f07c6cb492185089ac337e3af1679eca76d7cf163355a3a7d751eb4e4e199bc"
   public static let catalogContract = "7870fe8da2fc7391f00600740d8840122ffeb4171b5cad2eea1e1a6eca8d574e"
   public let strategy: RunStrategy?
@@ -103,7 +104,7 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
     public let verified: Bool
     public let riskNormal, riskBackup, reservedMargin, gross, grossLimit, normalLimit, backupLimit: String
     fileprivate var valid: Bool {
-      guard (1...3).contains(limit), items.count <= limit, Set(items.map(\.instId)).count == items.count,
+      guard (1...5).contains(limit), items.count <= limit, Set(items.map(\.instId)).count == items.count,
         [riskNormal, riskBackup, reservedMargin, gross, grossLimit, normalLimit, backupLimit].allSatisfy(Self.amount)
       else { return false }
       return items.allSatisfy { item in
@@ -303,6 +304,15 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
   }
   public struct Position: Decodable, Equatable, Sendable, Identifiable {
     public let instId, pos, upl: String
+    public let origin, notionalUsd: String?
+    public var ownership: String {
+      switch origin {
+      case "restored": return "原场次余仓"
+      case "session": return "本场策略"
+      case "unclaimed": return "未认领 · 仅观察"
+      default: return "来源待核实"
+      }
+    }
     public var id: String { instId }
   }
   public struct Point: Decodable, Equatable, Sendable, Identifiable {
@@ -323,7 +333,17 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
   public let series: [Point]?
   public let change: Change?
   public let bills: Bills?
+  public struct Currency: Decodable, Equatable, Sendable, Identifiable {
+    public let ccy: String
+    public let cashBal, eq, availBal, eqUsd: String?
+    public var id: String { ccy }
+  }
+  public struct Assets: Decodable, Equatable, Sendable {
+    public let totalEq, notionalUsd: String?
+    public let currencies: [Currency]
+  }
   public struct Balance: Decodable, Equatable, Sendable {
+    public let assetOverview: Assets?
     public let source: Source
     public let equity, available, upl: String
     public let openOrders, stops: Int
@@ -436,7 +456,7 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
         guard scan.valid, nextThreeAt == scan.scanAt + 180_000 else { throw ClientError.mismatch }
       }
       if let points = threePoints, !points.isEmpty {
-        guard points.count <= 3, Set(points.map(\.instId)).count == points.count else { throw ClientError.mismatch }
+        guard points.count <= max(3, strategy?.capacity ?? 3), Set(points.map(\.instId)).count == points.count else { throw ClientError.mismatch }
         for item in points {
           let original = ["BTC-USDT-SWAP", "ETH-USDT-SWAP"].contains(item.instId)
           guard item.instId.range(of: #"\A[A-Z0-9]{1,40}-USDT-SWAP\z"#, options: .regularExpression) != nil,
@@ -481,11 +501,21 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
         account.openOrders >= 0, account.stops >= 0,
         [account.equity, account.available, account.upl].allSatisfy(amount)
       else { throw ClientError.mismatch }
+      if let assets = account.assetOverview {
+        let ids = assets.currencies.map { $0.ccy.uppercased() }
+        guard assets.totalEq.map(amount) ?? true, assets.notionalUsd.map(amount) ?? true, ids.contains("USDT"), Set(ids).count == ids.count
+        else { throw ClientError.mismatch }
+        for item in assets.currencies {
+          guard item.ccy.range(of: #"\A[A-Za-z0-9]{1,40}\z"#, options: .regularExpression) != nil,
+            [item.cashBal, item.eq, item.availBal, item.eqUsd].compactMap({ $0 }).allSatisfy(amount)
+          else { throw ClientError.mismatch }
+        }
+      }
       if let positions = account.positions {
         guard Set(positions.map(\.id)).count == positions.count,
           positions.allSatisfy({
             $0.instId.range(of: #"\A[A-Z0-9]+-USDT-SWAP\z"#, options: .regularExpression) != nil
-              && amount($0.pos) && amount($0.upl)
+              && amount($0.pos) && amount($0.upl) && ($0.notionalUsd.map(amount) ?? true)
           })
         else { throw ClientError.mismatch }
       }
@@ -646,7 +676,7 @@ public enum DemoSessionRequest: Sendable {
       guard pick.valid, let revision, revision.range(of: #"\A[a-f0-9]{32}\z"#, options:.regularExpression) != nil
       else { throw ClientError.mismatch }
       body = Body(op:"demoThree",model:DemoSessionStatus.threeName,confirmed:true,
-        contract:pick.rule.multi ? DemoSessionStatus.multiContract : DemoSessionStatus.catalogContract,
+        contract:pick.rule.five ? DemoSessionStatus.fiveContract : pick.rule.multi ? DemoSessionStatus.multiContract : DemoSessionStatus.catalogContract,
         strategyId:pick.rule.id,strategyVersion:pick.rule.version,strategySha256:pick.digest, strategyLimit:pick.limit)
     case .three:
       guard let revision, revision.range(of: #"\A[a-f0-9]{32}\z"#, options: .regularExpression) != nil

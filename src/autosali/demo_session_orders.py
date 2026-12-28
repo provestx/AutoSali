@@ -28,10 +28,11 @@ class Account:
     positions: dict[str, Position]
     orders: list[dict] = field(repr=False)
     stops: list[dict] = field(repr=False)
+    assets: dict | None = field(default=None, repr=False)
 
     @classmethod
     def read(cls, api, clock, source):
-        balances = api.balance()
+        balances = getattr(api, "balance_overview", api.balance)()
         rows = objects(api.positions())
         orders = objects(api.open_orders())
         stops = objects(api.stops())
@@ -47,7 +48,7 @@ class Account:
                 if symbol in actual:
                     raise Rejected("同一合约出现多条净持仓")
                 actual[symbol] = held
-        return cls(funds(balances, now), actual, orders, stops)
+        return cls(funds(balances, now), actual, orders, stops, balances.get("assetOverview"))
 
     def view(self) -> dict:
         # 这些是当前持仓期间的交易所累计值，不与逐笔费用重复相加。平仓后不能推测为零。

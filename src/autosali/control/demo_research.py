@@ -99,7 +99,7 @@ def digest(value):
 
 def rule_version(row):
     rule = row.get("ruleVersion")
-    if rule in (exploration.CATALOG_RULE, exploration.MULTI_RULE):
+    if rule in exploration.NAMES.values():
         return rule
     if isinstance(rule, str) and re.fullmatch(
         r"(?:v|ProvMO[ -]?)?[0-9]{1,3}(?:\.[0-9]{1,3}){0,3}", rule
@@ -220,6 +220,7 @@ def _three(row, event, at, cutoff):
             exploration.CONTRACT: exploration.RULE,
             exploration.CATALOG: exploration.CATALOG_RULE,
             exploration.MULTI: exploration.MULTI_RULE,
+            exploration.FIVE: exploration.FIVE_RULE,
         }[contract],
         experimentSha256=contract,
         modelDomain=market.domain(symbol),

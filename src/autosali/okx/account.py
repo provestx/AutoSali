@@ -179,6 +179,28 @@ def usdt_detail(row: dict, at_ms: int) -> dict:
     return currencies["USDT"]
 
 
+def overview(row: dict) -> dict:
+    """仅用于已核实余额的本地展示。估值缺失不代入 USDT 或阻断保护。"""
+
+    def amount(item, key):
+        try:
+            return format(number(item.get(key), signed=True), "f")
+        except Rejected:
+            return None
+
+    return {
+        "totalEq": amount(row, "totalEq"),
+        "notionalUsd": amount(row, "notionalUsd"),
+        "currencies": [
+            {
+                "ccy": item["ccy"],
+                **{key: amount(item, key) for key in ("cashBal", "eq", "availBal", "eqUsd")},
+            }
+            for item in sorted(row["details"], key=lambda i: (i["ccy"] != "USDT", i["ccy"]))
+        ],
+    }
+
+
 def funds(row: dict, at_ms: int) -> Funds:
     item = usdt_detail(row, at_ms)
     try:

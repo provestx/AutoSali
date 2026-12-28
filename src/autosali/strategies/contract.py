@@ -5,8 +5,12 @@ import re
 from dataclasses import asdict, dataclass
 from decimal import Decimal
 from importlib.metadata import version as installed_version
+from typing import TYPE_CHECKING
 
 from autosali.updates.payload import decode, require, sha, version
+
+if TYPE_CHECKING:
+    from .portfolio import FiveRule
 
 APP = installed_version("autosali")
 ENGINE = "autosali.direction.3m.v1"
@@ -122,7 +126,7 @@ def verify_pack(raw, rule):
 class FrozenStrategy:
     """由会话持有，评估时不再读取策略目录、偏好或网络。"""
 
-    rule: Rule
+    rule: "Rule | FiveRule"
     positions: int = 1
 
     def __post_init__(self):

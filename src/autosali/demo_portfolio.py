@@ -10,7 +10,8 @@ from .risk.portfolio import Exposure, fits
 from .risk.sizing import TOTAL_BACKUP, TOTAL_NORMAL
 
 D = Decimal
-MAX_COINS = 3
+MAX_COINS = 3  # 未选签名策略时保持原上限
+MAX_SIGNED = 5
 GROSS = D(".25")  # 沿用原单仓名义上限作为组合硬上限，禁止用多空互抵。
 NO_CAPACITY = "已达组合上限或风险预算不足。"
 UNVERIFIED = "持仓、保护或在途回执尚未核实，禁止新增。"
@@ -40,7 +41,18 @@ def change(state, symbol, updates):
         book[symbol] = leg
     else:
         book.pop(symbol, None)
-    if len(book) > MAX_COINS:
+    limit = MAX_COINS
+    record = state.get("strategyRecord")
+    if record:
+        from .strategies.contract import FrozenStrategy
+        from .strategies.portfolio import checked_entry
+
+        identity = record["strategy"]
+        plan = FrozenStrategy(checked_entry(record["entry"]), identity.get("strategyLimit", 1))
+        if plan.identity != identity:
+            raise Rejected(UNVERIFIED)
+        limit = plan.positions
+    if len(book) > limit:
         raise Rejected(NO_CAPACITY)
     return {
         "book": book,
@@ -70,13 +82,15 @@ def exposure(leg, pos=None):
     )
 
 
-def validate(account, book, now):
+def validate(account, book, now, *, limit=MAX_COINS):
     """新增前逐一核对所有合约。新增和退出使用不同的安全条件。"""
     if (
         set(account.positions) != set(book)
         or account.orders
         or len(account.stops) != len(book)
-        or len(book) > MAX_COINS
+        or type(limit) is not int
+        or not 1 <= limit <= MAX_SIGNED
+        or len(book) > limit
     ):
         raise Rejected(UNVERIFIED)
     total = Exposure()
@@ -106,10 +120,15 @@ def validate(account, book, now):
     return total
 
 
-def budget(funds, held, added):
+def budget(funds, held, added, *, slots=1):
     total = held + added
     if (
         not fits(LIMITS, funds.equity, added, total)
+        or type(slots) is not int
+        or not 1 <= slots <= MAX_SIGNED
+        or max(added.notional, added.margin) * slots > funds.equity * GROSS
+        or added.normal * slots > funds.equity * TOTAL_NORMAL
+        or added.backup * slots > funds.equity * TOTAL_BACKUP
         or total.notional > funds.equity * GROSS
         or total.margin > funds.equity * GROSS
         or added.margin + funds.equity * LIMITS.reserve_rate > funds.available
@@ -117,7 +136,7 @@ def budget(funds, held, added):
         raise Rejected(NO_CAPACITY)
 
 
-def summary(account, book, now):
+def summary(account, book, now, *, limit=MAX_COINS):
     total = Exposure()
     items = []
     for symbol, leg in sorted(book.items()):
@@ -158,7 +177,7 @@ def summary(account, book, now):
         )
     eq = account.balance.equity
     try:
-        validate(account, book, now)
+        validate(account, book, now, limit=limit)
         budget(account.balance, total, Exposure())
     except Rejected:
         ready = False
@@ -166,7 +185,7 @@ def summary(account, book, now):
         ready = True
     return {
         "items": items,
-        "limit": MAX_COINS,
+        "limit": limit,
         "riskNormal": amount(total.normal),
         "riskBackup": amount(total.backup),
         "reservedMargin": amount(total.margin),

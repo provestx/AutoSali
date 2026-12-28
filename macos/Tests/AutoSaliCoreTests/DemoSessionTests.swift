@@ -533,8 +533,32 @@ extension DemoSessionTests {
     try verifyChoice("conservative", 55, 10, "970b97057d959bb384a1bb7bacf7597e3f43f006ae5ed716beab72bb92a556f5", revision)
   }
 
-  private func verifyChoice(_ name: String, _ p: Int, _ floor: Int, _ digest: String, _ revision: String) throws {
-    let rule: [String: Any] = [
+  func testFiveStrategyConsentAndOrigin() throws {
+    let revision = String(repeating: "a", count: 32)
+    try verifyChoice("conservative", 5500, 10, "63b244cca22a92f5d4a004cd82a1f9d24230fc7d80452d7357a5ec98c2855ad6", revision, five: true)
+    try verifyChoice("balanced", 5400, 5, "896e41ce0bd0f6e579901ef5d3084da9c266a117bc8351bc0805ef406d2f763d", revision, five: true)
+    try verifyChoice("explore", 5200, 0, "0d1e3607b83d1ae5e406824de8d3ee8335f3c65611c9fe4623cb34281a613182", revision, five: true)
+    try verifyChoice("aggressive", 5050, 0, "d802b853c27c78054644ddd391ebc5302f658af5d4d3cdc0331c19fb01a2bb8b", revision, five: true)
+    let holdings = [["instId":"ETH-USDT-SWAP","pos":"-2","upl":"4","origin":"restored","notionalUsd":"20"]]
+    var funds: [String: Any] = [
+      "source":"okx_demo","equity":"100","available":"99","upl":"4","openOrders":0,"stops":1,
+      "positions":holdings,"assetOverview":["totalEq":"125","currencies":[["ccy":"USDT","eq":"100"],["ccy":"OKB","cashBal":"2","eqUsd":"25"]]]
+    ]
+    let result = try status(["account":funds,"lastAccountAt":time,"hasPosition":true,"canStart":false])
+    XCTAssertEqual(result.account?.assetOverview?.currencies.last?.ccy, "OKB")
+    XCTAssertEqual(result.account?.positions?.first?.ownership, "原场次余仓")
+    funds["assetOverview"] = ["currencies":[["ccy":"USDT"],["ccy":"USDT"]]]
+    XCTAssertThrowsError(try status(["account":funds,"lastAccountAt":time]))
+  }
+
+  private func verifyChoice(_ name: String, _ p: Int, _ floor: Int, _ digest: String, _ revision: String, five: Bool = false) throws {
+    let maximum = five ? 5 : 3
+    let version = five ? "3.0.0" : "2.0.0"
+    let rule: [String: Any] = five ? [
+      "id": name, "version": version, "engine": "autosali.direction.3m.v3", "schema": "autosali.strategy.v3",
+      "minApp":"0.5.16","maxAppExclusive":"0.6.0","horizonSeconds":180,"comparisonBps":10,
+      "longProbBps": p, "shortProbBps": 10000-p, "floorBps": floor, "maxPositions": maximum
+    ] : [
       "id": name, "version": "2.0.0", "engine": "autosali.direction.3m.v2",
       "minApp": "0.5.14", "maxAppExclusive": "0.6.0", "horizonSeconds": 180,
       "longPercent": p, "shortPercent": 100 - p, "floorBps": floor, "comparisonBps": 10, "maxPositions": 3
@@ -546,7 +570,10 @@ extension DemoSessionTests {
     let entry = try JSONDecoder().decode(StrategyEntry.self, from: JSONSerialization.data(withJSONObject: row))
     let plan = RunStrategy(entry)
     XCTAssertTrue(plan.valid)
-    XCTAssertFalse(plan.selecting(4).valid)
+    XCTAssertFalse(plan.selecting(maximum+1).valid)
+    if name == "aggressive" {
+      XCTAssertTrue(plan.rule.thresholds.contains("50.5%") && plan.rule.thresholds.contains("49.5%"))
+    }
     let funds: [String: Any] = [
       "source": "okx_demo", "equity": "100", "available": "99", "upl": "0",
       "openOrders": 0, "stops": 0, "positions": []
@@ -556,14 +583,14 @@ extension DemoSessionTests {
       "revision": revision, "pending": false, "hasPosition": false, "orderAccess": false,
       "environment": "demo", "account": funds, "lastAccountAt": time
     ])
-    for limit in 1...3 {
+    for limit in 1...maximum {
       var controls = DemoSessionControls()
       controls.receive(view, at: time)
       controls.mode = .three
       controls.useCatalog = true
       controls.nextStrategy = plan
       XCTAssertEqual(controls.positionLimit, 1)
-      controls.positionLimit = limit % 3 + 1
+      controls.positionLimit = limit % maximum + 1
       controls.prepare(.three, at: time, modelReady: true)
       let prior = try XCTUnwrap(controls.confirming)
       controls.positionLimit = limit
@@ -573,14 +600,14 @@ extension DemoSessionTests {
       XCTAssertEqual(proposal.strategy?.capacity, limit)
       XCTAssertEqual(proposal.strategy?.allocation, plan.label + " · 最多 \(limit) 币")
       XCTAssertEqual(proposal.strategy?.fingerprint, "策略摘要 " + String(digest.prefix(12)))
-      XCTAssertEqual(proposal.strategy?.rule.version, "2.0.0")
+      XCTAssertEqual(proposal.strategy?.rule.version, version)
       let cmd = try XCTUnwrap(controls.confirm(proposal, at: time, modelReady: true))
       let body = try XCTUnwrap(JSONSerialization.jsonObject(with: cmd.encode(revision: revision)) as? [String: Any])
-      XCTAssertEqual(body["strategyVersion"] as? String, "2.0.0")
+      XCTAssertEqual(body["strategyVersion"] as? String, version)
       XCTAssertEqual(body["strategyId"] as? String, name)
       XCTAssertEqual(body["strategyLimit"] as? Int, limit)
       XCTAssertEqual(body["strategySha256"] as? String, digest)
-      XCTAssertEqual(body["contract"] as? String, DemoSessionStatus.multiContract)
+      XCTAssertEqual(body["contract"] as? String, five ? DemoSessionStatus.fiveContract : DemoSessionStatus.multiContract)
       XCTAssertNil(controls.confirm(proposal, at: time, modelReady: true))
     }
   }

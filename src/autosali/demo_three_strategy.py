@@ -50,19 +50,27 @@ MULTI_RULE = "autosali.3m.catalog.v2"
 MULTI = sha(
     (MULTI_RULE + "/" + CONTRACT + "/autosali.direction.3m.v2/limit1-3/explicit-digest").encode()
 )
-CATALOGS = (CATALOG, MULTI)
+FIVE_RULE = "autosali.3m.catalog.v3"
+FIVE = sha(
+    (FIVE_RULE + "/" + CONTRACT + "/autosali.direction.3m.v3/limit1-5/explicit-digest").encode()
+)
+CATALOGS = (CATALOG, MULTI, FIVE)
+NAMES = {FIVE: FIVE_RULE, MULTI: MULTI_RULE, CATALOG: CATALOG_RULE}
 
 
 def execution(frozen):
-    return MULTI if frozen.rule.maxPositions == 3 else CATALOG
+    return {1: CATALOG, 3: MULTI, 5: FIVE}[frozen.rule.maxPositions]
 
 
 def frozen_fields(frozen):
     rule = frozen.rule
     return dict(
         **{"strategyLimit": frozen.positions, **frozen.identity},
-        strategyLong=rule.longPercent,
-        strategyShort=rule.shortPercent,
+        **(
+            {"strategyLongProbBps": rule.longProbBps, "strategyShortProbBps": rule.shortProbBps}
+            if rule.maxPositions == 5
+            else {"strategyLong": rule.longPercent, "strategyShort": rule.shortPercent}
+        ),
         strategyFloor=rule.floorBps,
         strategyMin=rule.minApp,
         strategyMax=rule.maxAppExclusive,
@@ -71,7 +79,29 @@ def frozen_fields(frozen):
 
 def from_fields(row):
     from .strategies.contract import ENGINE, PACK, FrozenStrategy, Rule, require
-    from .strategies.portfolio import ENGINE_V2, PACK_V2, PRESETS
+    from .strategies.portfolio import ENGINE_V2, FIVE_PRESETS, PACK_V2, PRESETS
+
+    if any(row["strategySha256"] == r.digest for r in FIVE_PRESETS):
+        frozen = FrozenStrategy(
+            next(r for r in FIVE_PRESETS if row["strategySha256"] == r.digest), row["strategyLimit"]
+        )
+        require(
+            row.get("experimentSha256", FIVE) == FIVE
+            and all(
+                type(row.get(k)) is type(v) and row.get(k) == v
+                for k, v in frozen_fields(frozen).items()
+            )
+            and "strategyLong" not in row
+            and "strategyShort" not in row,
+            "五币规则或额度不一致",
+        )
+        return frozen
+    require(
+        row.get("experimentSha256") != FIVE
+        and "strategyLongProbBps" not in row
+        and "strategyShortProbBps" not in row,
+        "策略版本不符",
+    )
 
     multi = any(row["strategySha256"] == p.digest for p in PRESETS)
     if "experimentSha256" in row:
