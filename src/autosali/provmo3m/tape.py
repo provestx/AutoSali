@@ -116,6 +116,8 @@ class Tape:
         self.last_grid = None
         self.spreads = {}
         self.issuing = None
+        self.shadow = None
+        self.shadow_state = None
 
     @contextmanager
     def batch(self):
@@ -137,6 +139,9 @@ class Tape:
                         "SELECT 1 FROM event WHERE id=?", (pred["eventId"],)
                     ).fetchone():
                         continue
+                    if result := pred.get("shadow02"):
+                        # 与已提交的预测一起前进。未提交、已回滚或新会话不沿用此状态。
+                        self.shadow_state = (pred["scheduledAtMs"], result["balanceAfter"])
                     generated_mono = pred["generatedMonoNs"]
                     drift = (
                         (confirmed - pred["generatedAtMs"]) * NS - (mono - int(generated_mono))
@@ -357,6 +362,18 @@ class Tape:
                 reason=failed,
                 **INELIGIBLE,
             )
+        shadow = None
+        if planned and sym == SWAPS[0]:
+            shadow = candidate(
+                self,
+                sample_id,
+                t,
+                cutoff,
+                end,
+                failed if failed in ("clock", "started_after_cutoff", "scheduler_gap") else None,
+                bars,
+                pred if not failed else None,
+            )
         result = self.sample(
             sym,
             self.source,
@@ -370,16 +387,8 @@ class Tape:
             failed,
             sample_id=sample_id,
             generated_mono=generated_mono,
+            shadow=shadow,
         )
-        if planned and sym == SWAPS[0]:
-            candidate(
-                self,
-                sample_id,
-                t,
-                cutoff,
-                end,
-                failed if failed in ("clock", "started_after_cutoff", "scheduler_gap") else None,
-            )
         return result
 
     @staticmethod
@@ -411,6 +420,7 @@ class Tape:
         paired=None,
         sample_id=None,
         generated_mono=None,
+        shadow=None,
     ):
         if pred is not None and not self.valid_prediction(pred, generated):
             failed, pred, generated = "invalid_input", None, None
@@ -493,6 +503,7 @@ class Tape:
             src,
             sampleId=sample,
             predictionId=pid,
+            **({"shadow02": shadow} if shadow is not None else {}),
             modelId="A",
             modelVersion="0.1.0",
             trigger=trigger,

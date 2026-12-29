@@ -197,7 +197,7 @@
 
     @ViewBuilder private var experimentModel: some View {
       if desk.info?.unifiedReady == true {
-        Label("ProvMO 0.1 · 双周期 r1 已在本机核验", systemImage: "checkmark.seal.fill")
+        Label(desk.info?.simulationReady == true ? "ProvMO 0.1 双周期 · 0.2 仅做研究对照" : "ProvMO 0.1 · 双周期 r1 已在本机核验", systemImage: "checkmark.seal.fill")
           .foregroundStyle(Style.teal)
       } else {
         HStack {
