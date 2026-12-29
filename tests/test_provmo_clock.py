@@ -36,7 +36,9 @@ def journal(tmp_path, monkeypatch):
     }
     monkeypatch.setattr(three, "score", lambda *args: (0.5, -0.2))
     with closing(database(tmp_path, True)) as db:
-        tape = Tape(db, recorder.books, {}, clock=lambda: current[0])
+        tape = Tape(
+            db, recorder.books, {}, clock=lambda: current[0], monotonic=lambda: clock(current[0])[1]
+        )
         yield tape, recorder, current
 
 
@@ -311,3 +313,79 @@ def test_exclude_late_missing_receipt_legacy_and_duplicates(journal):
     ]
     b = report(records + repeated)["clockAudit"]
     assert b["duplicates"] == 1 and b["attempted"] == 3 and b["recorded"] == 2
+
+
+def test_worker_issues_at_cutoff_without_waiting_for_target(journal, monkeypatch, tmp_path):
+    from autosali.provmo3m import capture, evidence
+
+    tape, recorder, current = journal
+    current[0] = CUT - 500
+
+    class NoNetwork:
+        def __init__(self, **kwargs):
+            pass
+
+        def start(self):
+            pass
+
+    def advance(_):
+        current[0] += 500
+        if current[0] > CUT:
+            recorder.close()
+
+    monkeypatch.setattr(capture, "Thread", NoNetwork)
+    monkeypatch.setattr(recorder.done, "wait", advance)
+    monkeypatch.setattr(capture, "now", lambda: current[0])
+    monkeypatch.setattr(capture, "clocks", lambda: clock(current[0]))
+    monkeypatch.setattr(evidence, "clocks", capture.clocks)
+    monkeypatch.setattr(capture, "Tape", lambda *args, **kwargs: tape)
+    recorder.enqueue("clock", recorder.clock_value.copy())
+    for sym in SWAPS:
+        candles = [minute(T - i * MINUTE) for i in range(2, 63)]
+        recorder.enqueue("bars", sym, candles, clock(CUT - 600), "public")
+    recorder.enqueue("startup")
+    recorder.collect(tape.db)
+    assert not recorder.dropped and not recorder.writes and not recorder.issue
+    assert [r["trigger"] for r in rows(tape.db, "sample")] == ["startup"] * 2 + ["grid"] * 2
+    assert [r["generatedAtMs"] for r in rows(tape.db, "prediction")] == [CUT - 500] * 2 + [CUT] * 2
+    assert len(rows(tape.db, "seal")) == 4
+    assert len(rows(tape.db, "plan")) == 2 and current[0] < T
+    path = tmp_path / "worker.zip"
+    save(tmp_path, DAY, path)
+    assert audit(path, DAY)["clockAudit"]["onTime"] == 2
+
+
+@pytest.mark.parametrize("problem", ["stale_start", "stale_end", "disconnect"])
+def test_generated_quote_checks_both_ends_and_session(journal, problem):
+    tape, rec, current = journal
+    seed(tape)
+    current[0] = CUT + 3
+    quote(tape.books, BTC, current[0], age=2001 if problem == "stale_start" else 100)
+    Schedule(CUT - 500).issue(tape, rec, current[0])
+    current[0] += STEP
+    if problem == "disconnect":
+        tape.books.reset(SWAPS, (current[0] - 2000) * NS)
+    quote(tape.books, BTC, current[0], seq=2, age=2001 if problem == "stale_end" else 100)
+    with tape.db:
+        tape.settle()
+    last = [
+        r for r in rows(tape.db, "label") if r["instId"] == BTC and r["labelSpec"] == GENERATED
+    ][-1]
+    assert last["status"] == ("invalid" if problem == "disconnect" else "missing")
+    assert last["labelUp"] is None and last["reason"]
+
+
+def test_wall_change_during_commit_excludes_seal(journal):
+    tape, _, current = journal
+    seed(tape)
+
+    def change(statement):
+        if statement == "COMMIT":
+            tape.monotonic = lambda: clock(current[0] + 101)[1]
+
+    tape.db.set_trace_callback(change)
+    issue(*journal)
+    assert all(s["clockReversed"] for s in rows(tape.db, "seal"))
+    records = [json.loads(x[0]) for x in tape.db.execute("SELECT body FROM event ORDER BY rowid")]
+    counts = summary(records, T, T)["clockAudit"]
+    assert counts["invalidClock"] == 2 and counts["onTime"] == 0

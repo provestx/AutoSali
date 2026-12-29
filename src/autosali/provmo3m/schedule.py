@@ -18,7 +18,7 @@ def clock_valid(sample, at):
     return (
         sampled is not None
         and 0 <= at - sampled <= 120_000
-        and int(sample.get("readyUtcNs", at * NS)) <= at * NS
+        and sampled * NS <= int(sample.get("readyUtcNs", at * NS)) <= at * NS
         and 0 <= sample["uncertaintyMs"]
         and abs(sample["offsetMs"]) + sample["uncertaintyMs"] <= 1000
     )
@@ -123,8 +123,11 @@ def timing(sample, prediction, receipt):
     generated = prediction["generatedAtMs"]
     written = prediction["writtenAtMs"]
     sealed = receipt["sealedAtMs"]
+    elapsed = int(receipt["confirmedMonoNs"]) - int(prediction["generatedMonoNs"])
     if (
-        t % STEP
+        elapsed < 0
+        or abs((sealed - generated) * NS - elapsed) > 100 * NS
+        or t % STEP
         or cutoff != t - LEAD
         or not 0 < int(sample["lastInputReadyUtcNs"]) <= cutoff * NS
         or not cutoff <= generated <= written <= sealed <= receipt["writtenAtMs"]

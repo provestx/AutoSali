@@ -97,8 +97,19 @@ def checked(body, sha):
 
 
 class Tape:
-    def __init__(self, db, books, model, *, clock=now, source=PUBLIC, mode="shadow"):
+    def __init__(
+        self,
+        db,
+        books,
+        model,
+        *,
+        clock=now,
+        monotonic=time.monotonic_ns,
+        source=PUBLIC,
+        mode="shadow",
+    ):
         self.db, self.books, self.model, self.clock = db, books, model, clock
+        self.monotonic = monotonic
         self.sid, self.seq = uid(), 0
         self.source, self.mode = source, mode
         self.history = {s: deque(maxlen=181) for s in SWAPS}
@@ -118,15 +129,20 @@ class Tape:
             if not self.issuing:
                 return
             confirmed = self.clock()
-            mono = time.monotonic_ns()
+            mono = self.monotonic()
             with self.db:
-                for pred, generated_mono in self.issuing:
+                for pred in self.issuing:
                     # 单个投影可能已由外层 SAVEPOINT 回滚。
                     if not self.db.execute(
                         "SELECT 1 FROM event WHERE id=?", (pred["eventId"],)
                     ).fetchone():
                         continue
-                    drift = (confirmed - pred["generatedAtMs"]) * NS - (mono - generated_mono)
+                    generated_mono = pred["generatedMonoNs"]
+                    drift = (
+                        (confirmed - pred["generatedAtMs"]) * NS - (mono - int(generated_mono))
+                        if generated_mono
+                        else 0
+                    )
                     self.put(
                         "seal",
                         pred["instId"],
@@ -141,12 +157,7 @@ class Tape:
                         confirmedAtMs=confirmed,
                         sealedAtMs=confirmed,
                         confirmedMonoNs=str(mono),
-                        clockReversed=confirmed < pred["writtenAtMs"]
-                        or (
-                            self.clock is now
-                            and pred["trigger"] == "grid"
-                            and abs(drift) > 100 * NS
-                        ),
+                        clockReversed=confirmed < pred["writtenAtMs"] or abs(drift) > 100 * NS,
                         **INELIGIBLE,
                     )
         finally:
@@ -311,7 +322,7 @@ class Tape:
         cutoff = t - LEAD if planned else t
         end = t // MINUTE * MINUTE - MINUTE
         sample_id = uid()
-        bars, pred, generated = [], None, None
+        bars, pred, generated, generated_mono = [], None, None, None
         if not failed:
             bars, failed = window(self, sym, end, 31, cutoff)
         if not failed:
@@ -323,6 +334,7 @@ class Tape:
                         self.model, end, [b["close"] for b in bars], [b["volume"] for b in bars]
                     )
                     generated = self.clock()
+                    generated_mono = self.monotonic()
             except (ValueError, ArithmeticError, KeyError, TypeError, IndexError):
                 failed = "invalid_input"
         if planned:
@@ -357,6 +369,7 @@ class Tape:
             trigger,
             failed,
             sample_id=sample_id,
+            generated_mono=generated_mono,
         )
         if planned and sym == SWAPS[0]:
             candidate(
@@ -374,6 +387,7 @@ class Tape:
         return (
             isinstance(pred, (tuple, list))
             and len(pred) == 2
+            and all(type(x) in (int, float) for x in pred)
             and 0 <= pred[0] <= 1
             and math.isfinite(pred[1])
             and isinstance(generated, int)
@@ -396,8 +410,8 @@ class Tape:
         decision=None,
         paired=None,
         sample_id=None,
+        generated_mono=None,
     ):
-        generated_mono = time.monotonic_ns()
         if pred is not None and not self.valid_prediction(pred, generated):
             failed, pred, generated = "invalid_input", None, None
         spec = "native" if native else "lag1_31"
@@ -505,7 +519,7 @@ class Tape:
             fallbackReason=stats["fallbackReason"],
         )
         if self.issuing is not None:
-            self.issuing.append((prediction, generated_mono))
+            self.issuing.append(prediction)
         for label, start in ((GRID, t), (GENERATED, generated)):
             if label == GRID and (native or trigger != "grid"):
                 continue
@@ -594,7 +608,7 @@ class Tape:
             return
         sym, src = item["instId"], item["marketSource"]
         if item["labelSpec"] == GRID:
-            a, b = (self.public_bar(sym, src, k - MINUTE, None) for k in (end - STEP, end))
+            a, b = (self.public_bar(sym, src, k - MINUTE, at + 1) for k in (end - STEP, end))
             ids = [x["barId"] if x else None for x in (a, b)]
             if a and b and all(D(x["volume"]) > 0 for x in (a, b)):
                 if ids != item.get("ids") or item["status"] != "mature":

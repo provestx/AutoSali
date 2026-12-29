@@ -13,7 +13,21 @@ from zipfile import ZIP_DEFLATED, ZipFile
 
 from .. import demo_history, demo_three
 from ..updates import unified
-from . import DAY, MINUTE, PRODUCTS, ROOT, SCHEMA, STEP, dayof, digest, encode, missing, now
+from . import (
+    DAY,
+    MINUTE,
+    PRODUCTS,
+    PUBLIC,
+    ROOT,
+    SCHEMA,
+    STEP,
+    SWAPS,
+    dayof,
+    digest,
+    encode,
+    missing,
+    now,
+)
 from .metrics import RESEARCH, summary
 from .schedule import CONTRACT, LEAD
 from .tape import FEATURE, FIELDS, checked, database
@@ -77,9 +91,21 @@ def interval(day):
 def snapshots(db, start, end, through, stream):
     # UTC 零点的计划会提前一天写入。补齐关联前序事件、端点及迟到的分钟修订。
     if stream == "market":
-        query = """SELECT body,sha FROM event WHERE stream=? AND
-          (at>=? AND at<? OR kind='bar1m' AND k>=? AND k<?) ORDER BY rowid"""
-        args = (stream, start - 65 * MINUTE, end + 6 * MINUTE, start - 62 * MINUTE, end + STEP)
+        # 分别走时间和合约索引。去重、排序只涉及行号，避免历日行情正文进入临时排序表。
+        query = """SELECT body,sha FROM event WHERE rowid IN (
+          SELECT rowid FROM event WHERE stream=? AND at>=? AND at<?
+          UNION ALL
+          SELECT rowid FROM event WHERE kind='bar1m' AND symbol IN (?,?)
+          AND src IN (?, 'replay') AND k>=? AND k<?) ORDER BY rowid"""
+        args = (
+            stream,
+            start - 65 * MINUTE,
+            end + 6 * MINUTE,
+            *SWAPS,
+            PUBLIC,
+            start - 62 * MINUTE,
+            end + STEP,
+        )
     elif stream in ("events", "labels"):
         query = """SELECT body,sha FROM event WHERE stream=? AND (at>=? AND at<? OR ref IN
          (SELECT ref FROM event WHERE kind='sample' AND (at>=? AND at<? OR k>=? AND k<?)))

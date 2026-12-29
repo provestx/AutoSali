@@ -191,7 +191,12 @@ def count_grids(grids):
         if sample.get("reason"):
             reasons[sample["reason"]] += 1
         if not pred:
-            counts["skipped" if sample["status"] == "skipped" else "failed"] += 1
+            # 离线截点可能切在样本写入与预测写入之间。
+            if sample["status"] == "ok":
+                counts["unsealed"] += 1
+                counts["pending"] += 1
+            else:
+                counts[sample["status"]] += 1
             continue
         counts[state] += 1
         delays["generationFromCutoff"].append(pred["generatedAtMs"] - plan["cutoffMs"])
@@ -298,7 +303,11 @@ def summary(rows, start, cutoff):
         receipt = by_type["seal"].get(sid)
         state = timing(s, pred, receipt)
         clock = plan["clock"] or {}
-        if pred and (not clock.get("readyUtcNs") or not clock_valid(clock, plan["cutoffMs"])):
+        if (
+            pred
+            and receipt
+            and (not clock.get("readyUtcNs") or not clock_valid(clock, plan["cutoffMs"]))
+        ):
             state = "invalid_clock"
         states[sid] = state
         groups[group].append(
