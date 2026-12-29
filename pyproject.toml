@@ -46,6 +46,10 @@ line-length = 100
 [tool.ruff.lint]
 extend-select = ["I"]
 
+# 本版源码可由哪些已安装的构建工具准备。与应用、策略及数据版本独立。
+[tool.autosali-build]
+prepare-with = [1]
+
 [tool.autosali]
 storage = 1
 postgres = 16

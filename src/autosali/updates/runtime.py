@@ -12,7 +12,15 @@ from urllib.parse import urlsplit
 
 from autosali.settings import Rejected
 
-from .payload import read, require
+from .payload import read, require, sha
+
+INSTALLED = Path(__file__).resolve().parents[3]
+BUILD_PROTOCOL = 1
+BUILD_TOOLS = (
+    "scripts/bootstrap.sh",
+    "macos/Scripts/build-mac.sh",
+    "macos/Scripts/make-icon.swift",
+)
 
 TOOL_CHANGE = "构建入口或依赖来源改变，请使用核实过的完整安装包，已保留旧版"
 ERRORS = {
@@ -33,7 +41,7 @@ def run_step(args, cwd, timeout, failure, *, progress=None):
     env = {k: os.environ[k] for k in ("HOME", "USER", "LOGNAME", "TMPDIR") if k in os.environ}
     env.update(PATH="/usr/bin:/bin:/usr/sbin:/sbin", LANG="en_US.UTF-8", AUTOSALI_ENV="demo")
     # 仅识别本机固定构建脚本的已知诊断，不转发或持久化原始输出。
-    native = args == ["/bin/bash", "Scripts/build-mac.sh"]
+    native = len(args) >= 2 and args[0] == "/bin/bash" and Path(args[1]).name == "build-mac.sh"
     with subprocess.Popen(
         args,
         cwd=cwd,
@@ -71,21 +79,49 @@ def run_step(args, cwd, timeout, failure, *, progress=None):
             raise Rejected(ERRORS.get(child.returncode, failure) if progress else failure)
 
 
-def verify_build_inputs(current, target):
-    """不能在维护进程中运行新下载的构建脚本、插件、钩子或任意源依赖。"""
-    for name in (
-        "macos/Package.swift",
-        "macos/Scripts/build-mac.sh",
-        "macos/Scripts/make-icon.swift",
-    ):
-        require(read(current / name) == read(target / name), TOOL_CHANGE)
-    old = tomllib.loads(read(current / "pyproject.toml").decode())
-    new = tomllib.loads(read(target / "pyproject.toml").decode())
-    for spec in (old, new):
-        # 允许版本和锁定依赖演进，不能在维护时引入任意构建后端。
-        for name in ("version", "description", "dependencies", "optional-dependencies"):
-            spec["project"].pop(name, None)
-    require(old == new, TOOL_CHANGE)
+def _build_spec(root):
+    """只比较参与安装的配置。测试和格式化配置不参与发行构建。"""
+    spec = tomllib.loads(read(root / "pyproject.toml").decode())
+    for name in ("version", "description", "dependencies", "optional-dependencies"):
+        spec["project"].pop(name, None)
+    tool = spec["tool"]
+    for name in ("pytest", "ruff"):
+        tool.pop(name, None)
+    spec.pop("dependency-groups", None)  # 安装命令固定 --no-dev，锁文件仍逐包核对。
+    protocol = tool.pop("autosali-build", {})
+    accepted = protocol.get("prepare-with") if isinstance(protocol, dict) else None
+    require(
+        type(accepted) is list
+        and all(type(n) is int and n > 0 for n in accepted)
+        and BUILD_PROTOCOL in accepted,
+        "新版需要其他构建工具，请使用核实过的完整安装包，已保留旧版",
+    )
+    return spec
+
+
+def _verify_installed_tools(current, target, baseline):
+    # 清单必须与确认时的基线一致。无可信清单时只可使用与签名版本相同的工具。
+    listing = current / "SHA256SUMS"
+    sums = None
+    if baseline and listing.is_file():
+        data = read(listing, 512 * 1024)
+        require(sha(data) == baseline, "安装清单已变化，请重新检查版本")
+        sums = set(data.splitlines())
+    for name in BUILD_TOOLS:
+        local = read(current / name)
+        future = read(target / name)
+        if sums is None:
+            require(local == future, TOOL_CHANGE)
+        else:
+            require(f"{sha(local)}  {name}".encode() in sums, "本机构建工具已变化，请重新安装")
+
+
+def verify_build_inputs(current, target, baseline=None):
+    """维护期间只运行已安装的工具。SwiftPM 清单、构建后端和依赖来源仍须核对。"""
+    _verify_installed_tools(current, target, baseline)
+    manifest = "macos/Package.swift"
+    require(read(current / manifest) == read(target / manifest), TOOL_CHANGE)
+    require(_build_spec(current) == _build_spec(target), TOOL_CHANGE)
     require(not list((target / "macos").glob("Package@*.swift")), TOOL_CHANGE)
     require(not any((target / name).exists() for name in ("hatch.toml", "uv.toml")), TOOL_CHANGE)
     lock = tomllib.loads(read(target / "uv.lock").decode())
@@ -107,16 +143,14 @@ def verify_build_inputs(current, target):
             )
 
 
-def prepare_release(target: Path, release: str, progress):
+def prepare_release(target: Path, release: str, progress, baseline=None):
     if sys.platform != "darwin":
         return
     from autosali.desktop import native_app
 
-    current = Path(__file__).resolve().parents[3]
-    progress("正在核对本机构建入口和新版运行条件，原版仍可启动")
-    verify_build_inputs(current, target)
-    helper = current / "scripts/bootstrap.sh"
-    require(read(helper) == read(target / "scripts/bootstrap.sh"), TOOL_CHANGE)
+    progress("正在核对本机构建工具与新版兼容性，原版仍可启动")
+    verify_build_inputs(INSTALLED, target, baseline)
+    helper = INSTALLED / "scripts/bootstrap.sh"
     run_step(
         ["/usr/bin/xcrun", "--find", "swift"],
         target,

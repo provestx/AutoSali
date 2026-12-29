@@ -355,7 +355,7 @@ class Manager:
             # 虚拟环境和 Swift 构建记录包含绝对路径。先就位，核验后才原子登记启动目标。
             source.rename(dest)
             try:
-                prepare_release(dest, release, self.progress)
+                prepare_release(dest, release, self.progress, previous["hash"] if previous else None)
                 require(inventory(dest) == checksum, "准备期间新版文件变化，未切换启动版本")
                 if previous:
                     require(

@@ -303,7 +303,8 @@ def test_failed_preflight_preserves_active_version_and_backup(update, monkeypatc
     _, offer = app.execute(CHECK)
     before = app.index.read_bytes()
 
-    def prepare(target, release, progress):
+    def prepare(target, release, progress, baseline):
+        assert baseline == inventory(app.root)
         assert target == update.target and release == "0.6.99" and target.exists()
         assert "installed" not in Manager(app.home, app.root).state
         (target / ".venv").mkdir()

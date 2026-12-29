@@ -192,8 +192,10 @@
             Button("检查版本") { desk.send(UpdateRequest(op: "check", channel: channel)) }
               .buttonStyle(.borderedProminent).controlSize(.large)
           }
-          Label("发现新版后，确认一次即可自动下载、校验 SHA-256 并安装。", systemImage: "checkmark.shield")
-            .font(.caption).foregroundStyle(.secondary)
+          Label(software
+            ? "确认后自动下载变更文件，核对完整包，并用本机工具准备兼容版本。"
+            : "确认后核对模型包来源与 SHA-256，再安装到本机。", systemImage: "checkmark.shield")
+            .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
           if !software {
             HStack {
               Text("ProvMO 0.1 · 24 小时 / 180 秒 · 实验 r1")
