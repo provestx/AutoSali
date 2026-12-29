@@ -7,6 +7,7 @@ from collections import OrderedDict
 from decimal import Decimal as D
 
 from ..control.demo_research import reason
+from ..okx.entry_checks import unsent
 from ..okx.wire import check_symbol, number
 from . import MINUTE, NS, PUBLIC, STEP
 from .evidence import uid
@@ -101,6 +102,8 @@ POSITION = [
 
 def select(row):
     picked = {k: row[k] for k in KEYS if k in row}
+    if code := unsent(row):
+        picked["entryCheck"] = code
     if row["kind"] == "account":
         picked["positions"] = [{k: p[k] for k in POSITION if k in p} for p in row["positions"]]
     return picked
@@ -416,7 +419,9 @@ class Bridge:
             comparisonSide=link["comparisonSide"],
             action=action,
             reasonCodes=[
-                token(row.get("reviewCode") or row.get("gapReason") or row.get("state")) or action
+                unsent(row)
+                or token(row.get("reviewCode") or row.get("gapReason") or row.get("state"))
+                or action
             ],
             reason=reason(row),
             riskGate="blocked"

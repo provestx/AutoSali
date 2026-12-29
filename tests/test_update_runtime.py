@@ -154,13 +154,19 @@ def test_sync_offline_first_and_always_locked(tmp_path, first, expected, calls):
         assert "--offline" not in attempts[1]
 
 
-def test_bootstrap_preserves_interrupted_siblings_and_cleans_only_own_stage(tmp_path):
+@pytest.mark.parametrize("outer", ["", 'stage="$PWD/.tools/install.previous"'])
+def test_bootstrap_preserves_interrupted_siblings_and_cleans_only_own_stage(tmp_path, outer):
+    tmp_path = tmp_path / "a b'$(echo untrusted)"
+    tmp_path.mkdir()
     (tmp_path / ".tools/install.previous").mkdir(parents=True)
+    other = tmp_path / ".tools/install.previous/lock"
+    other.write_bytes(b"preserve")
     (tmp_path / "uv.lock").write_bytes(b"locked")
     (tmp_path / "pyproject.toml").write_bytes(b"release")
     result = shell(
         tmp_path,
-        """
+        outer
+        + """
         curl() { return 28; }
         sleep() { :; }
         prepare_runtime desktop
@@ -168,6 +174,7 @@ def test_bootstrap_preserves_interrupted_siblings_and_cleans_only_own_stage(tmp_
     )
     assert result.returncode == 14 and result.stdout.count("下载工具") == 2
     assert list((tmp_path / ".tools").iterdir()) == [tmp_path / ".tools/install.previous"]
+    assert other.read_bytes() == b"preserve"
 
 
 def test_startup_timeout_reaps_only_own_builder_and_hides_diagnostics(tmp_path, monkeypatch):

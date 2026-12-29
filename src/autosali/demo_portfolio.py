@@ -130,9 +130,10 @@ def reserve_view(account, book, proofs, now):
 
 
 class PortfolioCheck(Rejected):
-    def __init__(self, code, message=UNVERIFIED):
+    def __init__(self, code, message=UNVERIFIED, *, constraint=None):
         super().__init__(message)
         self.code = code
+        self.constraint = constraint
 
 
 def _inventory(account, book, now, *, limit, reconciling):
@@ -221,8 +222,13 @@ def budget(funds, held, added, *, slots=1, cash=False, settled=0):
         pool, seat, left = cash_plan(funds, held, slots, settled)
         cost = added.margin + added.notional * DEMO_EXIT_COST
         ceiling = funds.equity * ENTRY_FACTOR
-        if max(added.notional * slots, total.notional, added.notional / GROSS) > ceiling:
-            raise PortfolioCheck("gross_cap", NO_CAPACITY)
+        for constraint, required in (
+            ("seat_gross", added.notional * slots),
+            ("total_gross", total.notional),
+            ("symbol_gross", added.notional / GROSS),
+        ):
+            if required > ceiling:
+                raise PortfolioCheck("gross_cap", NO_CAPACITY, constraint=constraint)
         if cost > min(seat, left) or total.margin + total.notional * DEMO_EXIT_COST > pool:
             raise PortfolioCheck("available", NO_CAPACITY)
         return

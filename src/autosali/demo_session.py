@@ -47,7 +47,8 @@ from .demo_session_receipts import ReceiptCheck, accepted, receipt
 from .demo_session_signal import MODEL, RESEARCH_ONLY, Decision
 from .market import DAY, HOUR
 from .models import Side
-from .okx.demo import DemoAPI, DemoError, sample_retry
+from .okx import entry_checks
+from .okx.demo import DemoAPI, DemoError, EntryCheck, sample_retry
 from .okx.wire import DemoKeys, Rejected, check_environment, check_symbol, now_ms, number, timestamp
 from .risk.portfolio import Denied
 from .settings import data_home
@@ -429,9 +430,15 @@ class DemoSession:
 
     def _fault(self, exc, stage, *, pending=False, blocking=False, read_hold=False):
         previous = self._view.get("fault")
-        if previous and previous.get("instId") != getattr(exc, "market_symbol", None):
+        if previous and previous.get("instId") != getattr(
+            exc, "unsent_symbol", getattr(exc, "market_symbol", None)
+        ):
             previous = None
-        row = fault.details(exc, stage, self.timeline_ms(), previous, pending=pending)
+        # 已证明未发送的本币不能借用另一币的在途标志；原委托仍单独按原号核对。
+        unsent_symbol = getattr(exc, "unsent_symbol", None)
+        row = fault.details(
+            exc, stage, self.timeline_ms(), previous, pending=pending and not unsent_symbol
+        )
         if (
             row["faultPending"]
             and self._view.get("threeMinute")
@@ -447,7 +454,7 @@ class DemoSession:
             and self._view["state"] != "blocked"
         ):
             self._view["fault"] = row
-        symbol = (
+        symbol = unsent_symbol or (
             getattr(exc, "market_symbol", None) if stage in ("market", "protect", "risk") else None
         )
         if symbol:
@@ -1118,6 +1125,7 @@ class DemoSession:
             scan.waiting + qualified, key=lambda r: (r["instId"] in exits, market.rank(r))
         )
         scan.waiting = []
+        refresh = False
         attempts = 0
         attempt_limit = (
             max(2, self._capacity)
@@ -1142,19 +1150,29 @@ class DemoSession:
                 if len(scan.waiting) < self._capacity:
                     scan.waiting.append(row)
                     row["reason"] = (
-                        "等待原币平仓核清及预算复核，信号过期即作废。"
+                        "前一候选未发送，等待新快照复核。"
+                        if refresh
+                        else "等待原币平仓核清及预算复核，信号过期即作废。"
                         if releasing
                         else "等待前笔终态和组合复核。"
                     )
                     continue
-                reason = "已有在途委托，超出本批候选名额。"
+                reason = (
+                    "等待新快照复核，超出本批候选名额。"
+                    if refresh
+                    else "已有在途委托，超出本批候选名额。"
+                )
             elif attempts >= attempt_limit:
                 reason = "本批复核额度已用尽，未提交。"
             else:
                 attempts += 1
                 before = scan.entered
                 reason = self._three_entry(account, row, scan, risk_book)
-                wait = wait or scan.entered != before
+                # 预检拒绝不占席。丢弃刚用过的快照，后续候选留到下一次完整对账。
+                refresh = "entryCheck" in row
+                wait = wait or scan.entered != before or refresh
+                if refresh:
+                    scan.rest_reason = reason
                 row.update(self._binding.api.sizing)
                 if scan.entered == before:
                     if reason in (review.WAIT_SEAT, review.WAIT_SYMBOL, review.WAIT_FRESH):
@@ -1173,6 +1191,7 @@ class DemoSession:
                     **{
                         k: row[k]
                         for k in (
+                            "entryCheck",
                             "targetQty",
                             "plannedQty",
                             "sizeReason",
@@ -1317,9 +1336,7 @@ class DemoSession:
             order, entry["decisionId"], order.signal.terms.mark, self._journal.session_id
         )
         pending.update(exitAt=entry["targetEnd"], entryUntil=t + three.BAR)
-        scan.entered += 1
-        entry["priority"] = True
-        self._submit(
+        skipped = self._submit(
             pending,
             **self._binding.api.sizing,
             quote_ms=quote,
@@ -1333,6 +1350,11 @@ class DemoSession:
             filled="0",
             report="intent",
         )
+        if skipped:
+            entry["entryCheck"] = skipped
+            return self._view["experimentStatus"]
+        scan.entered += 1
+        entry["priority"] = True
         return note
 
     def request_finish(self):
@@ -1962,6 +1984,63 @@ class DemoSession:
         if not self._active.is_set() or self._binding.executor is None:
             raise Rejected("当前会话未取得执行权限")
 
+    def _entry_refusal(self, leg, pending, code):
+        if type(self._binding.executor) is DemoAPI:
+            self._binding.executor.discard_entry()
+        reason = entry_checks.CHECKS[code] + "，本币未发送。"
+        self._save(
+            dict(order_event(pending, "rejected"), reason=reason, entryCheck=code),
+            leg=leg,
+            pending=None,
+            report="rejected",
+        )
+        self._view["experimentStatus"] = reason
+        return code
+
+    def _entry_failure(self, leg, pending, error):
+        """仅在执行器证明本次开仓从未交给传输层后调用。不得重用原意图。"""
+        api = self._binding.executor
+        transient = (
+            isinstance(error, DemoError)
+            and not error.unknown
+            and error.kind in fault.TRANSIENT
+            and getattr(error, "demo_trace", ("",))[0] in ("PUBLIC", "PRODUCTS", "LEVERAGE")
+        )
+        if isinstance(error, EntryCheck):
+            check = error.diagnostic
+        elif transient:
+            check = "entry_market_read"
+        elif self._retryable_read(error):
+            check = "entry_account_read"
+        elif isinstance(error, DemoError) and error.kind == "paused":
+            check = "entry_paused"
+        else:
+            check = "entry_unverified"
+        self._entry_refusal(leg, pending, check)
+        if isinstance(error, DemoError):
+            error.unsent_symbol = leg
+        # 绝不清除其他原因的暂停、未知写入、回执或组合复核。
+        if (
+            (check in entry_checks.SKIP or transient)
+            and self._active.is_set()
+            and not self._closing.is_set()
+            and not self._review
+            and not self._recovery
+            and api._running
+            and api._verified
+            and not api._write_hold
+            and not api._unknown
+            and not api._unresolved_ids
+        ):
+            if transient:
+                self._fault(error, "market")
+            return check
+        if check == "entry_paused" and (not self._active.is_set() or self._closing.is_set()):
+            return check
+        # 私有账户读故障由两轮重新核验处理；结构冲突和权限问题保持硬阻断。
+        self._stage = "account"
+        raise error
+
     def _submit(self, pending, *events, quote_ms=None, **changes):
         self._check()
         leg = pending["body"]["instId"] if self._view.get("threeMinute") else None
@@ -1969,8 +2048,10 @@ class DemoSession:
         self._save(*events, order_event(pending, "intent"), leg=leg, pending=pending, **changes)
         # 独立提交后才允许写请求。即使进程在此退出，恢复也只能查原单。
         if not self._active.is_set() or (
-            quote_ms is not None and not 0 <= self._now() - quote_ms < QUOTE_MS
+            not leg and quote_ms is not None and not 0 <= self._now() - quote_ms < QUOTE_MS
         ):
+            if leg and not pending["body"]["reduceOnly"]:
+                return self._entry_refusal(leg, pending, "entry_paused")
             self._save(
                 dict(order_event(pending, "rejected"), reason="暂停或报价过期，未发送委托。"),
                 leg=leg,
@@ -1984,6 +2065,9 @@ class DemoSession:
             return
         self._check()
         try:
+            # 时钟样本也可能在意图落盘后失效。此处和最终发送闸共用同一未发送证明。
+            if leg and quote_ms is not None and not 0 <= self._now() - quote_ms < QUOTE_MS:
+                raise EntryCheck("entry_expired")
             if self._binding.experiment and not pending["body"]["reduceOnly"]:
                 deadline = min(
                     quote_ms + QUOTE_MS,
@@ -2008,7 +2092,11 @@ class DemoSession:
                 and pending["body"]["clOrdId"] not in api._ids
                 and pending["body"]["clOrdId"] not in api._submitted
                 and api.submitted_at(pending["body"]["clOrdId"]) is None
+                and not getattr(error, "unknown", False)
+                and pending["body"]["clOrdId"] not in api._unresolved_ids
             ):
+                if not pending["body"]["reduceOnly"]:
+                    return self._entry_failure(leg, pending, error)
                 self._save(
                     dict(
                         order_event(pending, "rejected"),

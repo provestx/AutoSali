@@ -3753,8 +3753,9 @@ def test_algo_sample_same_run(pg_db, venues, clock, tmp_path, case):
 
 @pytest.mark.postgres
 @pytest.mark.parametrize("five", ["exits"])
+@pytest.mark.parametrize("skip_third", [False, True])
 async def test_finder_algo_sample_explore(
-    pg_db, venues, monkeypatch, tmp_path, keychain, multi_catalog, five
+    pg_db, venues, monkeypatch, tmp_path, keychain, multi_catalog, five, skip_third
 ):
     from autosali.okx import features
 
@@ -3763,11 +3764,23 @@ async def test_finder_algo_sample_explore(
     )
     monkeypatch.setattr(demo, "PERIOD", 0.05)
     monkeypatch.setattr(features, "INTERVAL", 0)
-    venues.products = venues.products[:3]
+    venues.products = venues.products[:4] if skip_third else venues.products[:3]
+    leverage_reads = 0
     handler = venues.transport.handler
 
     def public(req):
+        nonlocal leverage_reads
         if req.headers.get("x-simulated-trading") == "1":
+            if (
+                skip_third
+                and req.url.path.endswith("/account/leverage-info")
+                and req.url.params["instId"] == SOL
+            ):
+                leverage_reads += 1
+                if leverage_reads == 2:
+                    return response(
+                        [{"instId": SOL, "mgnMode": "isolated", "posSide": "net", "lever": "3"}]
+                    )
             return handler(req)
         assert req.method == "GET" and not any(k.startswith("ok-access") for k in req.headers)
         if req.url.path.endswith("/public/instruments"):
@@ -3812,6 +3825,15 @@ async def test_finder_algo_sample_explore(
             )
         )
         assert live["strategy"]["rule"]["id"] == "explore" and live["strategy"]["limit"] == 5
+        if skip_third:
+            assert live["verified"] and not live["reviewRequired"] and leverage_reads == 2
+            assert set(venues.positions) == {BTC, ETH, "XRP-USDT-SWAP"}
+            assert len(venues.posts) == len(venues.protection) == 3
+            assert any(
+                e.get("entryCheck") == "entry_spec" and e["kind"] == "order"
+                for e in records(pg_db[0])
+            )
+            return
         venues.protection[BTC]["uTime"] = "bad-sample"
         blocked = await wait_for(lambda v: v.get("canRecover"))
         assert blocked["fault"]["faultCheck"] == "algo_utime"
@@ -3914,3 +3936,189 @@ def test_readonly_two_protections_after_restart(pg_db, venues, clock, tmp_path):
         assert len(venues.posts) == 2
         exits = [r for r in records(pg_db[0]) if r["kind"] == "fill" and r["ordId"] in orders]
         assert sorted(r["ordId"] for r in exits) == ["801", "802"]
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize("five", ["exits"])
+@pytest.mark.parametrize(
+    "case,check",
+    [
+        ("budget", "entry_seat_gross"),
+        ("late", "entry_expired"),
+        ("market", "entry_market_read"),
+        ("account", "entry_account_read"),
+        ("config", "entry_unverified"),
+        ("mode", "entry_leverage"),
+        ("protection", "held_protection_count"),
+        ("size", "held_position_size"),
+        ("stop", "held_strategy_stop"),
+        ("unknown", None),
+        ("pause", "entry_paused"),
+    ],
+)
+def test_three_preflight_scope(
+    pg_db, venues, clock, tmp_path, multi_catalog, monkeypatch, five, case, check
+):
+    """两仓有保护、第二笔逐笔未齐。第三笔只改动模拟 HTTP 读取，不注入账户结论。"""
+    from autosali.control import demo_observe, demo_research, trade_timeline
+
+    venues.products = venues.products[:4]
+    monkeypatch.setattr(three, "score", lambda *_: (0.4, -0.2))
+    previous_send = venues.transport.handler
+    previous_check = DemoAPI._check_entry
+    delayed = True
+    probing = False
+    if case == "unknown":
+        venues.unknown = SOL
+
+    def precheck(api, body, **kw):
+        nonlocal probing
+        probing = body["instId"] == SOL
+        try:
+            return previous_check(api, body, **kw)
+        finally:
+            probing = False
+
+    def send(req):
+        path = req.url.path
+        if path.endswith("/trade/fills") and delayed and req.url.params.get("instId") == ETH:
+            return response([])
+        if path.endswith("/market/books"):
+            return response(
+                [
+                    {
+                        "asks": [["100.01", "5000", "0", "1"]],
+                        "bids": [["99.99", "5000", "0", "1"]],
+                        "ts": str(clock[0]),
+                    }
+                ]
+            )
+        if path.endswith("/account/balance"):
+            # 3 倍杠杆、满预算、5 席。仅 1 bp 权益下移就使原本恰好达标的 998 张失效。
+            equity = "4999.50" if probing and case == "budget" else "5000"
+            return response(
+                [{"details": [dict(DETAIL, eq=equity, availBal="4000", uTime=str(clock[0]))]}]
+            )
+        if path.endswith("/account/leverage-info"):
+            if probing and case == "market":
+                raise httpx.ReadTimeout("sensitive-fixture")
+            return response(
+                [
+                    {
+                        "instId": req.url.params["instId"],
+                        "mgnMode": "isolated",
+                        "posSide": "long" if probing and case == "mode" else "net",
+                        "lever": "3",
+                    }
+                ]
+            )
+        if probing and path.endswith("/account/config") and case == "config":
+            return response([], code="50113")
+        if probing and path.endswith("/account/positions"):
+            if case == "size":
+                return response([dict(v, pos="-1") for v in venues.positions.values()])
+            if case == "stop":
+                venues.positions[BTC]["markPx"] = "100.65"
+            if case == "account":
+                raise httpx.ReadTimeout("sensitive-fixture")
+        if probing and path.endswith("/trade/orders-algo-pending"):
+            if case == "late" and req.url.params["ordType"] == "conditional,oco":
+                clock[0] += 5001
+            if case == "protection":
+                return response([])
+            if case == "pause":
+                s.request_pause()
+        return previous_send(req)
+
+    monkeypatch.setattr(DemoAPI, "_check_entry", precheck)
+    venues.transport.handler = send
+    with closing(DemoSession(pg_db[0], KEYS, home=tmp_path)) as s:
+        s.connect()
+        v = s.three_minute(
+            Event(),
+            identity=multi_catalog(2, 5),
+            target_percent=strategy.FULL,
+            rolling=True,
+            cost_aware=True,
+            dynamic=True,
+        )
+        sid = v["sessionId"]
+        clock[0] += 1000
+        v = s.tick()
+        assert [b["instId"] for _, b in venues.posts] == [BTC, ETH], v.get("fault")
+        original_positions = venues.protection.copy()
+        clock[0] += 1000
+        v = s.tick()
+        delayed = False
+        events = records(pg_db[0])
+        assert "sensitive-fixture" not in str(events)
+        rows = [x for x in events if x.get("instId") == SOL and x["kind"] == "order"]
+        if case == "unknown":
+            assert [x["state"] for x in rows] == ["intent", "unknown"]
+            for _ in range(3):
+                v = s.tick()
+                assert v["pending"] and v["reviewRequired"] and s._binding.api._unknown
+            assert len(venues.posts) == 3
+            return
+        assert [x["state"] for x in rows] == ["intent", "rejected"], (
+            v.get("fault"),
+            [x["state"] for x in rows],
+        )
+        refusal = rows[-1]
+        assert (
+            refusal["entryCheck"] == check and not refusal["submittedAt"] and not refusal["ordId"]
+        )
+        assert (
+            SOL not in s._state["book"]
+            and len(venues.posts) == 2
+            and original_positions == venues.protection
+        )
+        entry = demo_research.record(None, 1, clock[0], refusal, clock[0])[0]
+        assert entry["entryCheck"] == check and "未发送" in entry["reason"]
+        from autosali.provmo3m import bridge
+
+        assert bridge.select(refusal)["entryCheck"] == check
+        for invalid in ({"entryCheck": "secret"}, {"submittedAt": clock[0]}, {"ordId": "1"}):
+            assert "entryCheck" not in bridge.select(refusal | invalid)
+        timeline = trade_timeline.describe(
+            demo_observe._event(1, clock[0], refusal), refusal, demo_observe.display_time
+        )
+        assert "未发送" in timeline["title"] and "回执时间" not in str(timeline)
+        if case in ("protection", "size", "config", "mode"):
+            assert v["state"] == "blocked" and not v["verified"] and not v["fault"]["faultPending"]
+            if case != "config":
+                assert v["fault"]["faultEndpoint"] == "LOCAL" and v["fault"]["faultCheck"] == check
+            for _ in range(3):
+                assert s.tick()["state"] == "blocked" and len(venues.posts) == 2
+            return
+        assert not v["reviewRequired"] and v["pending"]
+        if case == "pause":
+            s.pause()
+            assert s.tick()["state"] == "paused" and len(venues.posts) == 2
+            return
+        if case == "account":
+            assert v["recoveryChecks"] == 0 and s._binding.api._write_hold
+            assert s.tick()["recoveryChecks"] == 1 and len(venues.posts) == 2
+            v = s.tick()
+            assert v["state"] == "running" and v["verified"] and not v["pending"]
+            assert v["fault"]["faultRecovered"] and len(venues.posts) == 2
+            return
+        assert s._scan.entered == 2 and v["threeScan"]["scanRefused"] == 1
+        assert v["state"] == "running" and v["verified"] and v["sessionId"] == sid
+        assert v["portfolio"]["checkingReceipt"]
+        v = s.tick()
+        if case == "stop":
+            assert len(venues.posts) == 3 and venues.posts[-1][1]["reduceOnly"]
+            assert venues.posts[-1][1]["instId"] == BTC
+            return
+        assert [o["instId"] for _, o in venues.posts] == [BTC, ETH, "XRP-USDT-SWAP"]
+        assert all(venues.protection[k] == p for k, p in original_positions.items())
+        v = s.tick()
+        assert v["verified"] and not v["pending"] and not v["reviewRequired"]
+        assert len(venues.posts) == 3 and len(v["fills"]) == 3
+        venues.products = venues.products[:2] + venues.products[3:]
+        for i in range(2):
+            clock[0] += three.STEP
+            v = s.tick()
+            assert all(x["extensions"] == i + 1 for x in v["portfolio"]["items"])
+            assert len(venues.posts) == 3 and v["state"] == "running"

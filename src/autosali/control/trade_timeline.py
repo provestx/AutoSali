@@ -93,6 +93,10 @@ def describe(event, row, stamp):
         fact("reduceOnly", {True: "是", False: "否"}.get(row.get("reduceOnly"), "未知"))
         if kind == "fill":
             fact("成交时间", time("fillTime"))
+        elif check := research.unsent(row):
+            event["title"] = name + " · 提交前未发送"
+            fact("本机提交", "未发送")
+            fact("检查项", check)
         elif row.get("state") not in ("intent", "reserved"):
             fact("本机提交", time("submittedAt"))
             fact("回执时间", time("updatedAt"))

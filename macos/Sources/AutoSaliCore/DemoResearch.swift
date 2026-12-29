@@ -86,7 +86,7 @@ public enum DemoResearch {
   /// 即使本机后台意外带上额外的私有列，也不能将未经审查的字段原封不动写入文件。
   private static let fields: Set<String> = [
     "faultRttMs","faultOffsetMs","faultSampleAgeMs","faultKind","faultStage","faultEndpoint","faultFirst","faultLast","faultCount","faultRecovered","faultRequestId",
-    "tradeAction","submittedAt","positionDecision","faultRetryAt","faultBillType","faultBillSubType","faultCode","faultHTTP","faultCheck","faultPending",
+    "tradeAction","entryCheck","submittedAt","positionDecision","faultRetryAt","faultBillType","faultBillSubType","faultCode","faultHTTP","faultCheck","faultPending",
     "strategyId","strategyVersion","strategySha256","strategyLong","strategyShort","strategyLongProbBps","strategyShortProbBps","strategyTakeProfitBps","strategyStopLossBps","strategyLimit","strategyFloor","strategyMin","strategyMax",
     "sizeCaps","featureSha256","featureTick","featureLot","demoTick","demoLot","faceValue","requestedLimit",
     "reductionsPerHour","symbolTotals","predictedLong","predictedShort","predictedFlat","openedLong","openedShort","closedOrders","fillCount","costSkipped",
@@ -192,6 +192,11 @@ public enum DemoResearch {
     }
     return event.allSatisfy { key, value in
       guard fields.contains(key) else { return false }
+      if key == "entryCheck" {
+        guard kind == "order", event["state"] as? String == "rejected",
+          let code = value as? String else { return false }
+        return RunDiagnostic.entryChecks[code] != nil
+      }
       if key == "tradeAction" {
         guard kind == "fill" || kind == "order" else { return false }
         if value is NSNull { return true }
