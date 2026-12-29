@@ -43,6 +43,8 @@ def test_untrusted_channel_preserves_state(monkeypatch, tmp_path):
         with pytest.raises(Rejected):
             m.execute(req)
     assert len(seen) == 1 and initial == m.index.read_bytes()
+    with pytest.raises(Rejected, match="24 小时预测已停用"):
+        daily._weights(tmp_path)
     with pytest.raises(Rejected):
         three.load(tmp_path)
 
@@ -86,3 +88,20 @@ def test_unified_modes_recovery_and_integrity(monkeypatch, tmp_path):
         daily.check_model(tmp_path)
     m.execute(WITHDRAW)
     assert unified.state(tmp_path) == "disabled"
+
+
+def test_one_verified_package_selects_both_horizons_without_fetch(tmp_path, monkeypatch):
+    m = Manager(tmp_path, tmp_path)
+    m.commit("model", "离线测试", unified=unified.PACKAGE)
+    heads = {"daily": object(), "3m": object()}
+    monkeypatch.setattr(unified, "cached", lambda home: heads)
+    assert daily._weights(tmp_path) is heads["daily"]
+    assert three.load(tmp_path) is heads["3m"]
+    m.execute(WITHDRAW)
+    with pytest.raises(Rejected):
+        daily._weights(tmp_path)
+    with pytest.raises(Rejected):
+        three.load(tmp_path)
+    m.execute(INSTALL)
+    assert daily._weights(tmp_path) is heads["daily"]
+    assert three.load(tmp_path) is heads["3m"]

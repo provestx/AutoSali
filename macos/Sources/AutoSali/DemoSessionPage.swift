@@ -574,7 +574,7 @@
           return strategy.allocation + " · 本场策略与上限已冻结。"
         }
         if status.state == .running { return "全市场分批评估，不同币可同时多空，最多三个币种，单币不加仓。暂停停止策略，结束停止新增并核对余仓。" }
-        if status.state == .paused { return "选择「180 秒模拟探索」继续，或结束后重新验证再切换模式。" }
+        if status.state == .paused { return "选择「180 秒」继续，或结束后重新验证再切换模式。" }
       }
       if status.experiment == true && status.state != .paused {
         if !status.matchesExperiment { return "实验契约不匹配，请暂停并核对本机版本和专户。" }
@@ -588,7 +588,7 @@
       if status.experiment == true && status.state == .paused && !status.unresolved
         && action != .experiment
       {
-        return "保留原实验记录。选择「24 小时模拟实验」并确认后继续，或结束本次会话。"
+        return "保留原实验记录。选择「24 小时」并确认后继续，或结束本次会话。"
       }
       if status.experiment == true && status.state == .paused && status.unresolved {
         return "实验已暂停。请在欧易模拟盘核对持仓、保护、挂单及未决回执。"
@@ -599,7 +599,7 @@
           : "上次有未决记录。请验证原专户，核对委托、持仓及保护。"
       }
       if status.state == .observing {
-        return "当前仅观察专户。要运行模拟实验，请先结束本次观察，重新验证专户后选择「24 小时模拟实验」并确认。"
+        return "当前仅观察专户。要运行模拟实验，请先结束本次观察，重新验证专户后选择「24 小时」并确认。"
       }
       if status.researchOnly {
         return "已记录历史样本复算。此模式不执行自动模拟委托。"
