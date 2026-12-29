@@ -85,17 +85,22 @@ def fixture(channel):
 
             patch.setattr(ModelSource, "_read", staticmethod(read))
         else:
-            assert rev in ("1", "2", "3", "4")
+            from test_intent_abi import example
+
+            assert rev in ("1", "2", "3", "4", "5", "6")
             models = [
                 package(),
                 extended_package(),
                 multi_package(),
                 multi_package("9.1.1", periods=(900,), intercept=207),
+                json.loads(example(1)[0]),
+                json.loads(example(2)[0]),
             ]
             ModelGit(*models[: int(rev)], revision=int(rev)).attach(patch)
             strategy_git(
                 patch,
                 *[RULE, replace(RULE, version="8.9.0", stopLossBps=32)][: int(rev)],
+                *[example(n)[1] for n in range(1, int(rev) - 3)],
                 revision=int(rev),
             )
         return (updates if channel == "updates" else strategies).main()
@@ -159,7 +164,7 @@ def run():
             cwd=root,
             env=env,
             check=True,
-            timeout=100,
+            timeout=180,
         )
 
 

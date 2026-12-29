@@ -257,6 +257,11 @@ def deployment(raw, offer):
         MODE,
     )
     validate_routes(m, docs["model.json"])
+    if m["runtime"] == DYNAMIC:
+        require(
+            m["target_policy"] == offer.get("targetPolicy", m["target_policy"]),
+            "索引与部署包目标范围不一致",
+        )
     training = m["training"]
     issued = m.get("transfer", training)
     if m["runtime"] == ROUTED:

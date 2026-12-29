@@ -1639,6 +1639,13 @@ class DemoAPI:
             cash=cash,
             settled=settled,
         )
+        if self._fifteen and self._fifteen.rule.coverCosts:
+            fresh_cost = sum(
+                number(self.sizing[k]) for k in ("entryFeeBps", "entrySpreadBps", "entrySlipBps")
+            )
+            signal = self._fifteen.round.decisions[symbol]
+            if not self._fifteen.rule.recheck(signal.prediction, max(signal.cost, fresh_cost * 2)):
+                raise Rejected(portfolio.NO_CAPACITY)
         if (
             self._fifteen
             and order.reservation.notional * 10000 > funds.equity * self._fifteen.rule.targetBps

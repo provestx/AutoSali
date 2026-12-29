@@ -69,6 +69,14 @@ public struct ModelCatalog: Decodable, Sendable {
     if row.schema == nil || row.schema == "provmo.heads.v1" {
       return row.horizons.sorted() == [180, 86400]
     }
+    if row.schema == "provmo.forecast.v1" {
+      guard !row.legacy, componentVersion(row.minProtocol) == [1, 2, 0],
+        let upper = componentVersion(row.beforeProtocol), [1, 2, 0].lexicographicallyPrecedes(upper),
+        ["linear-ppm.v1", "standardized-linear-ppm.v1"].contains(row.runtime ?? ""), row.observationHorizons == [],
+        row.offlineHorizons == row.horizons, row.horizonSummary != nil else { return false }
+      return (1...8).contains(row.horizons.count) && Set(row.horizons).count == row.horizons.count
+        && row.horizons.allSatisfy { (60...86400).contains($0) && $0 % 60 == 0 }
+    }
     guard !row.legacy, row.schema == "provmo.heads.v2", let capabilities,
       let current = componentVersion(self.protocol), let lower = componentVersion(row.minProtocol),
       let upper = componentVersion(row.beforeProtocol), !lower.lexicographicallyPrecedes([1, 1, 0]),

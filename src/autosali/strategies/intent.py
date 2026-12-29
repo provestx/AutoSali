@@ -169,6 +169,10 @@ class Policy:
             reason,
         )
 
+    def recheck(self, prediction, current_cost):
+        """最小张数复核后的实际盘口成本可否继续执行。"""
+        return not self.coverCosts or abs(prediction.mean) > self.floorBps + current_cost
+
     def rank(self, candidates):
         """按扣成本后的边际收益排序。主机只负责给出报价和执行风险约束。"""
         return sorted(

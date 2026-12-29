@@ -48,6 +48,7 @@
     }
     private var ready: Bool {
       if model.demo.mode == .fifteen && action == .three {
+        if status?.startedAt == nil && (library.busy || library.state?.choice?.digest != model.demo.nextStrategy?.digest) { return false }
         return !desk.busy && model.demo.allows(action, at: model.now, modelReady: model.modelReady)
       }
       if action == .three && status?.startedAt == nil && status?.resumeExits != true && model.demo.useCatalog {
@@ -205,7 +206,23 @@
           }
           if model.demo.mode == .fifteen {
             if let package = desk.info?.deployment?.usable(at: model.now) {
-              Text("BTC 原生 · " + package.build + " · 只用模拟资金 · 最小张数 · 同向续持")
+              Text(package.build + " · " + package.coverage)
+              if status?.startedAt == nil {
+                if let plan = model.demo.nextStrategy, plan.rule.intent, plan.rule.horizons?.contains(900) == true {
+                  Text(plan.label + " · " + plan.fingerprint)
+                  Picker("本场席位上限", selection: $model.demo.positionLimit) {
+                    ForEach(1...plan.rule.maxPositions, id: \.self) { n in Text("\(n) 席").tag(n) }
+                  }.pickerStyle(.segmented).frame(maxWidth: 420).accessibilityIdentifier("demo.intent.limit")
+                  Text(plan.rule.thresholds).font(.callout)
+                  if let until = plan.rule.validUntilMs {
+                    Text("策略有效至北京 " + DemoSessionStatus.beijingTime(until) + "，须同时满足模型有效期。")
+                  }
+                } else {
+                  Button("打开策略中心，安装并选择支持 900 秒的意图策略") { library.expanded = true; scrollToTop() }
+                }
+              } else if let plan = status?.intentPolicy {
+                Text("本场已冻结 · " + plan.allocation)
+              }
               Text("预测与行情均按实际到达时间核验，回执迟到不补单。扣费后可能亏损。").foregroundStyle(.secondary)
             } else if status?.resumeExits != true {
               Text("请到更新中心 → ProvMO → 检查模拟部署，安装有效的 15 分钟预测包。")
@@ -628,7 +645,7 @@
       if !status.verified { return "已保存凭据。请先验证模拟专户身份、权限及连接。" }
       if action == .monitor { return "启动后记录专户变化。两种时效的模拟委托均需另行确认。" }
       if action == .three && model.demo.mode == .fifteen {
-        return "需单独安装有效的模拟部署并确认，历史包与只读预览不参与。"
+        return "请核对模拟部署、900 秒意图策略、专户和席位。按合约独立核验，允许空仓。"
       }
       if action == .three {
         if status.startedAt != nil { return "请先结束当前会话，再验证同一模拟账户。" }

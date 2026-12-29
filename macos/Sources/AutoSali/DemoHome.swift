@@ -22,16 +22,20 @@
             DemoHoldings(status: status, account: account)
           }
           if status.horizonSeconds == 900 {
-            Panel("BTC · 15 分钟预测") {
+            Panel("15 分钟预测与策略") {
+              if let plan = status.intentPolicy { Text(plan.allocation + " · " + plan.fingerprint) }
+              Text("扫描 \(status.fifteenScanned ?? 0) · 候选 \(status.fifteenEligible ?? 0) · 已预测 \(status.fifteenPredicted ?? 0) · 跳过 \(status.fifteenSkipped ?? 0)")
               Text(status.experimentMessage ?? "正在核对行情")
               if let point = status.fifteenPoint {
+                Text(point.instId + (point.mode == "extrapolated" ? " · 实验外推，未原生训练" : " · 原生")
+                  + (point.costCovered ? " · 预测覆盖估计成本" : " · 未覆盖估计成本"))
                 Text(DemoSessionStatus.beijingTime(point.targetStart) + (point.decisionUp ? " · 判涨" : " · 判跌")
                   + String(format: " · 上涨概率 %.2f%% · 预测收益 %+.3f bp", (Double(point.probabilityUp) ?? 0) * 100, Double(point.expectedReturnBps) ?? 0))
                 Text(String(format: "5%% / 50%% / 95%% 分位  %.3f / %.3f / %.3f bp", point.q05Bps, point.q50Bps, point.q95Bps))
                 Text("区间来源 " + point.quantileSources.joined(separator: "、")).foregroundStyle(.secondary)
               }
               if let label = status.fifteenLabel {
-                Text(DemoSessionStatus.beijingTime(label.targetStart) + String(format: " · 已到期标的收益 %+.3f bp", label.actualBps))
+                Text((label.instId ?? "BTC-USDT-SWAP") + " · " + DemoSessionStatus.beijingTime(label.targetStart) + String(format: " · 已到期标的收益 %+.3f bp", label.actualBps))
               }
             }
           } else {

@@ -182,6 +182,8 @@ public enum DemoResearch {
           minApp: nil, maxAppExclusive: nil, minProtocol: event["strategyMinProtocol"] as? String,
           beforeProtocol: event["strategyBeforeProtocol"] as? String,
           risk: "isolated-net-no-add-reduce-only.v1", modelCapability: "demo.probability-return.180.v1",
+          universe: nil, horizons: nil, symbols: nil, validFromMs: nil, validUntilMs: nil,
+          targetBps: nil, tailBps: nil, rebalanceEvery: nil, allowExtrapolation: nil, coverCosts: nil,
           schema: StrategyRule.parameterSchema, longPercent: nil, shortPercent: nil,
           longProbBps: event["strategyLongProbBps"] as? Int, shortProbBps: event["strategyShortProbBps"] as? Int,
           horizonSeconds: 180, floorBps: floor, comparisonBps: 10, maxPositions: cap,

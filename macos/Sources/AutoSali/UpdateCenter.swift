@@ -36,7 +36,7 @@
     func currentVersion(_ channel: Channel) -> String {
       channel == .software
         ? (info?.software ?? Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString")
-          as? String ?? "0.6.4") : (current?.manifest.version ?? "未安装")
+          as? String ?? "0.6.5") : (current?.manifest.version ?? "未安装")
     }
     func refresh() {
       #if !AUTOSALI_MAC_CHECK
@@ -410,7 +410,7 @@
       let catalog = desk.info?.deployment
       return VStack(alignment: .leading, spacing: 8) {
         HStack {
-          Text("BTC · 15 分钟官方模拟预测").font(.headline)
+          Text("15 分钟官方模拟预测").font(.headline)
           Spacer()
           Button("检查模拟部署") {
             desk.send(UpdateRequest(op: "checkDeployment", channel: .model))
@@ -418,7 +418,7 @@
           if let request = catalog?.installation, let item = catalog?.available {
             Button("安装 " + item.build + "…") {
               desk.approval = Approval(title: "安装官方模拟预测包？",
-                detail: (item.prerelease ? "预发布版本。" : "") + "只适用于 BTC 的 900 秒预测。安装不会启动策略或切换运行会话。\nSHA-256 " + item.digest,
+                detail: (item.prerelease ? "预发布版本。" : "") + item.coverage + "。安装不会启动策略或切换运行会话。\nSHA-256 " + item.digest,
                 request: request)
             }.accessibilityIdentifier("model.deployment.install")
           }
@@ -428,8 +428,15 @@
                + DemoSessionStatus.beijingTime(item.first) + " 至 "
                + DemoSessionStatus.beijingTime(item.until - 1_800_000) + "（最后起点）")
         }
+        if let previous = catalog?.previous, let back = catalog?.rollback {
+          Button("回退到 " + previous.build + "…") {
+            desk.approval = Approval(title: "恢复上一份有效部署？",
+              detail: previous.coverage + "。将离线重验原包与有效期，运行会话保持不变。", request: back)
+          }
+        }
         if let item = catalog?.installed, let removal = catalog?.removal {
           HStack {
+            Text(item.coverage)
             Text(catalog?.damaged == true ? "部署包损坏" : catalog?.expired == true ? "已过期" : "已安装 " + item.build)
             Button("停用部署…") {
               desk.approval = Approval(title: "停用新场次的 15 分钟预测？",

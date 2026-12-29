@@ -1,0 +1,779 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:autosali:components:1.2.0",
+  "title": "AutoSali 1.2.0 · 纯数据预测包、策略包与边界消息",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/model"
+    },
+    {
+      "$ref": "#/$defs/policy"
+    },
+    {
+      "$ref": "#/$defs/prediction"
+    },
+    {
+      "$ref": "#/$defs/intent"
+    }
+  ],
+  "$defs": {
+    "model": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "manifest": {
+          "$ref": "#/$defs/manifest"
+        },
+        "weights": {
+          "type": "object",
+          "minProperties": 1,
+          "maxProperties": 8,
+          "propertyNames": {
+            "type": "string",
+            "pattern": "^[1-9][0-9]{1,4}$"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/weights"
+          }
+        },
+        "vectors": {
+          "type": "object",
+          "minProperties": 1,
+          "maxProperties": 8,
+          "propertyNames": {
+            "type": "string",
+            "pattern": "^[1-9][0-9]{1,4}$"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/vector"
+          }
+        }
+      },
+      "required": [
+        "manifest",
+        "weights",
+        "vectors"
+      ]
+    },
+    "policy": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "version": {
+          "type": "string",
+          "pattern": "^(?:0|[1-9][0-9]{0,5})(?:\\.(?:0|[1-9][0-9]{0,5})){2}$"
+        },
+        "minProtocol": {
+          "const": "1.2.0"
+        },
+        "beforeProtocol": {
+          "type": "string",
+          "pattern": "^(?:0|[1-9][0-9]{0,5})(?:\\.(?:0|[1-9][0-9]{0,5})){2}$"
+        },
+        "validFromMs": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 253402300799999
+        },
+        "validUntilMs": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 253402300799999
+        },
+        "universe": {
+          "enum": [
+            "declared-symbols",
+            "okx-demo-linear-usdt-swaps"
+          ]
+        },
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9-]{0,39}$"
+        },
+        "schema": {
+          "const": "autosali.intent.v1"
+        },
+        "engine": {
+          "enum": [
+            "direction-mean.v1",
+            "probability-mean.v1"
+          ]
+        },
+        "risk": {
+          "const": "isolated-net-no-add-reduce-only.v1"
+        },
+        "modelCapability": {
+          "const": "provmo.forecast.v1"
+        },
+        "symbols": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Z0-9]{1,32}-USDT-SWAP$"
+          },
+          "minItems": 0,
+          "maxItems": 1024,
+          "uniqueItems": true
+        },
+        "horizons": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 60,
+            "maximum": 86400,
+            "multipleOf": 60
+          },
+          "minItems": 1,
+          "maxItems": 8,
+          "uniqueItems": true
+        },
+        "horizonSeconds": {
+          "type": "integer",
+          "minimum": 60,
+          "maximum": 86400,
+          "multipleOf": 60
+        },
+        "allowExtrapolation": {
+          "type": "boolean"
+        },
+        "coverCosts": {
+          "type": "boolean"
+        },
+        "comparisonBps": {
+          "const": 10
+        },
+        "floorBps": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "longProbBps": {
+          "type": "integer",
+          "minimum": 5000,
+          "maximum": 9900
+        },
+        "shortProbBps": {
+          "type": "integer",
+          "minimum": 100,
+          "maximum": 5000
+        },
+        "maxPositions": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 5
+        },
+        "stopLossBps": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 60
+        },
+        "takeProfitBps": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 120
+        },
+        "tailBps": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 500
+        },
+        "targetBps": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10000
+        },
+        "rebalanceEvery": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 24
+        }
+      },
+      "required": [
+        "version",
+        "minProtocol",
+        "beforeProtocol",
+        "validFromMs",
+        "validUntilMs",
+        "universe",
+        "id",
+        "schema",
+        "engine",
+        "risk",
+        "modelCapability",
+        "symbols",
+        "horizons",
+        "horizonSeconds",
+        "allowExtrapolation",
+        "coverCosts",
+        "comparisonBps",
+        "floorBps",
+        "longProbBps",
+        "shortProbBps",
+        "maxPositions",
+        "stopLossBps",
+        "takeProfitBps",
+        "tailBps",
+        "targetBps",
+        "rebalanceEvery"
+      ]
+    },
+    "head": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "barSeconds": {
+          "const": 60
+        },
+        "horizonSeconds": {
+          "type": "integer",
+          "minimum": 60,
+          "maximum": 86400,
+          "multipleOf": 60
+        },
+        "lookback": {
+          "type": "integer",
+          "minimum": 2,
+          "maximum": 61
+        },
+        "inputs": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^(?:simpleReturn|logReturn|rms|volumeRatio|rangePosition|upFraction|simpleRms)\\.[1-9][0-9]?$"
+          },
+          "minItems": 1,
+          "maxItems": 32,
+          "uniqueItems": true
+        },
+        "outputs": {
+          "const": [
+            "pUp",
+            "direction",
+            "returnBps",
+            "q05Bps",
+            "q50Bps",
+            "q95Bps"
+          ]
+        }
+      },
+      "required": [
+        "barSeconds",
+        "horizonSeconds",
+        "lookback",
+        "inputs",
+        "outputs"
+      ]
+    },
+    "manifest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "version": {
+          "type": "string",
+          "pattern": "^(?:0|[1-9][0-9]{0,5})(?:\\.(?:0|[1-9][0-9]{0,5})){2}$"
+        },
+        "minProtocol": {
+          "const": "1.2.0"
+        },
+        "beforeProtocol": {
+          "type": "string",
+          "pattern": "^(?:0|[1-9][0-9]{0,5})(?:\\.(?:0|[1-9][0-9]{0,5})){2}$"
+        },
+        "validFromMs": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 253402300799999
+        },
+        "validUntilMs": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 253402300799999
+        },
+        "universe": {
+          "enum": [
+            "declared-symbols",
+            "okx-demo-linear-usdt-swaps"
+          ]
+        },
+        "id": {
+          "const": "provmo"
+        },
+        "schema": {
+          "const": "provmo.forecast.v1"
+        },
+        "runtime": {
+          "enum": [
+            "linear-ppm.v1",
+            "standardized-linear-ppm.v1"
+          ]
+        },
+        "purpose": {
+          "const": "offline"
+        },
+        "heads": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/head"
+          },
+          "minItems": 1,
+          "maxItems": 8,
+          "uniqueItems": true
+        },
+        "native": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Z0-9]{1,32}-USDT-SWAP$"
+          },
+          "minItems": 1,
+          "maxItems": 1024,
+          "uniqueItems": true
+        },
+        "extrapolated": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Z0-9]{1,32}-USDT-SWAP$"
+          },
+          "minItems": 0,
+          "maxItems": 1024,
+          "uniqueItems": true
+        },
+        "defaultHorizonSeconds": {
+          "type": "integer",
+          "minimum": 60,
+          "maximum": 86400,
+          "multipleOf": 60
+        }
+      },
+      "required": [
+        "version",
+        "minProtocol",
+        "beforeProtocol",
+        "validFromMs",
+        "validUntilMs",
+        "universe",
+        "id",
+        "schema",
+        "runtime",
+        "purpose",
+        "heads",
+        "native",
+        "extrapolated",
+        "defaultHorizonSeconds"
+      ]
+    },
+    "weights": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "pUp": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": -1000000000000,
+            "maximum": 1000000000000
+          },
+          "minItems": 2,
+          "maxItems": 33,
+          "uniqueItems": false
+        },
+        "direction": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": -1000000000000,
+            "maximum": 1000000000000
+          },
+          "minItems": 2,
+          "maxItems": 33,
+          "uniqueItems": false
+        },
+        "returnBps": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": -1000000000000,
+            "maximum": 1000000000000
+          },
+          "minItems": 2,
+          "maxItems": 33,
+          "uniqueItems": false
+        },
+        "q05Bps": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": -1000000000000,
+            "maximum": 1000000000000
+          },
+          "minItems": 2,
+          "maxItems": 33,
+          "uniqueItems": false
+        },
+        "q50Bps": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": -1000000000000,
+            "maximum": 1000000000000
+          },
+          "minItems": 2,
+          "maxItems": 33,
+          "uniqueItems": false
+        },
+        "q95Bps": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": -1000000000000,
+            "maximum": 1000000000000
+          },
+          "minItems": 2,
+          "maxItems": 33,
+          "uniqueItems": false
+        },
+        "centerPpm": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": -1000000000000,
+            "maximum": 1000000000000
+          },
+          "minItems": 1,
+          "maxItems": 32,
+          "uniqueItems": false
+        },
+        "scalePpm": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1000000000000
+          },
+          "minItems": 1,
+          "maxItems": 32,
+          "uniqueItems": false
+        }
+      },
+      "required": [
+        "pUp",
+        "direction",
+        "returnBps",
+        "q05Bps",
+        "q50Bps",
+        "q95Bps"
+      ]
+    },
+    "vector": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "closes": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1000000000000000
+          },
+          "minItems": 2,
+          "maxItems": 61,
+          "uniqueItems": false
+        },
+        "volumes": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1000000000000000
+          },
+          "minItems": 2,
+          "maxItems": 61,
+          "uniqueItems": false
+        },
+        "expected": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "pUp": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 999999
+            },
+            "direction": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 1
+            },
+            "returnBps": {
+              "type": "integer",
+              "minimum": -10000000000,
+              "maximum": 10000000000
+            },
+            "q05Bps": {
+              "type": "integer",
+              "minimum": -10000000000,
+              "maximum": 10000000000
+            },
+            "q50Bps": {
+              "type": "integer",
+              "minimum": -10000000000,
+              "maximum": 10000000000
+            },
+            "q95Bps": {
+              "type": "integer",
+              "minimum": -10000000000,
+              "maximum": 10000000000
+            }
+          },
+          "required": [
+            "pUp",
+            "direction",
+            "returnBps",
+            "q05Bps",
+            "q50Bps",
+            "q95Bps"
+          ]
+        }
+      },
+      "required": [
+        "closes",
+        "volumes",
+        "expected"
+      ]
+    },
+    "prediction": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "model": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "symbol": {
+          "type": "string",
+          "pattern": "^[A-Z0-9]{1,32}-USDT-SWAP$"
+        },
+        "horizon": {
+          "type": "integer",
+          "minimum": 60,
+          "maximum": 86400,
+          "multipleOf": 60
+        },
+        "target": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 253402300799999
+        },
+        "mode": {
+          "enum": [
+            "native",
+            "extrapolated"
+          ]
+        },
+        "version": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "cutoff": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 253402300799999
+        },
+        "issued": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 253402300799999
+        },
+        "expires": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 253402300799999
+        },
+        "quality": {
+          "enum": [
+            "native-demo",
+            "unvalidated-transfer"
+          ]
+        },
+        "scope": {
+          "enum": [
+            "offline",
+            "okx-demo"
+          ]
+        },
+        "probability": {
+          "type": "string",
+          "pattern": "^-?[0-9]+(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?$"
+        },
+        "up": {
+          "type": "boolean"
+        },
+        "score": {
+          "type": "string",
+          "pattern": "^-?[0-9]+(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?$"
+        },
+        "mean": {
+          "type": "string",
+          "pattern": "^-?[0-9]+(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?$"
+        },
+        "q05": {
+          "type": "string",
+          "pattern": "^-?[0-9]+(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?$"
+        },
+        "q50": {
+          "type": "string",
+          "pattern": "^-?[0-9]+(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?$"
+        },
+        "q95": {
+          "type": "string",
+          "pattern": "^-?[0-9]+(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?$"
+        },
+        "direction_source": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "mean_source": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "quantile_sources": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "minItems": 1,
+          "maxItems": 3,
+          "uniqueItems": false
+        }
+      },
+      "required": [
+        "model",
+        "symbol",
+        "horizon",
+        "target",
+        "mode",
+        "version",
+        "cutoff",
+        "issued",
+        "expires",
+        "quality",
+        "scope",
+        "probability",
+        "up",
+        "score",
+        "mean",
+        "q05",
+        "q50",
+        "q95",
+        "direction_source",
+        "mean_source",
+        "quantile_sources"
+      ]
+    },
+    "intent": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "model": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "symbol": {
+          "type": "string",
+          "pattern": "^[A-Z0-9]{1,32}-USDT-SWAP$"
+        },
+        "horizon": {
+          "type": "integer",
+          "minimum": 60,
+          "maximum": 86400,
+          "multipleOf": 60
+        },
+        "target": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 253402300799999
+        },
+        "mode": {
+          "enum": [
+            "native",
+            "extrapolated"
+          ]
+        },
+        "strategy_id": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9-]{0,39}$"
+        },
+        "version": {
+          "type": "string",
+          "pattern": "^(?:0|[1-9][0-9]{0,5})(?:\\.(?:0|[1-9][0-9]{0,5})){2}$"
+        },
+        "strategy": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "action": {
+          "enum": [
+            "enter",
+            "hold",
+            "exit",
+            "skip"
+          ]
+        },
+        "target_bps": {
+          "type": "integer",
+          "minimum": -1000000,
+          "maximum": 1000000
+        },
+        "review_at": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 253402300799999
+        },
+        "stop_loss_bps": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 60
+        },
+        "take_profit_bps": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 120
+        },
+        "risk": {
+          "const": "isolated-net-no-add-reduce-only.v1"
+        },
+        "reason": {
+          "enum": [
+            "direction_or_cost",
+            "tail_risk",
+            "accepted",
+            "requires_vacancy"
+          ]
+        }
+      },
+      "required": [
+        "model",
+        "symbol",
+        "horizon",
+        "target",
+        "mode",
+        "strategy_id",
+        "version",
+        "strategy",
+        "action",
+        "target_bps",
+        "review_at",
+        "stop_loss_bps",
+        "take_profit_bps",
+        "risk",
+        "reason"
+      ]
+    }
+  }
+}

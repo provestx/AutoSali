@@ -234,6 +234,14 @@ public struct HistoricalPackage: Decodable, Sendable {
 public struct DemoDeployment: Decodable, Sendable {
   public struct Package: Decodable, Sendable {
     public let version, commit, digest, build: String
+    public let schema: String?
+    public var coverage: String {
+      switch schema {
+      case "provmo.simulation.bcd.index.v4": return "开放候选 · BTC 原生，其他合约仅限实验外推"
+      case "provmo.simulation.bcd.index.v3": return "仅限签名名单，非 BTC 为实验外推"
+      default: return "仅 BTC 原生"
+      }
+    }
     public let first, until, revision: Int
     public let prerelease: Bool
     public var valid: Bool {
@@ -242,11 +250,14 @@ public struct DemoDeployment: Decodable, Sendable {
         && commit.range(of: #"\A[a-f0-9]{40}\z"#, options: .regularExpression) != nil
     }
   }
-  public let available, installed: Package?
+  public let available, installed, previous: Package?
   public let expired, damaged: Bool?
   public func usable(at now: Int) -> Package? {
     guard let installed, installed.valid, expired != true, damaged != true,
-      now < installed.until - 900_000 else { return nil }
+      now > 0, now < installed.until - 900_000 else { return nil }
+    var next = now - now % 900000 + 900000
+    if next % 86400000 > 84600000 { next += 900000 }
+    guard next >= installed.first && next < installed.until else { return nil }
     return installed
   }
   public var installation: UpdateRequest? {
@@ -255,6 +266,13 @@ public struct DemoDeployment: Decodable, Sendable {
     var request = UpdateRequest(op: "installDeployment", channel: .model)
     request.digest = available.digest
     request.target = available.commit
+    return request
+  }
+  public var rollback: UpdateRequest? {
+    guard let previous, previous.valid, previous.digest != installed?.digest else { return nil }
+    var request = UpdateRequest(op: "rollbackDeployment", channel: .model)
+    request.digest = previous.digest
+    request.target = previous.commit
     return request
   }
   public var removal: UpdateRequest? {

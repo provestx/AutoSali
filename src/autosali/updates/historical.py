@@ -42,7 +42,19 @@ def _primary(group, count, t, freeze, symbol=BTC):
             and start + MINUTE <= arrival <= ready <= freeze,
             BAD,
         )
-        require(all(finite(row[k]) and 1e-18 <= row[k] < 1e18 for k in OHLCV), BAD)
+        quiet = (
+            symbol != BTC
+            and index < count - 61
+            and finite(row["volume"])
+            and row["volume"] == 0
+            and row["open"] == row["high"] == row["low"] == row["close"]
+        )
+        require(
+            all(
+                finite(row[k]) and 1e-18 <= row[k] < 1e18 for k in (OHLCV[:-1] if quiet else OHLCV)
+            ),
+            BAD,
+        )
         values = tuple(float(row[k]) for k in OHLCV)
         o, h, low, c, _ = values
         require(low <= min(o, c) and max(o, c) <= h, BAD)
@@ -136,6 +148,12 @@ class Replay:
         incoming = _primary(request["primary"], count, t, freeze, symbol)
         history = (self.bars + incoming)[-max(61, prefix) :] if more else incoming
         ref = _series(request["btc_reference"], BTC, t, freeze, count=37)[0] if transfer else None
+        if transfer:
+            n = min(len(incoming), len(ref))
+            require(
+                any(a[3] != b for a, b in zip(incoming[-n:], ref[-n:], strict=True)),
+                "外推目标须有独立行情",
+            )
         if symbol == ETH:
             require(request["secondary"] is None, "ETH 外推仅使用 BTC 对齐参照")
             eth = ref[-31:]

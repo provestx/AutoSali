@@ -81,8 +81,10 @@ import Foundation
       action.confirmed = true
       let installed = try await send(action)
       guard let catalog = installed.state?.deployment, var back = catalog.removal,
-        let item = catalog.usable(at: 1798553700000), item.build == "0.2.1-simulation-r2",
-        item.digest == "da1a44dded156a531c9e6f7133a6d438c7d47f8a4f8f1ecfc03abc2bc07c6b98",
+        let item = catalog.usable(at: 1798555500000),
+        item.digest == [2: "da1a44dded156a531c9e6f7133a6d438c7d47f8a4f8f1ecfc03abc2bc07c6b98",
+                        3: "4e5dae647d370ed9ee55d1b439bb3ae42f1192ac29080beb5a85cf97e567c669",
+                        4: "9b4085cbbd1a98f50d7069dba556258fa5e9fe6085c399491c61ee61a303bb3c"][item.revision],
         installed.state?.installedModel == before else { throw ClientError.mismatch }
       try Data("offline".utf8).write(to: marker)
       guard try await send(status).state?.deployment?.installed?.digest == item.digest
@@ -91,7 +93,11 @@ import Foundation
       let restored = try await send(back)
       guard restored.state?.deployment?.installed == nil, restored.state?.installedModel == before
       else { throw ClientError.mismatch }
-      print("签名 r2 → 安装 → 断网重载 → 停用，旧版选择及会话未变")
+      guard var rollback = restored.state?.deployment?.rollback else { throw ClientError.mismatch }
+      rollback.confirmed = true
+      guard try await send(rollback).state?.deployment?.installed?.digest == item.digest
+      else { throw ClientError.mismatch }
+      print("签名部署 \(item.build) → 安装 → 断网重载 → 停用与恢复，原版选择保持不变")
       try Data("legacy".utf8).write(to: marker)
       if CommandLine.arguments.contains("--deployment-only") { return }
     }
@@ -178,5 +184,29 @@ import Foundation
       guard try await send(status).state?.installedModel == "0.1" else { throw ClientError.mismatch }
     }
     print("断网回退及重载通过，无会话、账户或委托请求")
+    let marker = root.appendingPathComponent("revision")
+    for (rev, version, seconds) in [("5","43.0.1",900), ("6","43.0.2",1260)] {
+      try Data(rev.utf8).write(to: marker)
+      guard let catalog = try await send(check).state?.components else { throw ClientError.mismatch }
+      let saved = try await choose(catalog, version, "installComponent")
+      let pick = try await choose(saved, version, "selectComponent")
+      guard pick.current?.offlineHorizons == [seconds], pick.current?.observationHorizons == [] else { throw ClientError.mismatch }
+      let offers = try await strategies.run(.check)
+      guard let row = offers.options(version: version).first, row.rule.intent,
+        row.rule.supports(seconds, at: 1798555500000), row.rule.maxPositions == 5 else { throw ClientError.mismatch }
+      let updated = try await strategies.run(offers.confirmation(.install, row: row))
+      guard let target = updated.options(version: version).first, updated.selected == offers.selected else { throw ClientError.mismatch }
+      let next = try await strategies.run(updated.confirmation(.select, row: target))
+      guard next.choice?.digest == row.digest else { throw ClientError.mismatch }
+      print("同一客户端 · 已独立安装和选择 \(version) 预测及意图 · \(seconds) 秒")
+    }
+    try Data("offline".utf8).write(to: marker)
+    let last = try await strategies.run(.status)
+    guard let priorRule = last.options(version: "43.0.1").first,
+      let lastModel = try await send(status).state?.components else { throw ClientError.mismatch }
+    let resume = try await strategies.run(last.confirmation(.rollback, row: priorRule))
+    guard resume.choice?.digest == priorRule.digest else { throw ClientError.mismatch }
+    _ = try await choose(lastModel, "43.0.1", "rollbackComponent")
+    print("断网回退至上一份策略和预测包通过")
   }
 }

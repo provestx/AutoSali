@@ -1,5 +1,6 @@
 """独立模拟通路。所有账户、回执和市场请求均使用进程内 MockTransport。"""
 
+import asyncio
 from contextlib import closing
 from decimal import Decimal as D
 from threading import Event
@@ -24,6 +25,7 @@ from autosali.updates import deployment
 from autosali.updates.targets import BTC, DYNAMIC, ETH
 
 venues = multi.venues
+keychain = multi.keychain
 clock, exchange, market = legacy.clock, legacy.exchange, legacy.market
 T = 1796084100000
 
@@ -144,9 +146,10 @@ def install(exchange, monkeypatch, clock, tmp_path):
             return response(exchange.products)
         assert req.url.path.endswith("history-candles")
         t = int(req.url.params["after"])
+        mark = "100" if req.url.params["instId"] == BTC else "100.01"
         return response(
             [
-                [str(t - (i + 1) * 60000), "100", "101", "99", "100", "1", "1", "100", "1"]
+                [str(t - (i + 1) * 60000), "100", "101", "99", mark, "1", "1", "100", "1"]
                 for i in range(int(req.url.params["limit"]))
             ]
         )
@@ -308,3 +311,55 @@ def test_open_market_rotation_and_receipts(pg_db, venues, clock, tmp_path, monke
         assert not venues.positions and not venues.protection
         assert all(x[1]["reduceOnly"] for x in venues.posts[7:])
         assert len({x[1]["clOrdId"] for x in venues.posts}) == 12
+
+
+@pytest.mark.postgres
+async def test_finder_intent_confirmation(pg_db, venues, clock, monkeypatch, tmp_path, keychain):
+    from autosali.control import demo
+
+    policy = install(venues, monkeypatch, clock, tmp_path)
+    monkeypatch.setattr(
+        demo.DemoController, "_official", staticmethod(lambda v: v["source"] == "fixture")
+    )
+    monkeypatch.setattr(demo, "PERIOD", 0.12)
+    async with multi.socket(pg_db, tmp_path, monkeypatch) as request:
+        assert (await request(**multi.CONFIG, revision=(await multi.settled(request))["revision"]))[
+            "ok"
+        ]
+        v = await multi.settled(request)
+        cmd = {
+            "op": "demoFifteen",
+            "model": m.MODEL,
+            "contract": m.CONTRACT,
+            "confirmed": True,
+            "revision": v["revision"],
+            "modelDigest": policy.digest,
+        }
+        assert v["canFifteen"] and not (await request(**cmd))["ok"]
+        for bad in [True, 0, 6, "5", 3.5]:
+            assert not (
+                await request(**cmd, strategySha256=policy.policy.digest, strategyLimit=bad)
+            )["ok"]
+        cmd.update(strategySha256=policy.policy.digest, strategyLimit=3)
+        assert (await request(**cmd))["ok"]
+        v = await multi.settled(request)
+        assert v["state"] == "running" and v["intentPolicy"]["limit"] == 3, v
+        assert not (await request(**cmd))["ok"]
+        clock[0] = T - 4200
+        async with asyncio.timeout(5):
+            while (await multi.settled(request)).get("fifteenPredicted") != 4:
+                await asyncio.sleep(0.05)
+        clock[0] = T + 800
+        async with asyncio.timeout(8):
+            while True:
+                v = await multi.settled(request)
+                if not v["pending"] and len(venues.positions) == 3:
+                    break
+                await asyncio.sleep(0.05)
+        assert v["portfolio"]["limit"] == 3 and len(venues.posts) == 3
+        multi.redacted(v)
+        assert (
+            await request(op="demoEnd", confirmed=True, finishNow=True, revision=v["revision"])
+        )["ok"]
+        assert (await multi.settled(request))["state"] == "ended"
+        assert not venues.positions and not venues.protection

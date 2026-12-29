@@ -101,7 +101,6 @@ class Run:
         self.registered = {}
         self.entered = 0
         self.attempts = set()
-        self.pending_labels = []
         self.retry_at = 0
 
     @property
@@ -114,7 +113,7 @@ class Run:
 
     def close(self):
         self.market.close()
-        self.registered.clear()
+        # 非阻塞暂停可与登记并发，执行开关由适配器立即关停。
 
     def consume(self, row, at, occupied):
         name = row["instId"]
@@ -220,6 +219,10 @@ class Run:
         if records:
             session._save(*records)
             views = session._view
+            if api.account_clock() >= target:
+                self.registered = {}
+                views["experimentStatus"] = "意图落账迟到，本格仅处理退出。"
+                return
             names = self.round.ranked() or sorted(self.registered)
             views.update(
                 fifteenPoint=self.registered[names[0]], fifteenQueue=len(self.round.ranked())
@@ -233,6 +236,8 @@ class Run:
             return
         book = session._state.get("book", {})
         if session._review or len(book) >= self.seats or session._binding.api._unknown:
+            if len(book) >= self.seats and not session._state.get("pending"):
+                session._view["fifteenQueue"] = 0
             return
         risk_book = portfolio.reserve_view(account, book, session._proofs, now)
         if any(v.get("pending") for v in risk_book.values()):
@@ -296,14 +301,14 @@ class Run:
         t = self.next
         view = session._view
         view["nextFifteenAt"] = t
-        if self.round and at < self.round.target + MINUTE and at >= self.round.target:
-            self._entries(session, account, at)
-            self._label(session, at)
-            return
         if self.round and at >= self.round.target:
             self._entries(session, account, at)
+            if at < self.round.target + MINUTE:
+                self._label(session, at)
+                return
         if at < t - 15000:
             self._label(session, at)
+        view = session._view
         if not self.snapshot.valid(t):
             view["experimentStatus"] = "模型或策略已到期，仅保护和收尾。"
             return

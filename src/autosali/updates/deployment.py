@@ -13,7 +13,7 @@ from .payload import decode, fields, read, require, trusted, version
 from .replay_contract import LIMIT
 from .replay_package import discover, isolated
 
-OPS = {"checkDeployment", "installDeployment", "revertDeployment"}
+OPS = {"checkDeployment", "installDeployment", "revertDeployment", "rollbackDeployment"}
 EXPIRED = "模拟部署权重尚未冻结或已过期，请在更新中心核对。原仓保护与退出保持有效。"
 
 
@@ -85,6 +85,9 @@ def load(home, digest, at):
 def report(manager):
     selected = manager.state.get("deployment")
     out = {"available": manager.state.get("deploymentOffer"), "installed": selected}
+    previous = manager.state.get("priorDeployment")
+    if previous and previous["until"] > time.time_ns() // 1000000:
+        out["previous"] = previous
     if selected:
         try:
             trusted(read(_file(manager.home, selected["digest"]), LIMIT), selected["digest"])
@@ -132,17 +135,36 @@ def execute(manager, request):
         )
         offer, raw = discover(ModelSource(), download=True, deployment=True)
         require(offer == pending, CHANGED)
-        verify(raw, offer, time.time_ns() // 1000000)
+        result = verify(raw, offer, time.time_ns() // 1000000)
         path = _file(manager.home, offer["digest"])
         atomic(path, raw)
         trusted(read(path, LIMIT), offer["digest"])
-        message = "15 分钟部署包已安装并通过 8 组复算。新会话仍须单独确认。"
-        manager.commit("model", message, deployment=offer)
+        message = f"15 分钟部署包已安装并通过 {result['verified']} 组复算。新会话仍须单独确认。"
+        previous = (
+            selected
+            if selected and selected["digest"] != offer["digest"]
+            else manager.state.get("priorDeployment")
+        )
+        if previous and previous["digest"] == offer["digest"]:
+            previous = None
+        manager.commit("model", message, deployment=offer, priorDeployment=previous)
+        return message, None
+    if op == "rollbackDeployment":
+        fields(request, *keys, "target")
+        prior = manager.state.get("priorDeployment")
+        require(
+            prior and prior["digest"] == request["digest"] and prior["commit"] == request["target"],
+            CHANGED,
+        )
+        raw = read(_file(manager.home, prior["digest"]), LIMIT)
+        verify(raw, prior, time.time_ns() // 1000000)
+        message = "已恢复上一份有效部署。当前会话与策略选择保持不变。"
+        manager.commit("model", message, deployment=prior, priorDeployment=None)
         return message, None
     fields(request, *keys)
     require(
         op == "revertDeployment" and selected and request["digest"] == selected["digest"], CHANGED
     )
     message = "已停用新场次的 15 分钟部署，原有模型、历史资料和在运行场次保持不变"
-    manager.commit("model", message, deployment=None)
+    manager.commit("model", message, deployment=None, priorDeployment=selected)
     return message, None

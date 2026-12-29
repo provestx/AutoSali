@@ -61,7 +61,8 @@ def _release(source, release, deployment, download, options, *, pin=None):
     require(ref["ref"] == "refs/tags/" + tag and ref["object"]["type"] == "commit", SOURCE)
     oid = ref["object"]["sha"]
     require(re.fullmatch("[0-9a-f]{40}", oid), SOURCE)
-    commit, tree = verified_commit(source._json("/commits/" + oid))
+    signed = source._json("/commits/" + oid)
+    commit, tree = verified_commit(signed)
     require(commit == oid and (not pin or commit == pin["commit"]), SOURCE)
     for part in ("releases", "simulation"):
         child = source._tree(tree).get(part)
@@ -128,6 +129,27 @@ def _release(source, release, deployment, download, options, *, pin=None):
             ]
             require(len(previous) == 1, INCOMPATIBLE)
             return _release(source, previous[0], True, download, [], pin=rollback)
+        if (
+            index["schema"] in DEPLOYMENT_INDEXES
+            and index["schema"] != "provmo.simulation.bcd.index.v2"
+        ):
+            label = f"ProvMO-Simulation-R{revision}-Index-SHA256"
+            message = signed["commit"]["message"]
+            pins = re.findall(rf"^{label}: ([0-9a-f]{{64}})$", message, re.MULTILINE)
+            require(message.count(label) == len(pins) == 1, "签名提交缺少唯一模拟部署索引摘要")
+            trusted(raw_index, pins[0])
+        if index["schema"] == "provmo.simulation.bcd.index.v4":
+            from .targets import DYNAMIC, validate_routes
+
+            validate_routes(
+                {
+                    "runtime": DYNAMIC,
+                    "native_symbol": "BTC-USDT-SWAP",
+                    "target_policy": index["target_policy"],
+                    "horizon_seconds": index["horizon_seconds"],
+                },
+                {},
+            )
     else:
         require(
             index["schema"] == "provmo.simulation.bcd.index.v1"
@@ -151,6 +173,8 @@ def _release(source, release, deployment, download, options, *, pin=None):
         SOURCE,
     )
     if deployment:
+        if index.get("target_policy"):
+            offer["targetPolicy"] = index["target_policy"]
         offer.update(
             schema=index["schema"],
             first=index["valid_from_ms"],

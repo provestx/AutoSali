@@ -51,12 +51,17 @@ def market_rows(features, symbol, end, count):
 
 def _spec(row, symbol, start):
     require(
-        row["instFamily"] == row["uly"] == symbol[:-5]
+        row["instType"] == "SWAP"
+        and row["ruleType"] == "normal"
+        and row["expTime"] == ""
+        and row["instFamily"] == row["uly"] == symbol[:-5]
         and re.fullmatch("[0-9]{13}", row["listTime"])
         and 0 < int(row["listTime"]) <= start,
         BAD,
     )
     spec = instrument({k: row[k] for k in META}, symbol)
+    lot, minimum = Decimal(spec["lotSz"]), Decimal(spec["minSz"])
+    require(minimum >= lot and minimum % lot == 0, BAD)
     require(symbol != BTC or Decimal(spec["ctVal"]) == Decimal("0.01"), BAD)
     return spec
 
@@ -131,6 +136,13 @@ def frozen_request(series, target, specs, refs):
             btc_reference=_reference(BTC, refs[BTC], 37),
         )
         _check_grid(req["btc_reference"]["bars"][-1], specs[BTC][1])
+        require(
+            any(
+                a["close"] != b["close"]
+                for a, b in zip(rows[-37:], req["btc_reference"]["bars"], strict=True)
+            ),
+            "禁止把 BTC 行情复制到外推目标",
+        )
     if symbol != ETH:
         req["secondary"] = _reference(ETH, refs[ETH], 31)
         _check_grid(req["secondary"]["bars"][-1], specs[ETH][1])
@@ -195,7 +207,11 @@ class Market:
         queue = deque(ordered)
         cold = deque()
         while queue and not self.stop.is_set():
-            now = features.account_clock()
+            try:
+                now = features.account_clock()
+            except (ValueError, ArithmeticError, OSError):
+                self.failed[queue[0]] = "行情时钟未核实"
+                return
             if now >= target - 10000:
                 return
             last = min(end, now // MINUTE * MINUTE)

@@ -111,6 +111,22 @@ def _error(exc):
             "conflict",
         }
         return {"kind": exc.kind if exc.kind in known else "unknown", "code": code}
+    if isinstance(exc, Rejected):
+        codes = {
+            "模型或策略不覆盖下一目标，不能启动": "intent_expired",
+            "模型与策略无共同有效期": "intent_expired",
+            "模拟部署权重尚未冻结或已过期，请在更新中心核对。原仓保护与退出保持有效。": "intent_expired",
+            "策略与模型周期不匹配": "intent_period",
+            "席位超过签名模型声明的范围": "intent_seats",
+            "席位超出签名策略或宿主上限": "intent_seats",
+            "请先安装并选择意图策略": "intent_changed",
+            "原场次不得切换策略或席位": "intent_changed",
+            "原场次不得切换部署模型": "intent_changed",
+            "策略版本或摘要已变化，请重新检查并确认": "intent_changed",
+            "组件目录回退、版本被替换或确认已过期，请重新检查": "intent_changed",
+        }
+        if str(exc) in codes:
+            return {"kind": codes[str(exc)]}
     return {"kind": "unknown"}
 
 
