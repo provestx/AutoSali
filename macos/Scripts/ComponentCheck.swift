@@ -102,6 +102,24 @@ import Foundation
       if CommandLine.arguments.contains("--deployment-only") { return }
     }
 
+    if FileManager.default.fileExists(atPath: root.appendingPathComponent("official").path) {
+      let marker = root.appendingPathComponent("revision")
+      try Data("official".utf8).write(to: marker)
+      let profiles = try await strategies.run(.check)
+      guard let row = profiles.rows.first(where: { $0.rule.intent }),
+        row.digest == "05d793443616577d7d34144a8c62e2d6e1428869923fefd914d701b5bb0bda73",
+        row.rule.maxPositions == 5, row.rule.horizons == [900] else { throw ClientError.mismatch }
+      let saved = try await strategies.run(profiles.confirmation(.install, row: row))
+      guard let plan = saved.rows.first(where: { $0.digest == row.digest && $0.installed }),
+        saved.selected == profiles.selected else { throw ClientError.mismatch }
+      let chosen = try await strategies.run(saved.confirmation(.select, row: plan))
+      try Data("offline".utf8).write(to: marker)
+      guard chosen.choice?.digest == row.digest,
+        try await strategies.run(.status).choice?.digest == row.digest else { throw ClientError.mismatch }
+      print("签名目录 → 独立安装和选择 0.5.0 → 断网读取 900 秒策略与五席上限")
+      return
+    }
+
     var profiles = try await strategies.run(.check)
     for edition in [StrategyEdition.previous, .current] {
       guard let row = profiles.options(edition).first(where: { $0.rule.id == "balanced" })

@@ -80,13 +80,17 @@ class Features:
         error.demo_trace = (route.name, uuid4().hex, status)
         raise error
 
-    def match(self, products, at):
+    def match(self, products, at, *, isolate=False):
         self.cache.clear()
         self.specs.clear()
         self.excluded.clear()
         raw = self._get(wire.Endpoint.PUBLIC, {"instType": "SWAP"})
         self.public_catalog = {"received_ms": self.account_clock(), "code": "0", "data": raw}
         try:
+            if isolate:
+                from ..demo_scan import unambiguous
+
+                raw = unambiguous(raw)
             public = catalog(raw, at).products
         except wire.Rejected:
             error = DemoError("protocol", "公开合约清单结构或内容无效")

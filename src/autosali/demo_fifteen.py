@@ -102,6 +102,7 @@ class Run:
         self.entered = 0
         self.attempts = set()
         self.retry_at = 0
+        self.quoted = 0
 
     @property
     def rule(self):
@@ -146,7 +147,11 @@ class Run:
         self.attempts = set()
         rows = {}
         # 每个候选都参与。先处理原仓，过期不补签。每批受同一模型、时钟、目录约束。
-        ready = market.ready.copy()
+        ready = {
+            name: item
+            for name, item in market.ready.copy().items()
+            if name in market.candidates and target - MINUTE <= market.candidates[name][2] < target
+        }
         order = sorted(ready, key=lambda name: (name not in account.positions, name))
         for group in batched(order, 192):
             if api.account_clock() >= target:
@@ -331,6 +336,16 @@ class Run:
                 self.retry_at = at + 15000
                 view["experimentStatus"] = "公开、模拟专户或参考合约清单不完整，稍后重试。"
                 return
+        if self.market.target == t and t - 40000 <= at < t - 12000 and self.quoted != t:
+            # 长时间预热后，在冻结前用本轮模拟公开报价更新策略成本。执行前另核盘口。
+            try:
+                fresh = api.fifteen_quotes()
+            except LOCAL:
+                view["experimentStatus"] = "行情成本更新失败，过期报价不得入选。"
+            else:
+                self.quoted = t
+                self.market.candidates = {s: fresh[s] for s in self.market.candidates if s in fresh}
+                view["fifteenEligible"] = len(self.market.candidates)
         view["warmingFifteen"] = self.market.target == t and at < t - 10000
         if (
             self.market.target != t

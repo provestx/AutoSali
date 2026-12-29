@@ -164,3 +164,28 @@ def test_three_signed_packages_and_offline_rollback(tmp_path, monkeypatch):
     )
     assert manager.report()["deployment"]["installed"]["digest"] == PINS[1]
     assert current.digest == PINS[2]
+
+
+def test_references_are_not_required_to_occupy_trading_pool():
+    from types import SimpleNamespace
+
+    from test_account import swap
+
+    from autosali.demo_scan import unambiguous
+    from autosali.demo_target_market import catalog
+
+    target = T + 480 * MINUTE
+    sym = SYMS[-1]
+    rows = [
+        swap(name.split("-")[0], instFamily=name[:-5], uly=name[:-5], listTime="1600000000000")
+        for name in (sym, BTC, ETH)
+    ]
+    rows.extend([swap("ALT"), swap("ALT"), None])
+    assert unambiguous(rows) == rows[:3]
+    doc = {"received_ms": target - 30000, "code": "0", "data": rows}
+    refs = SimpleNamespace(specs={sym: None}, demo_catalog=doc, public_catalog=doc)
+    assert set(catalog(refs, target)[0]) == {BTC, ETH, sym}
+    assert set(refs.specs) == {sym}
+    doc["data"].append(rows[1])
+    with pytest.raises(Rejected):
+        catalog(refs, target)

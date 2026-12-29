@@ -1383,6 +1383,15 @@ class DemoAPI:
         return stamp, format(number(row.get("markPx"), positive=True), "f")
 
     @_operation
+    def fifteen_quotes(self):
+        from ..demo_scan import quotes
+
+        self._ready()
+        if not self._fifteen or not self._running or self._exits_only:
+            raise Rejected("模拟场次或预测时钟未核实")
+        return quotes(self._reader, self._scan_products) if self._scan_products else {}
+
+    @_operation
     def three_market(self):
         from ..demo_scan import discover, quotes
 
@@ -1390,9 +1399,11 @@ class DemoAPI:
         self._scan_products = {}
         if not self._running or self._exits_only:
             raise Rejected("未核实扫描时钟或会话")
-        products, universe, unsupported = discover(self._reader, features=self.features)
+        products, universe, unsupported = discover(
+            self._reader, features=self.features, isolate=self._fifteen is not None
+        )
         if self.features:
-            self.features.match(products, self.account_clock())
+            self.features.match(products, self.account_clock(), isolate=self._fifteen is not None)
         eligible = {
             s: p for s, p in products.items() if not self.features or s in self.features.specs
         }

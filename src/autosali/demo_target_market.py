@@ -82,7 +82,8 @@ def catalog(features, target):
     require(target - 900000 <= min(times) <= max(times) <= target - 10000, "合约清单过期或迟到")
     left, right = _unique(demo["data"]), _unique(public["data"])
     eligible = {}
-    for symbol in features.specs:
+    # 参考行情有独立的匿名清单和规格要求，无须在专户获准开仓。
+    for symbol in set(features.specs) | {BTC, ETH}:
         try:
             d = _spec(left[symbol], symbol, start)
             p = _spec(right[symbol], symbol, start)
@@ -206,7 +207,11 @@ class Market:
         refs = {}
         queue = deque(ordered)
         cold = deque()
-        while queue and not self.stop.is_set():
+        while (queue or cold) and not self.stop.is_set():
+            if not queue:
+                queue.extend(cold)
+                cold.clear()
+                self.stop.wait(0.25)
             try:
                 now = features.account_clock()
             except (ValueError, ArithmeticError, OSError):
@@ -216,6 +221,10 @@ class Market:
                 return
             last = min(end, now // MINUTE * MINUTE)
             if last == end:
+                # 先补齐已预热的目标，避免新目标排在前面耗尽 50 秒。
+                if cold:
+                    queue.extendleft(reversed(cold))
+                    cold.clear()
                 for name, n in ((BTC, 37), (ETH, 31)):
                     if name not in refs:
                         try:
@@ -246,16 +255,10 @@ class Market:
             elif series.next_open < last and last != end:
                 # 月初前缀取完一个再开始下一个。最后一分钟优先补齐已预热的全部合约。
                 queue.appendleft(name)
+            elif last == end:
+                queue.append(name)
             else:
                 cold.append(name)
-            if last != end and (not queue or features.account_clock() >= end):
-                if not queue and features.account_clock() < end:
-                    self.stop.wait(0.25)
-                queue.extendleft(reversed(cold))
-                cold.clear()
-            if last == end and not queue and cold:
-                queue.extend(cold)
-                cold.clear()
 
     def close(self):
         self.stop.set()

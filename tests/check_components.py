@@ -56,6 +56,19 @@ def fixture(channel):
 
             patch.setattr(ModelSource, "__init__", lambda self: None)
             patch.setattr(ModelSource, "_read", staticmethod(replay_read))
+        elif rev == "official":
+            from autosali.strategies import source
+
+            folder = Path((root / "official").read_text())
+
+            def strategy_read(url, limit):
+                if url != source.HEAD:
+                    assert url.startswith("https://raw.githubusercontent.com/provestx/AutoSali/")
+                raw = (folder / url.split("/")[-1]).read_bytes()
+                assert len(raw) <= limit
+                return raw
+
+            patch.setattr(source, "_get", strategy_read)
         elif rev == "offline":
             patch.setattr(ModelSource, "_read", offline)
             patch.setattr("autosali.strategies.source._get", offline)
@@ -157,6 +170,8 @@ def run():
             (root / "deployment").write_text(path)
         if path := os.getenv("AUTOSALI_TEST_HISTORICAL"):
             (root / "historical").write_text(path)
+        if path := os.getenv("AUTOSALI_TEST_STRATEGY"):
+            (root / "official").write_text(path)
         if legacy:
             (root / "legacy.json").write_text(json.dumps(folders))
         subprocess.run(

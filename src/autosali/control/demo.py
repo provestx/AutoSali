@@ -599,7 +599,7 @@ class DemoController:
                         ):
                             remaining = self.view["nextFifteenAt"] - self.session.timeline_ms()
                             if -1000 <= remaining < 15000:
-                                delay = min(delay, max(0.2, (remaining - 4900) / 1000))
+                                delay = min(delay, max(0.2, (remaining - 6200) / 1000))
                             elif self.view.get("fifteenQueue") and not self.view.get("pending"):
                                 delay = min(delay, 0.55)
                         point = self.view.get("assessment")

@@ -1,4 +1,4 @@
-"""仅用于确认后的 3M 模拟探索。按当时专户和公开清单取交集，分批推进。"""
+"""仅用于确认后的模拟探索。按当时专户和公开清单取交集，分批推进。"""
 
 from collections import defaultdict, deque
 from dataclasses import dataclass, field
@@ -62,7 +62,16 @@ def _catalog(rows, at):
     return result, unsupported
 
 
-def discover(reader, *, features=None):
+def unambiguous(rows):
+    """未知标识不猜测，重复的同名合约全部移除，清单原件仍由发布契约校验。"""
+    unique = {}
+    for row in rows:
+        if isinstance(row, dict) and isinstance(name := row.get("instId"), str) and name:
+            unique[name] = row if name not in unique else None
+    return [row for row in unique.values() if row is not None]
+
+
+def discover(reader, *, features=None, isolate=False):
     public = reader.get(Endpoint.PUBLIC, instType="SWAP")
     if features is not None:
         features.demo_catalog = {
@@ -72,6 +81,8 @@ def discover(reader, *, features=None):
         }
     private = reader.get(Endpoint.PRODUCTS, instType="SWAP")
     at = reader.server_ms()
+    if isolate:
+        public, private = unambiguous(public), unambiguous(private)
     left, a = _catalog(public, at)
     right, b = _catalog(private, at)
     if not (left.products or left.excluded) or not (right.products or right.excluded):
