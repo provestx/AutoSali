@@ -34,7 +34,7 @@ from autosali.local import (
 from autosali.settings import Rejected
 from autosali.store import select_path
 
-from . import unified
+from . import simulation, unified
 from .archive import SOFTWARE_PATHS
 from .delivery import fetch, verify_model_access
 from .incremental import SOURCE, SoftwarePlan, checked_files, software_version
@@ -203,6 +203,15 @@ class Manager:
                 data["unifiedBuild"] = unified.BUILD
             except (OSError, ValueError):
                 data["unifiedDamaged"] = True
+        if self.state.get("simulation") is not None:
+            try:
+                require(
+                    data.get("unifiedBuild") == unified.BUILD
+                    and simulation.active(self.home) is not None
+                )
+                data["simulationBuild"] = simulation.BUILD
+            except (OSError, ValueError):
+                data["simulationDamaged"] = True
         if summary := self.state.get("softwareSummary"):
             data["softwareSummary"] = summary
         for field in ("previousSoftware", "installed"):
@@ -443,7 +452,20 @@ class Manager:
         op = request["op"]
         channel = request["channel"]
         require(channel in ("model", "software"))
+        if channel == "model" and op == "checkSimulation":
+            require(set(request) <= {"channel", "op", "confirmed"})
+            return simulation.check_update(self)
+        if channel == "model" and op in ("installSimulation", "rollbackSimulation"):
+            require(request.get("confirmed") is True, "请先确认模型更新")
+            fields = {"channel", "op", "confirmed"}
+            if op == "installSimulation":
+                require(set(request) == fields | {"offer"})
+                return simulation.install(self, request["offer"]), None
+            require(set(request) == fields)
+            return simulation.restore(self), None
         if channel == "model" and op in ("installUnified", "withdrawUnified"):
+            if op == "withdrawUnified":
+                require(self.state.get("simulation") is None, "请先回退 0.2，再停用双周期。")
             require(
                 request.get("confirmed") is True and set(request) == {"channel", "op", "confirmed"}
             )

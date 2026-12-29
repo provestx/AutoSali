@@ -13,6 +13,7 @@ public final class OperationsAudit: @unchecked Sendable {
   public enum Action: String, Codable, Sendable {
     case launch, connection, heartbeat, phase, verification, incident, check, status, install
     case revert, locate, backup, stop, installUnified, withdrawUnified, verifyAccess, select, rollback
+    case checkSimulation, installSimulation, rollbackSimulation
     case verify, configure, delete, start, monitor, pause, end, unknown
   }
   public enum Result: String, Codable, Sendable {

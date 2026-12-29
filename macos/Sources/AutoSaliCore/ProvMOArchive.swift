@@ -5,6 +5,7 @@ public enum ProvMOArchive {
   public struct ClockSummary: Decodable, Sendable {
     public let recorded, distinctTargets, unobserved, onTime, late, failed, skipped: Int
     public let unsealed, invalidClock, pending, missing, mature, completePairs, pairedInputs: Int
+    public let challengerPairs: Int?
 
     public var consistent: Bool {
       let counts = [recorded, distinctTargets, unobserved, onTime, late, failed, skipped,
@@ -13,6 +14,7 @@ public enum ProvMOArchive {
       let issued = onTime + late + unsealed + invalidClock
       return recorded == issued + skipped + failed && issued == mature + pending + missing
         && completePairs <= min(onTime, mature) && pairedInputs <= onTime
+        && (challengerPairs ?? 0) >= 0 && (challengerPairs ?? 0) <= completePairs
         && distinctTargets <= min(480, recorded) && unobserved <= 960
     }
   }

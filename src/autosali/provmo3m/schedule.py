@@ -72,17 +72,17 @@ def window(tape, sym, end, count, cutoff):
     return bars, None
 
 
-def candidate(tape, sample_id, t, cutoff, end, failed):
-    """只封存候选输入。没有受核实的 F15 模型时不能生成预测或计入候选配对。"""
+def candidate(tape, sample_id, t, cutoff, end, failed, bars, pred):
+    """仅核验了 0.2 的 BTC 定时观察可附带独立输出；其余保留原始输入证据。"""
     legs = {}
     for sym, count in LENGTHS.items():
-        bars, reason = window(tape, sym, end, count, cutoff)
+        leg_bars, reason = window(tape, sym, end, count, cutoff)
         legs[sym] = {
-            "count": len(bars),
+            "count": len(leg_bars),
             "required": count,
-            "barIds": [b["barId"] for b in bars],
-            "inputCloses": [b["close"] for b in bars],
-            "inputVolumes": [b["volume"] for b in bars],
+            "barIds": [b["barId"] for b in leg_bars],
+            "inputCloses": [b["close"] for b in leg_bars],
+            "inputVolumes": [b["volume"] for b in leg_bars],
             "reason": reason,
         }
         if reason and not failed:
@@ -95,6 +95,35 @@ def candidate(tape, sample_id, t, cutoff, end, failed):
         "volumeUnit": "contracts",
         "legs": legs,
     }
+    checksum = digest(evidence) if not failed else None
+    shadow = None
+    if tape.shadow is not None and pred and bars and tape.issuing is not None:
+        from .shadow import evaluate
+
+        try:
+            # 扩展腿缺失只回退至同一截止时刻的 31 根 BTC。绝不借用下一分钟。
+            btc, eth = (legs[sym] for sym in SWAPS)
+            if not failed and btc["barIds"][-31:] != [b["barId"] for b in bars]:
+                raise ValueError
+            c = [b["close"] for b in bars] if failed else btc["inputCloses"]
+            v = [b["volume"] for b in bars] if failed else btc["inputVolumes"]
+            e = [] if failed else eth["inputCloses"]
+            result = evaluate(
+                tape.shadow,
+                t,
+                list(map(float, c)),
+                list(map(float, v)),
+                list(map(float, e)),
+                pred[0],
+                tape.shadow_state,
+            )
+            issued = tape.clock()
+            if cutoff <= issued < t:
+                shadow = dict(**result, generatedAtMs=issued)
+                if checksum:
+                    shadow["candidateInputSha256"] = checksum
+        except (ArithmeticError, ValueError, KeyError, TypeError, IndexError):
+            tape.health("simulation_inference_rejected")
     tape.put(
         "candidate_input",
         SWAPS[0],
@@ -103,11 +132,12 @@ def candidate(tape, sample_id, t, cutoff, end, failed):
         modelId="F15",
         status="unavailable" if failed else "ready",
         reason=failed,
-        inputSha256=digest(evidence) if not failed else None,
-        inferencePerformed=False,
+        inputSha256=checksum,
+        inferencePerformed=bool(shadow and checksum),
         **evidence,
         **INELIGIBLE,
     )
+    return shadow
 
 
 def timing(sample, prediction, receipt):
