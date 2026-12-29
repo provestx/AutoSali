@@ -82,6 +82,11 @@ public struct Client: Sendable {
     return try await query.load { try self.exchange($0) }
   }
 
+  public func demoEquity(_ query: DemoEquityQuery) async throws -> DemoEquityHistory {
+    guard unambiguous else { throw ClientError.mismatch }
+    return try await query.load { try self.exchange($0) }
+  }
+
   private func exchange(_ request: Data) throws -> Data {
     let file = directory.appendingPathComponent("control.sock")
     for (url, kind) in [(directory, FileAttributeType.typeDirectory), (file, .typeSocket)] {

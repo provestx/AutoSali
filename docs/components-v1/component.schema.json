@@ -1,0 +1,682 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:autosali:components:1.0.0",
+  "title": "AutoSali 组件发布协议 1.0.0",
+  "description": "仅描述当前读取器可发布的结构。版本区间、派生长度、规范字节、签名、向量和历史保留须运行发布校验。",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/modelManifest"
+    },
+    {
+      "$ref": "#/$defs/modelPackage"
+    },
+    {
+      "$ref": "#/$defs/strategy"
+    },
+    {
+      "$ref": "#/$defs/modelCatalog"
+    },
+    {
+      "$ref": "#/$defs/strategyCatalog"
+    }
+  ],
+  "$defs": {
+    "version": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]{0,5})(\\.(0|[1-9][0-9]{0,5})){2}$"
+    },
+    "minute": {
+      "type": "object",
+      "properties": {
+        "horizonSeconds": {
+          "const": 180
+        },
+        "barSeconds": {
+          "const": 60
+        },
+        "lookback": {
+          "type": "integer",
+          "minimum": 2,
+          "maximum": 61
+        },
+        "inputs": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 32,
+          "items": {
+            "type": "string",
+            "pattern": "^((logReturn|simpleReturn|rms|simpleRms|upFraction|rangePosition|volumeRatio)\\.([1-9]|[1-4][0-9]|5[0-9]|60)|ethReturn\\.([1-9]|[12][0-9]|30))$"
+          },
+          "uniqueItems": true
+        },
+        "outputs": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 3,
+          "items": {
+            "enum": [
+              "pUp",
+              "returnBps",
+              "direction"
+            ]
+          },
+          "contains": {
+            "const": "pUp"
+          },
+          "uniqueItems": true
+        }
+      },
+      "required": [
+        "horizonSeconds",
+        "barSeconds",
+        "lookback",
+        "inputs",
+        "outputs"
+      ],
+      "additionalProperties": false
+    },
+    "daily": {
+      "type": "object",
+      "properties": {
+        "horizonSeconds": {
+          "const": 86400
+        },
+        "barSeconds": {
+          "const": 3600
+        },
+        "lookback": {
+          "type": "integer",
+          "minimum": 2,
+          "maximum": 25
+        },
+        "inputs": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 32,
+          "items": {
+            "type": "string",
+            "pattern": "^((logReturn|simpleReturn|rms|simpleRms|upFraction|rangePosition|volumeRatio)\\.([1-9]|1[0-9]|2[0-4]))$"
+          },
+          "uniqueItems": true
+        },
+        "outputs": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 3,
+          "items": {
+            "enum": [
+              "pUp",
+              "returnBps",
+              "direction"
+            ]
+          },
+          "contains": {
+            "const": "pUp"
+          },
+          "uniqueItems": true
+        }
+      },
+      "required": [
+        "horizonSeconds",
+        "barSeconds",
+        "lookback",
+        "inputs",
+        "outputs"
+      ],
+      "additionalProperties": false
+    },
+    "minuteVector": {
+      "type": "object",
+      "properties": {
+        "closes": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 61,
+          "items": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1000000000000000
+          }
+        },
+        "volumes": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 61,
+          "items": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1000000000000000
+          }
+        },
+        "expected": {
+          "type": "object",
+          "properties": {
+            "pUp": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 1000000
+            },
+            "returnBps": {
+              "type": "integer",
+              "minimum": -10000000000,
+              "maximum": 10000000000
+            },
+            "direction": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 1
+            }
+          },
+          "required": [
+            "pUp"
+          ],
+          "additionalProperties": false
+        },
+        "ethCloses": {
+          "type": "array",
+          "minItems": 31,
+          "maxItems": 31,
+          "items": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1000000000000000
+          }
+        }
+      },
+      "required": [
+        "closes",
+        "volumes",
+        "expected"
+      ],
+      "additionalProperties": false
+    },
+    "dailyVector": {
+      "type": "object",
+      "properties": {
+        "closes": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 25,
+          "items": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1000000000000000
+          }
+        },
+        "volumes": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 25,
+          "items": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1000000000000000
+          }
+        },
+        "expected": {
+          "type": "object",
+          "properties": {
+            "pUp": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 1000000
+            },
+            "returnBps": {
+              "type": "integer",
+              "minimum": -10000000000,
+              "maximum": 10000000000
+            },
+            "direction": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 1
+            }
+          },
+          "required": [
+            "pUp"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "closes",
+        "volumes",
+        "expected"
+      ],
+      "additionalProperties": false
+    },
+    "modelManifest": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "$ref": "#/$defs/version"
+        },
+        "minProtocol": {
+          "$ref": "#/$defs/version"
+        },
+        "beforeProtocol": {
+          "$ref": "#/$defs/version"
+        },
+        "id": {
+          "const": "provmo"
+        },
+        "schema": {
+          "const": "provmo.heads.v1"
+        },
+        "purpose": {
+          "const": "research-only"
+        },
+        "runtime": {
+          "enum": [
+            "linear-ppm.v1",
+            "standardized-linear-ppm.v1"
+          ]
+        },
+        "heads": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 2,
+          "items": {
+            "oneOf": [
+              {
+                "$ref": "#/$defs/minute"
+              },
+              {
+                "$ref": "#/$defs/daily"
+              }
+            ]
+          },
+          "contains": {
+            "$ref": "#/$defs/daily"
+          },
+          "minContains": 1,
+          "maxContains": 1
+        }
+      },
+      "required": [
+        "version",
+        "minProtocol",
+        "beforeProtocol",
+        "id",
+        "schema",
+        "purpose",
+        "runtime",
+        "heads"
+      ],
+      "additionalProperties": false
+    },
+    "linear": {
+      "type": "object",
+      "properties": {
+        "pUp": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 33,
+          "items": {
+            "type": "integer",
+            "minimum": -1000000000000,
+            "maximum": 1000000000000
+          }
+        },
+        "returnBps": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 33,
+          "items": {
+            "type": "integer",
+            "minimum": -1000000000000,
+            "maximum": 1000000000000
+          }
+        },
+        "direction": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 33,
+          "items": {
+            "type": "integer",
+            "minimum": -1000000000000,
+            "maximum": 1000000000000
+          }
+        }
+      },
+      "required": [
+        "pUp"
+      ],
+      "additionalProperties": false
+    },
+    "standardized": {
+      "type": "object",
+      "properties": {
+        "pUp": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 33,
+          "items": {
+            "type": "integer",
+            "minimum": -1000000000000,
+            "maximum": 1000000000000
+          }
+        },
+        "returnBps": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 33,
+          "items": {
+            "type": "integer",
+            "minimum": -1000000000000,
+            "maximum": 1000000000000
+          }
+        },
+        "direction": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 33,
+          "items": {
+            "type": "integer",
+            "minimum": -1000000000000,
+            "maximum": 1000000000000
+          }
+        },
+        "centerPpm": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 32,
+          "items": {
+            "type": "integer",
+            "minimum": -1000000000000,
+            "maximum": 1000000000000
+          }
+        },
+        "scalePpm": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 32,
+          "items": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1000000000000
+          }
+        }
+      },
+      "required": [
+        "pUp",
+        "centerPpm",
+        "scalePpm"
+      ],
+      "additionalProperties": false
+    },
+    "modelPackage": {
+      "type": "object",
+      "properties": {
+        "manifest": {
+          "$ref": "#/$defs/modelManifest"
+        },
+        "weights": {
+          "type": "object"
+        },
+        "vectors": {
+          "type": "object",
+          "properties": {
+            "180": {
+              "$ref": "#/$defs/minuteVector"
+            },
+            "86400": {
+              "$ref": "#/$defs/dailyVector"
+            }
+          },
+          "required": [
+            "180",
+            "86400"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "manifest",
+        "weights",
+        "vectors"
+      ],
+      "additionalProperties": false,
+      "if": {
+        "properties": {
+          "manifest": {
+            "properties": {
+              "runtime": {
+                "const": "linear-ppm.v1"
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "weights": {
+            "type": "object",
+            "properties": {
+              "180": {
+                "$ref": "#/$defs/linear"
+              },
+              "86400": {
+                "$ref": "#/$defs/linear"
+              }
+            },
+            "required": [
+              "180",
+              "86400"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "weights": {
+            "type": "object",
+            "properties": {
+              "180": {
+                "$ref": "#/$defs/standardized"
+              },
+              "86400": {
+                "$ref": "#/$defs/standardized"
+              }
+            },
+            "required": [
+              "180",
+              "86400"
+            ],
+            "additionalProperties": false
+          }
+        }
+      }
+    },
+    "strategy": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "$ref": "#/$defs/version"
+        },
+        "minProtocol": {
+          "$ref": "#/$defs/version"
+        },
+        "beforeProtocol": {
+          "$ref": "#/$defs/version"
+        },
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9-]{0,39}$"
+        },
+        "schema": {
+          "const": "autosali.parameters.v1"
+        },
+        "engine": {
+          "const": "autosali.direction.3m.v4"
+        },
+        "risk": {
+          "const": "isolated-net-no-add-reduce-only.v1"
+        },
+        "modelCapability": {
+          "const": "demo.probability-return.180.v1"
+        },
+        "horizonSeconds": {
+          "const": 180
+        },
+        "comparisonBps": {
+          "const": 10
+        },
+        "maxPositions": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 5
+        },
+        "floorBps": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 10
+        },
+        "longProbBps": {
+          "type": "integer",
+          "minimum": 5050,
+          "maximum": 6500
+        },
+        "shortProbBps": {
+          "type": "integer",
+          "minimum": 3500,
+          "maximum": 4950
+        },
+        "takeProfitBps": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 120
+        },
+        "stopLossBps": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 60
+        }
+      },
+      "required": [
+        "version",
+        "minProtocol",
+        "beforeProtocol",
+        "id",
+        "schema",
+        "engine",
+        "risk",
+        "modelCapability",
+        "horizonSeconds",
+        "comparisonBps",
+        "maxPositions",
+        "floorBps",
+        "longProbBps",
+        "shortProbBps",
+        "takeProfitBps",
+        "stopLossBps"
+      ],
+      "additionalProperties": false
+    },
+    "modelCatalog": {
+      "type": "object",
+      "properties": {
+        "schema": {
+          "const": "autosali.components.v1"
+        },
+        "kind": {
+          "const": "model"
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 999999999
+        },
+        "entries": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 128,
+          "items": {
+            "type": "object",
+            "properties": {
+              "manifest": {
+                "$ref": "#/$defs/modelManifest"
+              },
+              "digest": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              "bytes": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 2097152
+              }
+            },
+            "required": [
+              "manifest",
+              "digest",
+              "bytes"
+            ],
+            "additionalProperties": false
+          },
+          "uniqueItems": true
+        }
+      },
+      "required": [
+        "schema",
+        "kind",
+        "revision",
+        "entries"
+      ],
+      "additionalProperties": false
+    },
+    "strategyCatalog": {
+      "type": "object",
+      "properties": {
+        "schema": {
+          "const": "autosali.components.v1"
+        },
+        "kind": {
+          "const": "strategy"
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 999999999
+        },
+        "entries": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 128,
+          "items": {
+            "type": "object",
+            "properties": {
+              "manifest": {
+                "$ref": "#/$defs/strategy"
+              },
+              "digest": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              "bytes": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 4096
+              }
+            },
+            "required": [
+              "manifest",
+              "digest",
+              "bytes"
+            ],
+            "additionalProperties": false
+          },
+          "uniqueItems": true
+        }
+      },
+      "required": [
+        "schema",
+        "kind",
+        "revision",
+        "entries"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

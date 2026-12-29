@@ -268,12 +268,16 @@ def test_native_cache_is_for_target_version_and_requires_signature(tmp_path, mon
     def build(args, cwd, timeout, error):
         commands.append(args[0])
         if args[0] == "/bin/bash":
+            assert timeout == 600
             assert args == ["/bin/bash", ROOT / "macos/Scripts/build-mac.sh", "--prepare"]
             assert cwd == tmp_path
             app = tmp_path / f".build/pack.{len(commands)}/AutoSali.app/Contents"
             (app / "MacOS").mkdir(parents=True)
             (app / "MacOS/AutoSali").write_bytes(b"fixture")
             (app / "Info.plist").write_bytes(b"fixture")
+        else:
+            assert args[:3] == ["/usr/bin/codesign", "--verify", "--strict"]
+            assert timeout == 30
 
     monkeypatch.setattr(desktop, "run_step", build)
     monkeypatch.setattr(desktop.subprocess, "run", lambda *a, **kw: SimpleNamespace(returncode=0))

@@ -79,6 +79,7 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
   public let nextTargetAt: Int?
   public let assessment: Assessment?
   public static let threeName = "ProvMO-3M 0.1.0"
+  public static let parameterContract = "eb6bb38af35a8b6d4dda7ceba281b3839ec1c757dfa4d6e5e35332fcace956a6"
   public static let exitContract = "9afe5610fcb1997834f63daa9cc00e606f75d7ebe29672e676331c64ec295fe1"
   public static let fiveContract = "4c0ead74529f10bf2520c4628970688a1bd0201f18cc5c9c4e7e4e72ebc7deba"
   public static let multiContract = "0f07c6cb492185089ac337e3af1679eca76d7cf163355a3a7d751eb4e4e199bc"
@@ -909,7 +910,7 @@ public enum DemoSessionRequest: Sendable {
       var uid, key, secret, passphrase, model: String?
       var confirmed: Bool?
       var revision, contract: String?
-      var strategyId, strategyVersion, strategySha256: String?
+      var strategyId, strategyVersion, strategySha256, strategyProtocol: String?
       var sizingSha256, reviewSha256, featureSha256: String?
       var strategyLimit, notionalPercent: Int?
       var fullBudget, finishNow: Bool?
@@ -957,8 +958,9 @@ public enum DemoSessionRequest: Sendable {
       guard pick.valid, let revision, revision.range(of: #"\A[a-f0-9]{32}\z"#, options:.regularExpression) != nil
       else { throw ClientError.mismatch }
       body = Body(op:"demoThree",model:DemoSessionStatus.threeName,confirmed:true,
-        contract:pick.rule.exits ? DemoSessionStatus.exitContract : pick.rule.five ? DemoSessionStatus.fiveContract : pick.rule.multi ? DemoSessionStatus.multiContract : DemoSessionStatus.catalogContract,
-        strategyId:pick.rule.id,strategyVersion:pick.rule.version,strategySha256:pick.digest, strategyLimit:pick.limit)
+        contract:pick.rule.parameters ? DemoSessionStatus.parameterContract : pick.rule.exits ? DemoSessionStatus.exitContract : pick.rule.five ? DemoSessionStatus.fiveContract : pick.rule.multi ? DemoSessionStatus.multiContract : DemoSessionStatus.catalogContract,
+        strategyId:pick.rule.id,strategyVersion:pick.rule.version,strategySha256:pick.digest,
+        strategyProtocol:pick.rule.parameters ? pick.rule.schema : nil, strategyLimit:pick.limit)
     case .three:
       guard let revision, revision.range(of: #"\A[a-f0-9]{32}\z"#, options: .regularExpression) != nil
       else { throw ClientError.mismatch }
@@ -1077,7 +1079,7 @@ public struct DemoSessionControls: Sendable {
   public var positionLimit: Int {
     get {
       guard let pick = nextStrategy else { return 1 }
-      return limits[pick.digest] ?? (pick.rule.five ? 5 : 1)
+      return limits[pick.digest] ?? (pick.rule.parameters ? 1 : pick.rule.five ? 5 : 1)
     }
     set {
       guard let pick = nextStrategy, newValue != positionLimit else { return }
@@ -1131,7 +1133,7 @@ public struct DemoSessionControls: Sendable {
     switch action {
     case .three:
       if useCatalog && status.startedAt == nil {
-        guard let selectedPlan, selectedPlan.rule.edition != nil, selectedPlan.valid else { return false }
+        guard let selectedPlan, selectedPlan.rule.parameters || selectedPlan.rule.edition != nil, selectedPlan.valid else { return false }
       }
       return mode == .three && status.permitsThree(at: now) && submittedRevision != status.revision && fault == nil
     case .experiment:
@@ -1221,6 +1223,7 @@ extension DemoSessionStatus {
     public let id: Int
     public let date: Date
     public let value: Double
+    public let equity: String
     public let segment: Int
   }
   public var trend: [TrendPoint] {
@@ -1234,7 +1237,7 @@ extension DemoSessionStatus {
       }
       if let prior, point.at - prior >= 20_000 { segment += 1 }
       prior = point.at
-      return TrendPoint(id: point.at, date: point.date, value: value, segment: segment)
+      return TrendPoint(id: point.at, date: point.date, value: value, equity: point.equity, segment: segment)
     }
   }
 }

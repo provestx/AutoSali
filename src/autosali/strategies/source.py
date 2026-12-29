@@ -6,6 +6,7 @@ from time import monotonic
 import httpx
 
 from autosali.settings import Rejected
+from autosali.updates import components
 from autosali.updates.delivery import verified_commit
 from autosali.updates.payload import decode, require, sha
 
@@ -86,11 +87,37 @@ def check():
     require(sha(raw) == pins[0], "策略目录与签名摘要不一致")
     index = decode(raw)
     validate(index)
-    return {"commit": commit, "manifest": index}
+    release = {"commit": commit, "manifest": index}
+    if digest := components.pin(body, "strategy"):
+        require(last == len(channels) - 1, "策略发布须保留完整历史目录")
+        data = _get(_component_url(commit, "catalog"), components.LIMIT)
+        release["components"] = {
+            "digest": digest,
+            "index": components.signed_index(data, digest, "strategy"),
+        }
+    return release
+
+
+def _component_url(commit, name):
+    matches(commit, "[0-9a-f]{40}")
+    matches(name, "catalog|[0-9a-f]{64}")
+    root = components.ROOT["strategy"]
+    return f"https://raw.githubusercontent.com/{REPO}/{commit}/{root}/{name}.json"
 
 
 def download(commit, rule):
     require(rule.compatible, "此策略不适用于当前软件")
+    from .parameters import Parameters
+
+    if type(rule) is Parameters:
+        entry = {
+            "manifest": rule.entry()["rule"],
+            "digest": rule.digest,
+            "bytes": rule.entry()["bytes"],
+        }
+        raw = _get(_component_url(commit, rule.digest), entry["bytes"])
+        require(components.verify(raw, entry, "strategy") == rule, ERROR)
+        return
     # 只读与预登记规则逐项对应的签名源包，不能用新版编号拼接远端路径。
     origin = ORIGINS.get(rule.digest, rule)
     base = _base(

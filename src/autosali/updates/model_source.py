@@ -256,3 +256,37 @@ class ModelSource:
         )
         require(_oid("blob", raw) == entry["sha"], SOURCE)
         return raw
+
+    def component_catalog(self):
+        """沿签名根树逐级验证发布目录。只有历史主线可以没有组件索引。"""
+        from . import components
+        from .delivery import verified_commit
+
+        require(self.identity() is True, SOURCE)
+        record = self.main()
+        commit, tree = verified_commit(record)
+        pin = components.pin(record["commit"]["message"], "model")
+        for part in components.ROOT["model"].split("/"):
+            branch = self._tree(tree).get(part)
+            if part == "components-v1" and branch is None and pin is None:
+                return None
+            require(branch and branch["type"] == "tree" and branch["mode"] == "040000", SOURCE)
+            tree = branch["sha"]
+        require(pin, "签名主线缺少模型目录摘要")
+        self._files = self._tree(tree)
+        raw = self._blob(self._file("catalog.json", components.LIMIT))
+        index = components.signed_index(raw, pin, "model")
+        return {"digest": pin, "commit": commit}, index
+
+    def archived_catalog(self, ref):
+        """仅从上次已核验的固定提交恢复同摘要的目录，供新旧版本逐项比对。"""
+        from . import components
+
+        path = f"/contents/{components.ROOT['model']}/catalog.json?ref={ref['commit']}"
+        raw = self._read(API, path, RAW, components.LIMIT)
+        return components.signed_index(raw, ref["digest"], "model")
+
+    def component(self, entry):
+        blob = self._file(entry["digest"] + ".json", entry["bytes"])
+        require(blob["size"] == entry["bytes"], SOURCE)
+        return self._blob(blob)

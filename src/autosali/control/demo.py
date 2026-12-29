@@ -247,8 +247,17 @@ class DemoController:
                 demo_three_strategy.EXITS: ("4.0.0", "0.4.0"),
             }
             five = req["contract"] != demo_three_strategy.MULTI
+            parameters = req["contract"] == demo_three_strategy.PARAMETERS
+            if parameters:
+                from autosali.strategies.contract import semver
+                from autosali.strategies.parameters import SCHEMA
+
+                if req.get("strategyProtocol") != SCHEMA:
+                    _refuse()
+                semver(req.get("strategyVersion"))
+                identity.add("strategyProtocol")
             if (
-                req.get("strategyVersion") not in versions[req["contract"]]
+                (not parameters and req.get("strategyVersion") not in versions[req["contract"]])
                 or type(limit) is not int
                 or not 1 <= limit <= (5 if five else 3)
             ):

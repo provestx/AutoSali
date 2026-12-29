@@ -1,7 +1,5 @@
 #if os(macOS)
   import AutoSaliCore
-  import Charts
-  import Combine
   import Foundation
   import SwiftUI
 
@@ -16,9 +14,7 @@
           metrics(columns: 4).frame(minWidth: 720, idealWidth: 720, maxWidth: .infinity)
           metrics(columns: 2)
         }
-        if let assets = account.assetOverview {
-          DemoAssets(assets: assets, positions: account.positions ?? []).equatable()
-        }
+        DemoEquity(status: status).equatable().id(status.sessionId)
         if status.threeMinute == true {
           if let book = status.portfolio {
             PortfolioPanel(book: book, account: account, status: status)
@@ -128,6 +124,7 @@
 
   @MainActor private struct PortfolioPanel: View {
     typealias Leg = DemoSessionStatus.Portfolio.Leg
+    @AppStorage("demo.showPortfolioDetails") private var showDetails = false
     let book: DemoSessionStatus.Portfolio
     let account: DemoSessionStatus.Balance
     let status: DemoSessionStatus
@@ -204,24 +201,29 @@
           budget("常规风险", book.riskNormal, book.normalLimit)
           budget("兜底风险", book.riskBackup, book.backupLimit)
         }
-        Group {
-          Text(status.targetSummary(status.budgetChoice, slots: book.limit))
-          if let detail = book.cashDetail { Text(detail) }
-          Text(status.utilization ?? "名义使用率待仓位核实")
-          ForEach(legs) { item in
-            if let progress = item.receiptProgress {
-              Text(progress).foregroundStyle(item.receiptReserved == true ? Style.amber : Color.secondary)
+        DisclosureGroup("预算、逐币测算与最近委托", isExpanded: $showDetails) {
+          VStack(alignment: .leading, spacing: 10) {
+            Text(status.targetSummary(status.budgetChoice, slots: book.limit))
+            if let detail = book.cashDetail { Text(detail) }
+            Text(status.utilization ?? "名义使用率待仓位核实")
+            ForEach(legs) { item in
+              if let progress = item.receiptProgress {
+                Text(progress).foregroundStyle(item.receiptReserved == true ? Style.amber : Color.secondary)
+              }
+              if status.reviewSha256 != nil, let count = item.extensions, let opened = item.firstOpenedAt {
+                Text("\(item.instId) · 北京 \(DemoSessionStatus.beijingTime(opened)) 开仓回执 · 已续持 \(count) 次")
+              }
+              if let note = item.sizing { Text(item.instId + " · " + note) }
+              if let caps = item.capsSummary {
+                DisclosureGroup(item.instId + " · 各项张数上限") { Text(caps).textSelection(.enabled) }
+              }
             }
-            if status.reviewSha256 != nil, let count = item.extensions, let opened = item.firstOpenedAt {
-              Text("\(item.instId) · 北京 \(DemoSessionStatus.beijingTime(opened)) 开仓回执 · 已续持 \(count) 次")
-            }
-            if let note = item.sizing { Text(item.instId + " · " + note) }
-            if let caps = item.capsSummary {
-              DisclosureGroup(item.instId + " · 各项张数上限") { Text(caps).textSelection(.enabled) }
-            }
+            if let order = status.recentOrder { Text(order).font(.callout) }
           }
-        }.font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-        if let order = status.recentOrder { Text(order).font(.callout).foregroundStyle(.secondary) }
+          .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+          .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 6)
+        }
+        .accessibilityIdentifier("demo.portfolio.details")
       }.accessibilityIdentifier("demo.portfolio")
     }
 
@@ -492,81 +494,6 @@
           }
         } else {
           Text("持仓明细待核实").foregroundStyle(.secondary)
-        }
-      }
-    }
-  }
-
-  @MainActor struct DemoEquity: View, Equatable {
-    private final class Selection: ObservableObject {
-      @Published var time: Date?
-    }
-    @StateObject private var selection = Selection()
-    let status: DemoSessionStatus
-    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
-      lhs.status.verified == rhs.status.verified && lhs.status.source == rhs.status.source
-        && lhs.status.sessionId == rhs.status.sessionId
-        && (lhs.status.account == nil) == (rhs.status.account == nil)
-        && lhs.status.series == rhs.status.series
-    }
-    var body: some View {
-      Panel("账户权益趋势", "USDT · 实际采集时间（北京时间）· 最多 240 个时点") {
-        let series = status.trend
-        if series.count < 2 {
-          Text("等待下一次账户回执").foregroundStyle(.secondary)
-            .frame(maxWidth: .infinity, minHeight: 150)
-        } else {
-          let low = series.map(\.value).min()!
-          let high = series.map(\.value).max()!
-          let pad = max(0.01, (high - low) * 0.12)
-          let highlight = selection.time.flatMap { time in
-            series.min { abs($0.date.timeIntervalSince(time)) < abs($1.date.timeIntervalSince(time)) }
-          }
-          if let sample = highlight ?? series.last {
-            HStack {
-              Text(highlight == nil ? "最近快照" : "选中快照").foregroundStyle(.secondary)
-              Text(ShanghaiClock.short(sample.date))
-              Text(Style.money(sample.value) + " USDT").fontWeight(.semibold)
-              Spacer()
-              if highlight != nil {
-                Button("回到最新") { selection.time = nil }.buttonStyle(.link)
-              }
-            }.monospacedDigit()
-          }
-          Chart {
-            ForEach(series) { point in
-              LineMark(
-                x: .value("时间", point.date), y: .value("权益", point.value),
-                series: .value("区间", point.segment)
-              )
-              .foregroundStyle(Style.teal).lineStyle(StrokeStyle(lineWidth: 2, lineJoin: .round))
-              PointMark(x: .value("时间", point.date), y: .value("权益", point.value))
-                .symbolSize(8).foregroundStyle(Style.teal)
-            }
-            if let highlight {
-              RuleMark(x: .value("时刻", highlight.date)).foregroundStyle(Color.secondary.opacity(0.4))
-              PointMark(x: .value("时刻", highlight.date), y: .value("权益", highlight.value))
-                .foregroundStyle(Style.teal).symbolSize(52)
-            }
-          }
-          .chartXSelection(value: $selection.time)
-          .chartYScale(domain: (low - pad)...(high + pad))
-          .chartYAxis { AxisMarks(position: .leading, values: .automatic(desiredCount: 4)) }
-          .chartXAxis {
-            AxisMarks(values: .automatic(desiredCount: 4)) { mark in
-              AxisGridLine()
-              AxisValueLabel(
-                anchor: mark.index == 0
-                  ? .topLeading : (mark.index + 1 == mark.count ? .topTrailing : .top)
-              ) {
-                if let date = mark.as(Date.self) {
-                  Text(ShanghaiClock.tick(date)).fixedSize()
-                }
-              }
-            }
-          }
-          .frame(height: 166)
-          .accessibilityLabel("模拟专户权益，单位 USDT，按真实时刻绘制")
         }
       }
     }

@@ -264,12 +264,15 @@ class Recorder:
         tape = Tape(db, self.books, self.model, mode=self.mode)
         with db:
             try:
-                task = simulation.active(self.home)
+                from autosali.updates import model_library
+
+                tape.component = model_library.active(self.home)
+                task = None if tape.component else simulation.active(self.home)
                 if task is not None:
                     if task["models"]["A"] != self.model:
                         raise ValueError
                     tape.shadow = task
-            except (OSError, ValueError):
+            except (OSError, ValueError, KeyError, TypeError, RecursionError):
                 tape.health("simulation_package_rejected")
         bridge = Bridge(tape)
         last = db.execute("SELECT max(at) FROM event").fetchone()[0]

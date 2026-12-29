@@ -38,10 +38,10 @@ def test_only_expected_payload_and_no_overwrite(source):
     (source / "Scripts" / ".env").write_bytes(b"local")
     (source / "Sources" / "report.json").write_bytes(b"local")
     assert build(source).returncode == 0
-    path = source.parent / "dist" / "AutoSali-Mac-0.6.3.zip"
+    path = source.parent / "dist" / "AutoSali-Mac-0.6.4.zip"
     original = path.read_bytes()
     with ZipFile(path) as files:
-        prefix = "AutoSali-Mac-0.6.3/"
+        prefix = "AutoSali-Mac-0.6.4/"
         assert files.testzip() is None
         logo = files.read(prefix + "Sources/AutoSaliCore/Resources/AutoSali.png")
         assert logo.startswith(b"\x89PNG") and logo[16:24] == (1600).to_bytes(4, "big") * 2
@@ -67,7 +67,7 @@ def test_no_account_in_review(source, change):
     review = source / "Sources" / "AutoSaliCore" / "Resources" / "review.json"
     review.write_text(json.dumps(json.loads(review.read_text()) | change))
     assert build(source).returncode != 0
-    assert not (source.parent / "dist" / "AutoSali-Mac-0.6.3.zip").exists()
+    assert not (source.parent / "dist" / "AutoSali-Mac-0.6.4.zip").exists()
 
 
 def test_no_links_to_external_swift_files(source):
@@ -75,7 +75,7 @@ def test_no_links_to_external_swift_files(source):
     example.write_text("outside")
     (source / "Scripts" / "link.swift").symlink_to(example)
     assert build(source).returncode != 0
-    assert not (source.parent / "dist" / "AutoSali-Mac-0.6.3.zip").exists()
+    assert not (source.parent / "dist" / "AutoSali-Mac-0.6.4.zip").exists()
 
 
 def test_unified_install_works_without_swiftui_state_macro(source):
@@ -98,6 +98,32 @@ def test_home_dashboard_bound_to_verified_account(source):
     assert 'DisclosureGroup("资金明细与时间记录")' in page
     assert home.count(".fundCard()") == 4 and not re.search(r"@State\b", home)
     assert "ViewThatFits" in home and "GridRow" in home and "TimelineView" in home
+    chart = (app / "DemoEquity.swift").read_text()
+    assert (
+        home.index("metrics(columns: 4)")
+        < home.index("DemoEquity(status:")
+        < home.index("PortfolioPanel(book:")
+    )
+    assert "DemoEquity(" not in page and home.count("DemoEquity(") == 1
+    assert "DemoAssets" not in home and not (app / "DemoAssets.swift").exists()
+    assert "DemoEquityPeriod.allCases" in chart and ".chartXSelection" in chart
+    assert "Client().demoEquity(query)" in chart and "回到最新" in chart
+    assert "DemoHoldings(status: status, account: account)" in page
+    details = home.index('DisclosureGroup("预算、逐币测算与最近委托", isExpanded: $showDetails)')
+    assert "private var showDetails = false" in home
+    assert (
+        home.index('budget("兜底风险"') < details
+        and home.index("book.verificationMessage") < details
+    )
+    for item in (
+        "status.targetSummary",
+        "book.cashDetail",
+        "status.utilization",
+        "item.sizing",
+        "item.capsSummary",
+        "status.recentOrder",
+    ):
+        assert home.index(item) > details
     for name in ("portfolio", "scan", "candidates"):
         assert f"demo.{name}" in home
 
@@ -111,5 +137,13 @@ def test_strategy_center_and_brand_are_accessible_before_configuration(source):
     assert page.index("StrategyButton(desk: library)") < page.index("if canChooseMode")
     assert 'accessibilityIdentifier("strategy.center")' in center
     assert '.keyboardShortcut("s", modifiers: [.command, .shift])' in center
-    assert "accessibilityReduceMotion" in center and "state.options(desk.edition)" in center
+    assert (
+        "accessibilityReduceMotion" in center and "state.options(version: desk.version)" in center
+    )
+    assert "ForEach(state.versions" in center and "state.unsupported" in center
+    updates = (app / "UpdateCenter.swift").read_text()
+    assert "StrategyLibraryView(desk: library)" in updates
+    assert 'UpdateRequest(op: "checkComponents", channel: .model)' in updates
+    assert "catalog.request(for: row)" in updates and "desk.prepareComponent(row)" in updates
+    assert "if desk.approval?.request.channel == channel" in updates
     assert "PairedColumns(" in page and "PairedColumns(" in center

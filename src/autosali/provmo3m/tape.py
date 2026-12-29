@@ -116,6 +116,7 @@ class Tape:
         self.last_grid = None
         self.spreads = {}
         self.issuing = None
+        self.component = None
         self.shadow = None
         self.shadow_state = None
 
@@ -389,7 +390,52 @@ class Tape:
             generated_mono=generated_mono,
             shadow=shadow,
         )
+        # 研究旁路独立记录，不把新输出混入旧版预测、资格或策略的输入。
+        if planned and self.component and not failed and self.issuing is not None:
+            try:
+                self._compare_component(sym, t, cutoff, end, sample_id, bars)
+            except (ValueError, ArithmeticError, TypeError, KeyError):
+                self.health("component_inference_rejected")
         return result
+
+    def _compare_component(self, sym, t, cutoff, end, sample_id, bars):
+        head = self.component.head(180)[0]
+        if head.needs_eth and sym != SWAPS[0]:
+            return  # 参考币不作为自身预测对象
+        if head.lookback > len(bars):
+            bars, reason = window(self, sym, end, head.lookback, cutoff)
+            if reason:
+                self.health("component_input_gap", symbol=sym, sampleId=sample_id, reason=reason)
+                return
+        eth = []
+        if head.needs_eth:
+            eth, reason = window(self, SWAPS[1], end, 31, cutoff)
+            if reason:
+                self.health(
+                    "component_input_gap", symbol=SWAPS[1], sampleId=sample_id, reason=reason
+                )
+                return
+        comparison = self.component.score(
+            180,
+            [b["close"] for b in bars],
+            [b["volume"] for b in bars],
+            eth_closes=[b["close"] for b in eth],
+        )
+        issued = self.clock()
+        if cutoff <= issued < t:
+            self.health(
+                "component_shadow",
+                component=comparison,
+                symbol=sym,
+                sampleId=sample_id,
+                scheduledAtMs=t,
+                cutoffMs=cutoff,
+                generatedAtMs=issued,
+                barIds=[b["barId"] for b in bars],
+                ethBarIds=[b["barId"] for b in eth],
+            )
+        else:
+            self.health("component_late", symbol=sym, sampleId=sample_id)
 
     @staticmethod
     def valid_prediction(pred, generated):

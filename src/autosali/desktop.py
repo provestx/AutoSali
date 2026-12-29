@@ -20,6 +20,9 @@ from autosali.updates.manager import Manager, atomic, inventory, write_files
 from autosali.updates.payload import decode, read, require, sha, version
 from autosali.updates.runtime import INSTALLED, run_step
 
+# Intel 冷构建可能超过五分钟。仅延长本机构建，窗口回执和服务关闭时限保持不变。
+BUILD_TIMEOUT = 600
+
 
 def service_request(home, request):
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
@@ -161,12 +164,12 @@ def native_app(mac, *, cache, release=VERSION):
                 return app
         except (KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError):
             pass
-    print("启动阶段：构建和签名 Mac 界面（最多 300 秒）", flush=True)
+    print(f"启动阶段：构建和签名 Mac 界面（最多 {BUILD_TIMEOUT} 秒）", flush=True)
     prior = set(mac.glob(".build/pack.*/AutoSali.app"))
     run_step(
         ["/bin/bash", INSTALLED / "macos/Scripts/build-mac.sh", "--prepare"],
         mac,
-        300,
+        BUILD_TIMEOUT,
         "原生应用构建或签名失败，请检查开发工具和可用空间",
     )
     apps = set(mac.glob(".build/pack.*/AutoSali.app")) - prior

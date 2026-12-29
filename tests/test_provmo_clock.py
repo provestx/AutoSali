@@ -389,3 +389,43 @@ def test_wall_change_during_commit_excludes_seal(journal):
     records = [json.loads(x[0]) for x in tape.db.execute("SELECT body FROM event ORDER BY rowid")]
     counts = summary(records, T, T)["clockAudit"]
     assert counts["invalidClock"] == 2 and counts["onTime"] == 0
+
+
+def test_research_component_is_isolated_from_both_sealed_predictions(journal, tmp_path):
+    from test_components import snapshot
+
+    tape, rec, current = journal
+    tape.component = snapshot()
+    seed(tape)
+    issue(tape, rec, current)
+    predictions = rows(tape.db, "prediction")
+    side = [r for r in rows(tape.db, "health") if r["status"] == "component_shadow"]
+    assert len(predictions) == len(side) == len(rows(tape.db, "seal")) == 2
+    assert {r["sampleId"] for r in side} == {r["sampleId"] for r in predictions}
+    for r in side:
+        assert r["component"]["horizonSeconds"] == 180 and len(r["barIds"]) == 31
+        assert not r["component"]["executionEnabled"] and not r["component"]["trainingEligible"]
+        assert r["cutoffMs"] <= r["generatedAtMs"] < r["scheduledAtMs"]
+    assert all("component" not in r and "shadow02" not in r for r in predictions)
+    mature(tape, current)
+    path = tmp_path / "offline.zip"
+    save(tmp_path, DAY, path)
+    assert audit(path, DAY)["clockAudit"]["onTime"] == 2
+
+
+@pytest.mark.parametrize("extended", [True, False])
+def test_component_61_31_requires_both_legs_within_cutoff(journal, extended):
+    from test_components import extended_snapshot
+
+    tape, rec, current = journal
+    tape.component = extended_snapshot()
+    seed(tape, long=extended)
+    issue(tape, rec, current)
+    side = [r for r in rows(tape.db, "health") if r["status"].startswith("component_")]
+    assert len(side) == 1 and len(rows(tape.db, "prediction")) == 2
+    if extended:
+        assert side[0]["status"] == "component_shadow"
+        assert side[0]["symbol"] == BTC and len(side[0]["barIds"]) == 61
+        assert len(side[0]["ethBarIds"]) == 31
+    else:
+        assert side[0]["status"] == "component_input_gap" and "component" not in side[0]

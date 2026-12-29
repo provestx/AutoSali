@@ -104,16 +104,25 @@ EXITS = sha(
         + "/autosali.direction.3m.v4/limit1-5/explicit-digest/average-mark-bps/inclusive/reduce-only"
     ).encode()
 )
-CATALOGS = (CATALOG, MULTI, FIVE, EXITS)
-NAMES = {EXITS: EXIT_RULE, FIVE: FIVE_RULE, MULTI: MULTI_RULE, CATALOG: CATALOG_RULE}
+PARAMETER_RULE = "autosali.3m.parameters.v1"
+PARAMETERS = sha((PARAMETER_RULE + "/" + EXITS + "/isolated-net-no-add-reduce-only.v1").encode())
+CATALOGS = (CATALOG, MULTI, FIVE, EXITS, PARAMETERS)
+NAMES = {
+    PARAMETERS: PARAMETER_RULE,
+    EXITS: EXIT_RULE,
+    FIVE: FIVE_RULE,
+    MULTI: MULTI_RULE,
+    CATALOG: CATALOG_RULE,
+}
 
 
 def exit_signal(frozen, net, average, mark):
     """成交均价到标记价的方向收益，含边界，不按杠杆放大，也不抵扣费用。"""
     from .strategies.contract import require
+    from .strategies.parameters import Parameters
     from .strategies.portfolio import ExitRule
 
-    if not frozen or not isinstance(frozen.rule, ExitRule):
+    if not frozen or not isinstance(frozen.rule, (ExitRule, Parameters)):
         return None
     require(
         all(type(x) is Decimal and x.is_finite() for x in (net, average, mark))
@@ -134,8 +143,11 @@ def exit_signal(frozen, net, average, mark):
 
 
 def execution(frozen):
+    from .strategies.parameters import Parameters
     from .strategies.portfolio import ExitRule
 
+    if type(frozen.rule) is Parameters:
+        return PARAMETERS
     if isinstance(frozen.rule, ExitRule):
         return EXITS
     return {1: CATALOG, 3: MULTI, 5: FIVE}[frozen.rule.maxPositions]
@@ -143,6 +155,18 @@ def execution(frozen):
 
 def frozen_fields(frozen):
     rule = frozen.rule
+    if execution(frozen) == PARAMETERS:
+        return dict(
+            **frozen.identity,
+            strategyLongProbBps=rule.longProbBps,
+            strategyShortProbBps=rule.shortProbBps,
+            strategyFloor=rule.floorBps,
+            strategyTakeProfitBps=rule.takeProfitBps,
+            strategyStopLossBps=rule.stopLossBps,
+            strategyMinProtocol=rule.minProtocol,
+            strategyBeforeProtocol=rule.beforeProtocol,
+            strategyCap=rule.maxPositions,
+        )
     return dict(
         **{"strategyLimit": frozen.positions, **frozen.identity},
         **(
@@ -173,6 +197,54 @@ def from_fields(row):
         ExitRule,
     )
 
+    if "strategyProtocol" in row:
+        from .strategies.parameters import Parameters
+
+        require(
+            {
+                "strategyId",
+                "strategyVersion",
+                "strategyMinProtocol",
+                "strategyBeforeProtocol",
+                "strategyLongProbBps",
+                "strategyShortProbBps",
+                "strategyFloor",
+                "strategyCap",
+                "strategyTakeProfitBps",
+                "strategyStopLossBps",
+                "strategyLimit",
+            }
+            <= row.keys(),
+            "策略参数快照不完整",
+        )
+        plan = Parameters(
+            id=row["strategyId"],
+            version=row["strategyVersion"],
+            minProtocol=row["strategyMinProtocol"],
+            beforeProtocol=row["strategyBeforeProtocol"],
+            longProbBps=row["strategyLongProbBps"],
+            shortProbBps=row["strategyShortProbBps"],
+            floorBps=row["strategyFloor"],
+            maxPositions=row["strategyCap"],
+            takeProfitBps=row["strategyTakeProfitBps"],
+            stopLossBps=row["strategyStopLossBps"],
+        )
+        frozen = FrozenStrategy(plan, row["strategyLimit"])
+        require(
+            row.get("experimentSha256", PARAMETERS) == PARAMETERS
+            and not {"strategyLong", "strategyShort", "strategyMin", "strategyMax"} & row.keys()
+            and all(
+                type(row.get(k)) is type(v) and row.get(k) == v
+                for k, v in frozen_fields(frozen).items()
+            ),
+            "策略协议、摘要或风险参数不一致",
+        )
+        return frozen
+    require(
+        row.get("experimentSha256") != PARAMETERS
+        and not {"strategyMinProtocol", "strategyBeforeProtocol", "strategyCap"} & row.keys(),
+        "缺少策略协议",
+    )
     plan = PROFILES.get(row["strategySha256"]) or next(
         (r for r in (*FIVE_PRESETS, *EXIT_PRESETS) if row["strategySha256"] == r.digest), None
     )

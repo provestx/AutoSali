@@ -24,6 +24,7 @@ from autosali.settings import data_home
 from autosali.store import MarketStore, database
 from autosali.updates.payload import decode
 
+from . import demo_equity
 from .account import AccountView
 from .demo import DemoController
 from .demo_observe import observe
@@ -54,7 +55,9 @@ def directory() -> Path:
 
 
 class Control:
-    def __init__(self, conn, lease: Lease, reports: Path, archive: Path):
+    def __init__(self, conn, lease: Lease, reports: Path, archive: Path, *, dsn=None):
+        self.dsn = dsn
+        self.equity_lock = asyncio.Lock()
         self.conn = conn
         self.lease = lease
         self.reports = reports
@@ -301,6 +304,26 @@ class Control:
                 }[state],
             )
 
+    async def equity(self, req):
+        async with self.equity_lock:
+            if (
+                not self.dsn
+                or self.demo is None
+                or self.account is not None
+                or not self.managed
+                or self.stopping
+            ):
+                raise Rejected("模拟会话权益不可用")
+            self.lease.heartbeat()
+            anchor = demo_equity.anchor(req, self.demo.snapshot())
+            schema = self.conn.execute("SELECT current_schema()").fetchone()[0]
+            history = await asyncio.to_thread(
+                demo_equity.read_history, self.dsn, schema, req, anchor
+            )
+            if self.stopping or demo_equity.anchor(req, self.demo.snapshot()) != anchor:
+                raise Rejected("模拟会话已变化")
+            return {"history": history}
+
     async def client(self, reader, writer):
         try:
             try:
@@ -310,7 +333,8 @@ class Control:
                 req = decode(line)
                 if not isinstance(req, dict):
                     raise Rejected("管理请求格式异常")
-                reply = {"ok": True, **self.handle(req)}
+                data = await self.equity(req) if req.get("op") == "demoEquity" else self.handle(req)
+                reply = {"ok": True, **data}
             except DemoError as exc:
                 reply = {"ok": False, "kind": exc.kind, "message": "请核对模拟盘配置和会话状态"}
             except Rejected as exc:
@@ -339,7 +363,7 @@ async def serve(
 ):
     path = directory() / "control.sock"
     with database(dsn) as conn, Lease(conn, SCOPE) as lease, ExitStack() as stack:
-        control = Control(conn, lease, reports, archive)
+        control = Control(conn, lease, reports, archive, dsn=dsn)
         control.managed = managed
         control.reopenable = reopenable
         if path.exists() or path.is_symlink():

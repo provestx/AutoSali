@@ -291,6 +291,7 @@
               }
             }
           }.listStyle(.sidebar).environment(\.defaultMinListRowHeight, 34)
+            .scrollContentBackground(.hidden)
           Divider()
           VStack(alignment: .leading, spacing: 9) {
             HStack {
@@ -304,7 +305,9 @@
               .font(.system(size: 11, weight: .medium, design: .rounded))
               .foregroundStyle(Style.navigationIcon).padding(.top, 3)
           }.padding(.horizontal, 17).padding(.vertical, 14)
-        }.navigationSplitViewColumnWidth(min: 195, ideal: 218, max: 255)
+        }
+        .background(Style.surface.ignoresSafeArea())
+        .navigationSplitViewColumnWidth(min: 195, ideal: 218, max: 255)
       } detail: {
         VStack(spacing: 0) {
           if model.connected { DemoSessionRibbon() }
@@ -367,7 +370,7 @@
           // 只在用户切换页面时重置滚动位置，刷新快照时保留焦点和展开状态。
           .id(model.page ?? .demoSession)
         }
-        .background(Style.canvas)
+        .background(Style.canvas.ignoresSafeArea())
         .navigationTitle("AutoSali · " + (model.page ?? .demoSession).rawValue)
         .toolbar {
           ToolbarItemGroup(placement: .primaryAction) {
@@ -394,6 +397,7 @@
           }
         }
       }
+      .background(Style.canvas.ignoresSafeArea())
       .tint(Style.copper)
       .animation(
         reduceMotion || model.page == .demoSession ? nil : .easeOut(duration: 0.18),

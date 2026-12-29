@@ -8,6 +8,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from autosali.settings import setting
+from autosali.updates import components
 from autosali.updates.payload import decode, read, require, sha
 
 from . import source
@@ -25,12 +26,13 @@ from .contract import (
 from .portfolio import INDEX_V2, INDEX_V3, INDEX_V4, ORIGINS, PROFILES
 from .portfolio import directory as catalog
 
+COMPONENT_FILE = "library-components.json"
 PROFILE_FILE = "library-0.6.json"
 FILE = "library.json"
 PORTFOLIO_FILE = "library-v2.json"
 EXIT_FILE = "library-v4.json"
 FIVE_FILE = "library-v3.json"
-MAX_STATE = 65536
+MAX_STATE = 256 * 1024
 STORAGE = "策略库损坏或目录权限异常，已停止操作"
 CONFIRM = "请重新核对并单独确认策略"
 
@@ -80,22 +82,45 @@ def _commit(folder, state):
             name = {INDEX_V4: EXIT_FILE, INDEX_V3: FIVE_FILE, INDEX_V2: PORTFOLIO_FILE}.get(
                 index.get("schema"), FILE
             )
-            os.replace(temp, folder / (PROFILE_FILE if state["schema"] == 2 else name))
+            target = {2: PROFILE_FILE, 3: COMPONENT_FILE}.get(state["schema"], name)
+            os.replace(temp, folder / target)
         finally:
             temp.unlink(missing_ok=True)
 
 
+def _components(release):
+    signed = (release or {}).get("components")
+    if signed is None:
+        return None
+    fields(signed, "digest", "index")
+    require(sha(encode(signed["index"])) == signed["digest"], STORAGE)
+    return signed["index"]
+
+
 def _rules(state):
     fields(state, "schema", "release", "installed", "selected", "previous")
-    require(type(state["schema"]) is int and state["schema"] in (1, 2), STORAGE)
+    require(type(state["schema"]) is int and state["schema"] in (1, 2, 3), STORAGE)
     release = state["release"]
     rules = {BASELINE.digest: BASELINE}
     if release is not None:
-        fields(release, "manifest", "commit")
+        fields(release, "manifest", "commit", *(["components"] if state["schema"] == 3 else []))
         matches(release["commit"], "[a-f0-9]{40}")
         rules = catalog(release["manifest"])
-    if state["schema"] == 2:
+    if state["schema"] >= 2:
         rules = {key: rule for key, rule in PROFILES.items() if ORIGINS[key].digest in rules}
+    if state["schema"] == 3:
+        entries = components.catalog(_components(release), "strategy")
+        for key, entry in entries.items():
+            manifest = entry["manifest"]
+            require(
+                not any(
+                    (r.id, r.version) == (manifest["id"], manifest["version"])
+                    for r in rules.values()
+                ),
+                "与已登记策略身份冲突",
+            )
+            if not components.reason("strategy", manifest):
+                rules[key] = components.verify(encode(manifest), entry, "strategy")
     require(type(state["installed"]) is dict, STORAGE)
     for digest, commit in state["installed"].items():
         require(digest in rules and digest != BASELINE.digest, STORAGE)
@@ -127,7 +152,25 @@ def _report(state):
                 **({"sourceDigest": ORIGINS[digest].digest} if digest in ORIGINS else {}),
             )
         )
+    extra = {}
+    if state["schema"] == 3:
+        index = _components(release)
+        extra = {
+            "protocol": components.PROTOCOL,
+            "componentRevision": index["revision"],
+            "unsupported": [
+                {
+                    "id": e["manifest"]["id"],
+                    "version": e["manifest"]["version"],
+                    "digest": e["digest"],
+                    "reason": reason,
+                }
+                for e in index["entries"]
+                if (reason := components.reason("strategy", e["manifest"]))
+            ],
+        }
     return {
+        **extra,
         "app": APP,
         "token": sha(encode(state)),
         "selected": state["selected"],
@@ -150,6 +193,11 @@ class StrategyLibrary:
         try:
             fcntl.flock(fd, fcntl.LOCK_EX)
             modern = semver(APP) >= (0, 6, 0)
+            if modern and os.path.lexists(folder / COMPONENT_FILE):
+                state = _load(folder / COMPONENT_FILE)
+                require(state.get("schema") == 3, STORAGE)
+                yield folder, state, _rules(state)
+                return
             if modern and os.path.lexists(folder / PROFILE_FILE):
                 state = _load(folder / PROFILE_FILE)
                 require(state.get("schema") == 2, STORAGE)
@@ -214,6 +262,12 @@ class StrategyLibrary:
                     require(new == old or new["revision"] > old["revision"], CHANGED)
                     # 已发布版本不可覆盖或移除，旧会话仍可按摘要恢复。
                     require(catalog(old).keys() <= catalog(new).keys(), CHANGED)
+                if "components" in release:
+                    require(state["schema"] >= 2, CHANGED)
+                    components.advance(_components(current), _components(release), "strategy")
+                    state["schema"] = 3
+                else:
+                    require(state["schema"] != 3, CHANGED)
                 state["release"] = release
             else:
                 target = self._target(request, state, rules)
@@ -277,6 +331,8 @@ class StrategyLibrary:
             require(view["startedAt"] is None, CONFIRM)
         require(type(identity) is dict, CONFIRM)
         extra = ["strategyLimit"] if "strategyLimit" in identity else []
+        if "strategyProtocol" in identity:
+            extra.append("strategyProtocol")
         fields(identity, "strategyId", "strategyVersion", "strategySha256", *extra)
         digest = identity["strategySha256"]
         matches(digest, "[0-9a-f]{64}")
@@ -286,4 +342,8 @@ class StrategyLibrary:
             require(digest == BASELINE.digest or digest in state["installed"], CHANGED)
             frozen = FrozenStrategy(rules[digest], identity.get("strategyLimit", 1))
             require(frozen.rule.compatible and frozen.identity == identity, CHANGED)
+            if resume_record is not None and (
+                "strategyProtocol" in identity or "entry" in resume_record
+            ):
+                require(encode(resume_record.get("entry")) == encode(frozen.rule.entry()), CHANGED)
             return frozen

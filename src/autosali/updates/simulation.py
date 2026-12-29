@@ -152,7 +152,14 @@ def restore(manager):
         )
         unified.cached(manager.home)
         message = "已回退至 ProvMO 0.1 双周期，保留 0.2 离线副本。"
-        manager.commit("model", message, simulation=None, simulationOffer=None)
+        manager.commit(
+            "model",
+            message,
+            simulation=None,
+            simulationOffer=None,
+            priorResearch=PACKAGE,
+            researchModel=None,
+        )
     return message
 
 
@@ -192,6 +199,12 @@ def install(manager, offer):
         cached(manager.home)
         message = "已安装 ProvMO 0.2，保留 0.1。仅用于研究对照，未启动会话。"
         manager.commit(
-            "model", message, simulation=PACKAGE, unified=unified.PACKAGE, simulationOffer=None
+            "model",
+            message,
+            simulation=PACKAGE,
+            unified=unified.PACKAGE,
+            simulationOffer=None,
+            priorResearch=manager.state.get("researchModel") or unified.PACKAGE,
+            researchModel=None,
         )
     return message

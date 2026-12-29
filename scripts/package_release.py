@@ -27,6 +27,9 @@ STANDALONE = {
     "recover.command",
 }
 DATA = {
+    "docs/components-v1/component.schema.json",
+    "docs/components-v1/examples/strategy.json",
+    "docs/components-v1/examples/model.json",
     "macos/Scripts/DMGLauncher.m",
     "macos/Sources/AutoSaliCore/Resources/review.json",
     "macos/Sources/AutoSaliCore/Resources/AutoSali.png",
