@@ -127,10 +127,11 @@
       guard let request = info?.components?.request(for: row) else { return }
       let install = request.op == "installComponent"
       let verb = install ? "下载安装" : request.op == "rollbackComponent" ? "回退至" : "选择"
-      let policy = install ? "复核签名目录和两个时效的已知向量。仅保存到本机，选择需另行确认。"
+      let policy = install ? "复核签名目录和全部时效的已知向量。仅保存到本机，选择需另行确认。"
         : "离线复验完整副本。已有采集继续使用原快照，模拟策略和持仓不变。"
+      let period = row.observation.map { "研究观察周期 " + ModelCatalog.Row.period($0) + "。"} ?? ""
       approval = Approval(title: verb + " ProvMO " + row.version + "？",
-        detail: policy + "\nSHA-256 " + row.digest, request: request)
+        detail: period + policy + "\nSHA-256 " + row.digest, request: request)
     }
 
     func send(_ action: UpdateRequest, allowPrompt: Bool = true) {
@@ -340,10 +341,11 @@
     private var modelPanel: some View {
       let active = console.demoStatus?.startedAt != nil && console.demoStatus?.state != .ended
       let installed = desk.info?.installedModel ?? "正在核对"
-      return Panel("ProvMO  " + installed, "24 小时与 180 秒共用一个模型包。安装和选择分开确认。") {
+      return Panel("ProvMO  " + installed, "按模型声明核对各个时效。安装和选择分开确认。") {
         HStack(spacing: 12) {
-          Tag(name: "24 小时")
-          Tag(name: "180 秒")
+          if let row = desk.info?.components?.current {
+            Text(row.periodSummary).font(.callout).foregroundStyle(.secondary)
+          }
           Spacer()
           Button("检查版本") {
             desk.send(UpdateRequest(op: "checkComponents", channel: .model), allowPrompt: !active)
@@ -357,6 +359,9 @@
           }
           if let issue = catalog.issue {
             Label(issue, systemImage: "exclamationmark.triangle").foregroundStyle(Style.amber)
+          }
+          if let row = catalog.current, let selected = row.observation {
+            observationPicker(catalog, row, selected, active)
           }
           if let request = catalog.withdrawal {
             Button("停用研究对照…") {
@@ -397,6 +402,26 @@
       }
     }
 
+    private func observationPicker(
+      _ catalog: ModelCatalog, _ row: ModelCatalog.Row, _ selected: Int, _ active: Bool
+    ) -> some View {
+      HStack {
+        Text("下次研究观察")
+        ForEach(row.observationHorizons ?? [], id: \.self) { seconds in
+          let name = ModelCatalog.Row.period(seconds)
+          if seconds == selected {
+            Tag(name: name)
+          } else if let request = catalog.changingObservation(to: seconds) {
+            Button(name + "…") {
+              desk.approval = Approval(title: "下次研究观察改为" + name + "？",
+                detail: "仅改变以后启动的研究采集。当前快照、已发预测、待到期标签和模拟策略保持不变。",
+                request: request)
+            }.disabled(active).accessibilityIdentifier("model.observation.\(seconds)")
+          }
+        }
+      }
+    }
+
     private func modelRow(_ row: ModelCatalog.Row, catalog: ModelCatalog, active: Bool) -> some View {
       VStack(alignment: .leading, spacing: 7) {
         Divider()
@@ -421,6 +446,9 @@
               desk.send(UpdateRequest(op: "checkSimulation", channel: .model), allowPrompt: !active)
             }
           }
+        }
+        if !row.horizons.isEmpty {
+          Text(row.periodSummary).font(.callout).foregroundStyle(.secondary)
         }
         if let reason = row.reason {
           Label("不兼容 · " + reason, systemImage: "exclamationmark.circle").foregroundStyle(Style.amber)

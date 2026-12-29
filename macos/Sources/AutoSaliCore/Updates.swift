@@ -42,6 +42,7 @@ public struct UpdateRequest: Encodable, Sendable {
   public let op: String
   public let channel: Channel
   public var file, digest, sample, target, token: String?
+  public var horizonSeconds: Int?
   public var restart: Bool?
   public var offer: Offer?
   public var confirmed = false

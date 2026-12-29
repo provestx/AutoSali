@@ -87,6 +87,24 @@ import Foundation
       guard next.choice?.digest == row.digest else { throw ClientError.mismatch }
       print("第 \(index + 1) 轮核验通过 · 模型 \(versions.0) · 策略 \(versions.1)")
     }
+    for (rev, version) in [("3", "9.1.0"), ("4", "9.1.1")] {
+      try Data(rev.utf8).write(to: root.appendingPathComponent("revision"))
+      guard let catalog = try await send(check).state?.components else { throw ClientError.mismatch }
+      let saved = try await choose(catalog, version, "installComponent")
+      let selected = try await choose(saved, version, "selectComponent")
+      guard selected.current?.observation == 900,
+        selected.changingObservation(to: 300) == nil,
+        selected.changingObservation(to: 1800) == nil else { throw ClientError.mismatch }
+      if rev == "3" {
+        guard var request = selected.changingObservation(to: 180), !request.confirmed
+        else { throw ClientError.mismatch }
+        request.confirmed = true
+        guard let changed = try await send(request).state?.components,
+          changed.current?.observation == 180, changed.previous == selected.previous
+        else { throw ClientError.mismatch }
+      } else if selected.changingObservation(to: 180) != nil { throw ClientError.mismatch }
+      print("同一客户端装入合成模型 \(version)，900 秒观察能力已核验")
+    }
     try Data("offline".utf8).write(to: root.appendingPathComponent("revision"))
     guard let installed = try await send(status).state?.components,
       let original = try await strategies.run(.status).options(version: "8.7.1").first
@@ -102,7 +120,9 @@ import Foundation
       guard legacy.choice?.rule.edition == edition else { throw ClientError.mismatch }
     }
     print("断网切回策略 0.4 和 0.3 通过")
-    let prior = try await choose(installed, "8.2.1", "rollbackComponent")
+    let restored = try await choose(installed, "9.1.0", "rollbackComponent")
+    guard restored.current?.observation == 180 else { throw ClientError.mismatch }
+    let prior = try await choose(restored, "8.2.1", "selectComponent")
     if CommandLine.arguments.contains("--legacy") {
       let simulation = try await choose(prior, "0.2", "selectComponent")
       _ = try await choose(simulation, "0.1", "selectComponent")

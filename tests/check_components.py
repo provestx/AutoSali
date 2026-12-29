@@ -22,7 +22,14 @@ def fixture(channel):
     from autosali.updates.model_source import ModelSource
 
     sys.path.insert(0, str(ROOT / "tests"))
-    from test_components import RULE, ModelGit, extended_package, package, strategy_git
+    from test_components import (
+        RULE,
+        ModelGit,
+        extended_package,
+        multi_package,
+        package,
+        strategy_git,
+    )
 
     root = Path.cwd()
     assert root.name.startswith("components-check-") and (root / "ComponentCheck").is_file()
@@ -64,8 +71,14 @@ def fixture(channel):
 
             patch.setattr(ModelSource, "_read", staticmethod(read))
         else:
-            assert rev in ("1", "2")
-            ModelGit(*[package(), extended_package()][: int(rev)], revision=int(rev)).attach(patch)
+            assert rev in ("1", "2", "3", "4")
+            models = [
+                package(),
+                extended_package(),
+                multi_package(),
+                multi_package("9.1.1", periods=(900,), intercept=207),
+            ]
+            ModelGit(*models[: int(rev)], revision=int(rev)).attach(patch)
             strategy_git(
                 patch,
                 *[RULE, replace(RULE, version="8.9.0", stopLossBps=32)][: int(rev)],
