@@ -14,6 +14,9 @@
           metrics(columns: 4).frame(minWidth: 720, idealWidth: 720, maxWidth: .infinity)
           metrics(columns: 2)
         }
+        if status.horizonSeconds == 900 {
+          FifteenScanSummary(status: status)
+        }
         DemoEquity(status: status).equatable().id(status.sessionId)
         if status.threeMinute == true {
           if let book = status.portfolio {
@@ -21,9 +24,7 @@
           } else {
             DemoHoldings(status: status, account: account)
           }
-          if status.horizonSeconds == 900 {
-            FifteenScanSummary(status: status)
-          } else {
+          if status.horizonSeconds != 900 {
           ViewThatFits(in: .horizontal) {
             HStack(alignment: .top, spacing: 14) {
               ScanSummary(status: status).frame(minWidth: 350, idealWidth: 390, maxWidth: 480)
@@ -145,9 +146,11 @@
 
     var body: some View {
       Panel("组合持仓   ·   \(book.items.count) / \(book.limit) 席") {
-        Text("预测及标签 · " + status.featureSource + "   /   委托及成交 · 官方模拟盘")
-          .font(.caption).foregroundStyle(.secondary)
-        if let distribution = account.distribution {
+        if status.horizonSeconds != 900 {
+          Text("预测及标签 · " + status.featureSource + "   /   委托及成交 · 官方模拟盘")
+            .font(.caption).foregroundStyle(.secondary)
+        }
+        if status.horizonSeconds != 900, let distribution = account.distribution {
           Text(distribution + "   ·   空席 \(max(0,book.limit - book.items.count))")
             .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
         }
@@ -168,9 +171,7 @@
         } else if book.items.count == book.limit && status.state == .running {
           Label("本场 \(book.limit) 席已满 · 继续逐币管理，空出席位后再评估新仓", systemImage: "checkmark.circle")
         }
-        if status.horizonSeconds == 900 {
-          Text("900 秒 · " + (status.fifteenReview?.summary ?? "同向达标续持")).font(.callout)
-        } else if status.rolling {
+        if status.horizonSeconds != 900 && status.rolling {
           if status.reviewSha256 == DemoSessionStatus.dynamicReview {
             Text("动态换仓 · 每 180 秒复评 · 空席可补新币 · 同币等新信号并核算成本").font(.callout)
           } else if status.reviewSha256 == DemoSessionStatus.trialReview {
@@ -194,21 +195,25 @@
           }
         }
         if let note = status.experimentMessage,
+          status.horizonSeconds != 900 || status.state == .finishing,
           status.state == .running || status.state == .finishing
         {
           Text(note).font(.callout).fixedSize(horizontal: false, vertical: true)
         }
-        Divider()
-        LazyVGrid(
-          columns: [GridItem(.adaptive(minimum: 192), alignment: .leading)], alignment: .leading
-        ) {
-          budget("名义预占", book.gross, book.grossLimit)
-          budget("保证金预占", book.reservedMargin, book.cashPool ?? book.grossLimit)
-          budget("常规风险", book.riskNormal, book.normalLimit)
-          budget("兜底风险", book.riskBackup, book.backupLimit)
+        if status.horizonSeconds == 900, let long = account.openedLong, let short = account.openedShort {
+          HStack(spacing: 18) {
+            Label("本场成交开仓 \(long + short) 笔", systemImage: "checkmark.circle")
+            Text("多 \(long)   空 \(short)").foregroundStyle(.secondary)
+            Spacer()
+            Text("减仓 \(account.closedOrders ?? 0) 笔")
+          }.font(.callout.monospacedDigit())
         }
-        DisclosureGroup("预算、逐币测算与最近委托", isExpanded: $showDetails) {
+        Divider()
+        if !legs.isEmpty || status.horizonSeconds != 900 { limits }
+        DisclosureGroup("预算与委托明细", isExpanded: $showDetails) {
           VStack(alignment: .leading, spacing: 10) {
+            if legs.isEmpty && status.horizonSeconds == 900 { limits }
+            if status.horizonSeconds == 900, let note = status.fifteenReview?.summary { Text(note) }
             Text(status.targetSummary(status.budgetChoice, slots: book.limit, targetBps: status.intentPolicy?.rule.targetBps))
             if let detail = book.cashDetail { Text(detail) }
             Text(status.utilization ?? "名义使用率待仓位核实")
@@ -233,11 +238,20 @@
       }.accessibilityIdentifier("demo.portfolio")
     }
 
+    private var limits: some View {
+      LazyVGrid(columns: [GridItem(.adaptive(minimum: 192), alignment: .leading)], alignment: .leading) {
+        budget("名义预占", book.gross, book.grossLimit)
+        budget("保证金预占", book.reservedMargin, book.cashPool ?? book.grossLimit)
+        budget("常规风险", book.riskNormal, book.normalLimit)
+        budget("兜底风险", book.riskBackup, book.backupLimit)
+      }
+    }
+
     private func budget(_ name: String, _ value: String, _ limit: String) -> some View {
       VStack(alignment: .leading, spacing: 3) {
         Text(name + " / 上限").font(.callout).foregroundStyle(.secondary)
-        let pair = Style.decimal(value) + " / " + Style.decimal(limit)
-        Text(pair).lineLimit(1).minimumScaleFactor(0.8).help(pair)
+        let pair = (Double(value).map(Style.money) ?? "—") + " / " + (Double(limit).map(Style.money) ?? "—")
+        Text(pair).lineLimit(1).minimumScaleFactor(0.8).help(value + " / " + limit + " USDT")
           .font(.callout.weight(.medium).monospacedDigit())
         if let used = Double(value), let cap = Double(limit), used.isFinite, cap.isFinite,
           used >= 0, cap > 0 {
@@ -349,34 +363,97 @@
   @MainActor struct FifteenScanSummary: View {
     let status: DemoSessionStatus
 
+    private var outcome: DemoSessionStatus.FifteenOutcome? { status.fifteenOutcome }
+    private var eligible: Int { status.fifteenEligible ?? 0 }
+    private var warm: Int { status.fifteenWarm ?? status.fifteenReady ?? 0 }
+    private var ready: Int { status.fifteenReady ?? 0 }
+    private var headline: String {
+      if status.state != .running { return status.title }
+      if status.pending == true { return "正在核对委托回执" }
+      if status.reviewRequired == true { return "需要复核，暂停新增" }
+      if status.hasPosition == true { return "持仓中 · 持续核对保护" }
+      if let result = outcome, result.predicted > 0 {
+        let reviewing = (result.rechecking ?? 0) > 0 && (status.fifteenQueue ?? 0) > 0
+        if reviewing { return "暂未开仓 · 等待重新核价" }
+        if result.entered == 0 { return "暂未开仓 · 没有符合条件的信号" }
+        if result.price == result.entered { return "暂未开仓 · 价格偏离超过 0.2%" }
+        if result.checked > 0 && result.checked == result.rejected { return "暂未开仓 · 入场复核未通过" }
+        if (status.fifteenQueue ?? 0) > 0 { return "已选出候选 · 等待入场复核" }
+      }
+      if status.fifteenPreview == true { return "等待下一采集时段" }
+      if warm < eligible && status.warmingFifteen == true { return "正在预热 · 已补齐 \(warm) / \(eligible)" }
+      if ready > 0 && (status.fifteenPredicted ?? 0) == 0 { return "行情已就绪 · 等待预测时点" }
+      if warm > 0 && status.warmingFifteen == true { return "历史已齐 · 等待最后一分钟收盘" }
+      return "当前空仓"
+    }
+    private func count(_ name: String, _ value: Int, _ tint: Color) -> some View {
+      VStack(alignment: .leading, spacing: 5) {
+        Text(name).font(.callout).foregroundStyle(.secondary)
+        Text(String(value)).font(.title2.bold().monospacedDigit()).foregroundStyle(tint)
+      }.frame(maxWidth: .infinity, alignment: .leading)
+        .padding(12).background(Style.inset, in: RoundedRectangle(cornerRadius: 10))
+        .accessibilityElement(children: .combine)
+    }
     var body: some View {
-      Panel("900 秒 · 市场扫描", status.fifteenPreview == true ? "仅预览" : "北京时间") {
-        if let plan = status.intentPolicy {
-          Text(plan.allocation + " · " + plan.fingerprint).font(.headline)
+      Panel("15 分钟模拟") {
+        ViewThatFits(in: .horizontal) {
+          HStack(spacing: 16) { title.fixedSize(); Spacer(); countdown.fixedSize() }
+          VStack(alignment: .leading, spacing: 8) { title; countdown }
         }
-        if let at = status.fifteenScannedAt {
-          Text("清单 " + DemoSessionStatus.beijingTime(at) + " · 扫描 \(status.fifteenScanned ?? 0) · 候选 \(status.fifteenEligible ?? 0)")
-            .monospacedDigit()
-          if status.fifteenPreview != true {
-            let count = status.fifteenEligible ?? 0
-            let loaded = status.fifteenLoaded ?? 0
-            let ready = status.fifteenReady ?? 0
-            let warm = status.fifteenWarm ?? ready
-            if status.warmingFifteen == true && count > 0 {
-              ProgressView(value: Double(warm), total: Double(count)).accessibilityLabel("历史预热")
-            }
-            Text("已读到行情 \(loaded) · 其中复用缓存 \(status.fifteenReused ?? 0) · 历史已补齐 \(warm) · 下轮续读 \(status.fifteenDeferred ?? 0)")
-              .font(.callout.monospacedDigit())
-            Text("输入就绪 \(ready) · 缺数 \(status.fifteenFailed ?? 0) · 已预测 \(status.fifteenPredicted ?? 0) · 跳过 \(status.fifteenSkipped ?? 0)")
-              .font(.callout.monospacedDigit())
+        if let result = outcome, result.predicted > 0 {
+          Text("最近一轮 · " + DemoSessionStatus.beijingTime(result.target))
+            .font(.callout).foregroundStyle(.secondary)
+          LazyVGrid(columns: [GridItem(.adaptive(minimum: 117), spacing: 8)], spacing: 8) {
+            count("有效预测", result.predicted, Style.ink)
+            count("信号未达标", result.signal, Style.ink)
+            count("风险筛除", result.tail, Style.amber)
+            if result.unverified > 0 { count("未核实", result.unverified, Style.amber) }
+            if result.other > 0 { count("原仓复评", result.other, Style.violet) }
+            count("开仓候选", result.entered, Style.teal)
+            count("价格超限", result.price, result.price == 0 ? Style.ink : Style.amber)
+          }
+          if result.price > 0 {
+            let code = result.price == 1 && result.entered == 1 ? (result.lastSymbol?.components(separatedBy: "-").first ?? "") : "\(result.price) 个合约"
+            Label(code + " 标记价偏离预测基准超过 0.2%，未提交。" +
+              ((result.rechecking ?? 0) > 0 && (status.fifteenQueue ?? 0) > 0 ? "本轮仍可重新核价。" : ""),
+              systemImage: "shield.lefthalf.filled").font(.callout).foregroundStyle(Style.amber)
           }
         }
-        if status.state == .running, let next = status.nextFifteenAt {
-          Text("下一目标 " + DemoSessionStatus.beijingTime(next)).foregroundStyle(.secondary)
+        if status.warmingFifteen == true && eligible > 0 {
+          HStack {
+            Text(warm == eligible ? "等待末段收盘" : "历史预热")
+            ProgressView(value: Double(warm), total: Double(eligible)).tint(Style.teal)
+            Text("\(warm) / \(eligible)").monospacedDigit()
+          }.font(.callout)
         }
-        Text(status.experimentMessage ?? "正在核对行情").fixedSize(horizontal: false, vertical: true)
-        recent
+        if let text = status.experimentMessage,
+          text != "标记价格偏离预测基准超过二十基点。", text != "标记价格偏离超限，尚未提交，稍后重新核价。",
+          (eligible == 0 && status.warmingFifteen != true) || !text.hasPrefix("已扫描市场") {
+          Text(text).fixedSize(horizontal: false, vertical: true).font(.callout).foregroundStyle(.secondary)
+        }
+        DisclosureGroup("行情、策略与预测详情") {
+          VStack(alignment: .leading, spacing: 8) {
+            if let plan = status.intentPolicy { Text(plan.allocation + " · " + plan.fingerprint) }
+            if let at = status.fifteenScannedAt {
+              Text("清单 " + DemoSessionStatus.beijingTime(at) + " · 扫描 \(status.fifteenScanned ?? 0) · 候选 \(eligible)")
+              Text("已读取 \(status.fifteenLoaded ?? 0) · 缓存 \(status.fifteenReused ?? 0) · 历史已齐 \(warm) · 下轮续读 \(status.fifteenDeferred ?? 0)")
+              Text("输入就绪 \(ready) · 缺数 \(status.fifteenFailed ?? 0) · 预测 \(status.fifteenPredicted ?? 0)")
+            }
+            Text("预测基于匿名公开行情，成交以官方模拟盘回执为准。")
+            recent
+          }.font(.callout.monospacedDigit()).padding(.top, 6)
+        }
       }.accessibilityIdentifier("demo.fifteen.scan")
+    }
+
+    private var title: some View {
+      Label(headline, systemImage: status.hasPosition == true ? "shield" : "waveform.path.ecg")
+        .font(.title3.weight(.semibold)).foregroundStyle(Style.ink)
+    }
+    @ViewBuilder private var countdown: some View {
+      if status.state == .running, let next = status.nextFifteenAt {
+        ScanCountdown(next: next, offset: status.serverOffsetMs ?? 0)
+      }
     }
 
     @ViewBuilder private var recent: some View {

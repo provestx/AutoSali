@@ -280,7 +280,35 @@ def _event(key, at, row):
             ):
                 if safe.get(field):
                     add(title + "（北京时间）", display_time(safe[field]))
-    if kind == "decision":
+    if kind == "forecast":
+        # 只在界面风险流中展示可核对的 900 秒策略意图，不投影成订单或成交。
+        event["kind"] = "risk"
+        intent = row.get("intent") or {}
+        if row.get("predictionKind") != "strategy_intent" or not isinstance(intent, dict):
+            raise Rejected("15 分钟意图记录不完整")
+        label = {"enter": "开仓候选", "skip": "跳过", "hold": "续持候选", "exit": "退出候选"}
+        action = intent.get("action")
+        if (
+            action not in label
+            or intent.get("symbol") != symbol
+            or intent.get("target") != row.get("targetStart")
+        ):
+            raise Rejected("15 分钟意图与预测不符")
+        title = "15 分钟 · " + label[action]
+        detail = {
+            "tail_risk": "超出策略尾部风险上限",
+            "direction_or_cost": "方向、收益或成本条件未满足",
+            "accepted": "待执行层复核，实际成交以回执为准",
+            "requires_vacancy": "等待空席和原仓退出回执",
+        }.get(intent.get("reason"), "详见同笔决策的执行复核")
+        add("适用范围", "原生" if row.get("mode") == "native" else "实验外推")
+        add("目标（北京时间）", display_time(row["targetStart"]))
+        probability = number(row["probabilityUp"])
+        if probability > 1:
+            raise Rejected("概率记录异常")
+        add("上涨概率", f"{probability:.2%}")
+        add("预期收益（基点）", research.amount(row, "expectedReturnBps"))
+    elif kind == "decision":
         event["originAt"] = row.get("signalAt")
         title = (
             "历史复算" if demo_a13.prediction_kind(row, at) == "historical_replay" else "信号判断"
@@ -507,9 +535,21 @@ def _sessions(conn, at):
                 max(id) FILTER (WHERE payload->>'kind'='session') AS state_id,
                 max(id) FILTER (WHERE payload->>'kind'='session' AND payload ? 'model') AS model_id,
                 array_agg(DISTINCT payload->>'source') AS sources,
-                bool_and(COALESCE(payload->>'mode','demo') IN ('demo','okx_demo')
-                    AND COALESCE(payload->>'kind','') IN
-                        ('decision','order','fill','account','risk','error','session','protection')
+                bool_and((
+                    (COALESCE(payload->>'mode','demo') IN ('demo','okx_demo')
+                     AND COALESCE(payload->>'kind','') IN
+                        ('decision','order','fill','account','risk','error','session','protection'))
+                    OR COALESCE((
+                        payload->>'kind'='forecast' AND payload->>'source' IN ('local','fixture')
+                        AND payload->>'horizon_seconds'='900'
+                        AND payload->>'modelDigest' ~ '^[a-f0-9]{64}$'
+                        AND payload->>'instId' ~ '^[A-Z0-9]{1,32}-USDT-SWAP$'
+                        AND ((payload->>'predictionKind' IN ('fifteen_minute','strategy_intent')
+                              AND payload->>'mode'=CASE WHEN payload->>'instId'='BTC-USDT-SWAP'
+                                  THEN 'native' ELSE 'extrapolated' END)
+                          OR (payload->>'predictionKind'='fifteen_minute_label'
+                              AND NOT (payload ? 'mode')))
+                    ), false))
                     AND (payload->>'source'<>'local' OR payload->>'kind' NOT IN ('fill','account'))
                     AND (payload->>'dataSource' IS DISTINCT FROM 'fixture' OR payload->>'source'='fixture')
                     AND (payload->>'source'<>'okx_demo' OR payload->>'kind' IN ('account','order','fill','protection'))
@@ -563,6 +603,8 @@ def _rows(
     kinds = [kind] if kind else list(KINDS)
     if "risk" in kinds:
         kinds.extend(("error", "protection"))
+        if through == 2**63 - 1:
+            kinds.append("forecast")
     cutoff = 2**63 - 1
     if timeline and before != cutoff:
         cursor = conn.execute(
@@ -586,7 +628,8 @@ def _rows(
         WHERE category='demo_events' AND payload->>'sessionId'=%s
           AND payload->>'kind'=ANY(%s) AND id >= %s
           AND (CASE WHEN %s THEN (at_ms,id)<(%s,%s) ELSE id<%s END)
-          AND (NOT %s OR payload->>'kind' IN ('decision','order','fill','protection')
+          AND (payload->>'kind'<>'forecast' OR payload->>'predictionKind'='strategy_intent')
+          AND (NOT %s OR payload->>'kind' IN ('decision','order','fill','protection','forecast')
             OR (payload->>'kind'='risk' AND (
                payload->>'decisionId' IS NOT NULL OR payload->>'predictionKind'='hourly_shadow'
                OR payload->>'predictionKind'='three_minute'
@@ -785,6 +828,10 @@ def observe(conn, req: dict, *, clock=None) -> dict:
                     allowed = (
                         demo_three_strategy.from_fields(latest).positions
                         if "strategySha256" in latest
+                        else latest["intentLimit"]
+                        if latest.get("horizon_seconds") == 900
+                        and type(latest.get("intentLimit")) is int
+                        and 1 <= latest["intentLimit"] <= 5
                         else 3
                     )
                     if held <= symbols and len(symbols) == len(legs) <= limit == allowed:

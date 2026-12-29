@@ -8,7 +8,7 @@ from pathlib import Path
 from autosali.updates.deployment import verify
 from autosali.updates.payload import decode, read, require, sha, trusted, version
 from autosali.updates.replay_contract import LIMIT
-from autosali.updates.targets import DYNAMIC
+from autosali.updates.targets import DYNAMIC, renewal
 
 
 def check(directory, digest, message):
@@ -32,7 +32,7 @@ def check(directory, digest, message):
         and index["filename"] == name
         and index["environment"] == "okx-demo"
         and index["realtime_inference"] is True
-        and index["live_enabled"] is index["execution_enabled"] is index["auto_install"] is False
+        and index["live_enabled"] is index["execution_enabled"] is False
         and index["files"][name] == index["sha256"]
         and index["horizon_seconds"] == 900,
         "发布身份、权限或时效不符",
@@ -52,6 +52,8 @@ def check(directory, digest, message):
         "modelSha256": index["files"][base + ".weights.json"],
         "manifestSha256": index["files"][base + ".manifest.json"],
     }
+    if renewal(index):
+        offer["renewal"] = index["renewal"]
     raw = read(directory / name, LIMIT)
     info = verify(raw, offer, offer["first"])
     require(info["runtime"] != DYNAMIC or index.get("target_policy"), "缺少开放候选契约")

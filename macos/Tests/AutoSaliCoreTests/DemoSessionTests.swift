@@ -119,6 +119,26 @@ final class DemoSessionTests: XCTestCase {
     return try JSONDecoder().decode(DemoSessionStatus.self, from: data).checked()
   }
 
+  func testResidentIsReadOnlyAndOutcomeCountsAreBounded() throws {
+    let digest = String(repeating: "a", count: 64)
+    var data: [String: Any] = ["digest": digest, "phase": "loading", "eligible": 8, "warm": 6, "ready": 3]
+    XCTAssertEqual(try status(["resident":data]).resident?.message, "正在预热行情")
+    data["warm"] = 9
+    XCTAssertThrowsError(try status(["resident":data]))
+    var outcome: [String:Any] = [
+      "target":1796084100000, "predicted":8, "entered":2, "signal":3, "tail":2,
+      "unverified":1, "other":0, "checked":1, "rejected":1, "price":1, "rechecking":1,
+      "lastSymbol":"SOL-USDT-SWAP"]
+    var snapshot: [String:Any] = [
+      "model":DemoSessionStatus.fifteenName, "horizonSeconds":900, "threeMinute":true,
+      "threeContract":DemoSessionStatus.exploreContract, "environment":"demo",
+      "orderAccess":false, "fifteenDigest":digest, "fifteenOutcome":outcome]
+    XCTAssertEqual(try status(snapshot).fifteenOutcome?.predicted, 8)
+    outcome["price"] = 3
+    snapshot["fifteenOutcome"] = outcome
+    XCTAssertThrowsError(try status(snapshot))
+  }
+
   func testAssessmentPreservesRealHorizon() throws {
     XCTAssertEqual(DemoSessionStatus.beijingTime(time), "01-15 16:00:00")
     var point: [String: Any] = [

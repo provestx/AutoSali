@@ -1,5 +1,6 @@
 """部署通道适配器。模型只读行情，策略只读预测与组合，宿主独占登记、核对和授权。"""
 
+import time
 from dataclasses import asdict
 from decimal import Decimal
 from itertools import batched
@@ -117,6 +118,35 @@ def audit(p, generated, reference, receipt):
     }
 
 
+def issued_batch(deployment, items, catalog, clock, target):
+    """本机签发与校准后的交易所时刻可能有毫秒差。不得把实际回读时间写成未来。"""
+    output = deployment.batch(items, catalog)
+    initial = received = clock()
+    # 单个异常时戳不能拖过同批其他候选的截止点。仍须经过逐币完整校验。
+    stamps = [value.get("issued_at_ms") for value in output.values() if isinstance(value, dict)]
+    ahead = [
+        s for s in stamps if type(s) is int and received < s <= received + 250 and s < target - 250
+    ]
+    if ahead:
+        time.sleep((max(ahead) - received) / 1000)
+        received = clock()
+    for item in items:
+        symbol = item["request"]["primary"]["symbol"]
+        try:
+            stamp = output[symbol]["issued_at_ms"]
+            if not (
+                type(stamp) is int
+                and stamp <= initial + 250
+                and initial <= received < target
+                and stamp <= received
+            ):
+                continue
+            p = forecast(deployment, item, output[symbol], catalog["digest"], received)
+        except LOCAL:
+            continue
+        yield p, received
+
+
 class Run:
     def __init__(self, deployment, policy, seats, at, *, mode=None, target_percent=0, home=None):
         self.settings = options(mode, target_percent)
@@ -127,8 +157,11 @@ class Run:
         self.next = self.snapshot.capability.grid.next(at)
         self.round = None
         self.registered = {}
+        self.display = {}
         self.entered = 0
         self.attempts = set()
+        self.reprice = {}
+        self.drift = set()
         self.recent = {}
         self.retry_at = 0
         self.quoted = 0
@@ -155,14 +188,22 @@ class Run:
         self.market.close()
         # 非阻塞暂停可与登记并发，执行开关由适配器立即关停。
 
-    def consume(self, row, at, occupied):
+    def preflight(self, row, at, occupied):
         name = row["instId"]
         require(self.registered.get(name) == row and self.round is not None, INVALID)
         decision = self.round.decisions[name]
-        result = self.round.consume(
+        result = self.round.validate(
             name, decision.intent, at, occupied, verified=True, scope="okx-demo"
         )
         require(result.action == "enter" and result.side == row["side"], INVALID)
+        return result.side
+
+    def consume(self, row, at, occupied):
+        self.preflight(row, at, occupied)
+        name = row["instId"]
+        result = self.round.consume(
+            name, self.round.decisions[name].intent, at, occupied, verified=True, scope="okx-demo"
+        )
         del self.registered[name]
         return result.side
 
@@ -236,8 +277,11 @@ class Run:
         market = self.market
         self.round = Round(self.snapshot, target, market.candidates)
         self.registered = {}
+        self.display = {}
         self.frozen_specs = market.previous.copy()
         self.attempts = set()
+        self.reprice = {}
+        self.drift = set()
         rows = {}
         # 每个候选都参与。先处理原仓，过期不补签。每批受同一模型、时钟、目录约束。
         ready = {
@@ -249,25 +293,30 @@ class Run:
         for group in batched(order, 192):
             if api.account_clock() >= target:
                 break
-            batch = self.deployment.batch([ready[k] for k in group], market.catalog)
-            received = api.account_clock()
+            batch = [ready[k] for k in group]
+            for p, received in issued_batch(
+                self.deployment, batch, market.catalog, api.account_clock, target
+            ):
+                price = ready[p.symbol]["request"]["primary"]["bars"][-1]["close"]
+                point = audit(p, received, price, market.catalog["digest"])
+                rows[p.symbol] = (point, p)
             for name in group:
-                item = ready[name]
-                try:
-                    p = forecast(
-                        self.deployment, item, batch[name], market.catalog["digest"], received
-                    )
-                    point = audit(
-                        p,
-                        max(received, p.issued),
-                        item["request"]["primary"]["bars"][-1]["close"],
-                        market.catalog["digest"],
-                    )
-                    rows[name] = (point, p)
-                except LOCAL:
+                if name not in rows:
                     market.failed[name] = "本币输出、时钟或身份核验失败"
         views = session._view
         views.update(
+            fifteenOutcome={
+                "target": target,
+                "predicted": len(rows),
+                "entered": 0,
+                "signal": 0,
+                "tail": 0,
+                "unverified": 0,
+                "other": 0,
+                "checked": 0,
+                "price": 0,
+                "rejected": 0,
+            },
             fifteenReady=len(ready),
             fifteenPredicted=len(rows),
             fifteenSkipped=market.total - len(rows),
@@ -325,6 +374,18 @@ class Run:
             }
             records.append({**row, "predictionKind": "strategy_intent"})
             self.registered[name] = row
+        self.display = self.registered.copy()
+        outcome = views["fifteenOutcome"]
+        outcome["unverified"] = len(rows) - len(records)
+        for record in records:
+            intent = record["intent"]
+            if intent["action"] == "enter":
+                key = "entered"
+            elif intent["action"] == "skip":
+                key = "tail" if intent["reason"] == "tail_risk" else "signal"
+            else:
+                key = "other"
+            outcome[key] += 1
         if records:
             session._save(*records)
             views = session._view
@@ -351,7 +412,13 @@ class Run:
         risk_book = portfolio.reserve_view(account, book, session._proofs, now)
         if any(v.get("pending") for v in risk_book.values()):
             return
-        names = [s for s in r.ranked() if s not in self.attempts and s not in book]
+        waiting = [s for s in r.ranked() if s not in self.attempts and s not in book]
+        names = sorted(
+            [s for s in waiting if self.reprice.get(s, (0, 0))[0] <= now],
+            key=lambda s: self.reprice.get(s, (0, 0))[1],
+        )
+        if waiting and not names:
+            return
         if not names:
             session._view["fifteenQueue"] = 0
             return
@@ -380,6 +447,24 @@ class Run:
             reason = session._three_entry(account, entry, self, risk_book)
             if reason == review.WAIT_GAIN:
                 self.recent[name] = entry
+            # 只接受委托生成前由报价复核给出的具名错误。任何已消费、在途或未知请求都不再尝试。
+            count = self.reprice.get(name, (0, 0))[1]
+            if (
+                entry.get("priceDrift") is True
+                and name in self.registered
+                and name not in r.consumed
+                and not api._unknown
+                and not session._state.get("pending")
+                and count < 3
+                and session.timeline_ms() + 5000 < r.target + MINUTE
+            ):
+                self.reprice[name] = (session.timeline_ms() + 5000, count + 1)
+                self.attempts.discard(name)
+                reason = "标记价格偏离超限，尚未提交，稍后重新核价。"
+            if entry.get("priceDrift") is True:
+                self.drift.add(name)
+            else:
+                self.drift.discard(name)
             session._save(
                 {
                     "kind": "risk",
@@ -394,8 +479,16 @@ class Run:
                     },
                 }
             )
+            outcome = session._view.get("fifteenOutcome")
+            if outcome and outcome["target"] == r.target:
+                outcome["checked"] += 1
+                outcome["price"] = len(self.drift)
+                outcome["rechecking"] = len(set(self.reprice) - self.attempts)
+                if not entry.get("priority"):
+                    outcome["rejected"] += 1
+                outcome["lastSymbol"] = name
             session._view["experimentStatus"] = reason
-            session._view["fifteenQueue"] = len(names) - 1
+            session._view["fifteenQueue"] = len([s for s in waiting if s not in self.attempts])
             return
 
     def _label(self, session, at):
@@ -497,7 +590,7 @@ class Run:
             fifteenFailed=len(failed),
             warmingFifteen=bool(names - ready - failed) and at < t - 10000,
         )
-        decisions = self.registered if self.round and self.round.target == t else {}
+        decisions = self.display if self.round and self.round.target == t else {}
         results = []
         for name in sorted(names, key=lambda s: (s not in decisions, s not in ready, s))[:256]:
             phase = (
@@ -534,7 +627,9 @@ class Run:
         view["nextFifteenAt"] = t
         if self.round and at >= self.round.target:
             self._entries(session, account, at)
-            if at < self.round.target + MINUTE:
+            if at < self.round.target + MINUTE and (
+                self.round.decisions or session._state.get("pending")
+            ):
                 self._label(session, at)
                 return
         if at < t - 15000:

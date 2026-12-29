@@ -6,7 +6,7 @@ from datetime import UTC, datetime, timedelta
 from .historical import verify
 from .payload import MODEL_FILES, decode, fields, require, sha, trusted, unpack, version
 from .research_replay import BAD, BTC, HEADS, MINUTE, MODEL, _estimate, _vector, finite
-from .targets import DYNAMIC, READERS, ROUTED, SINGLE, validate_routes
+from .targets import DYNAMIC, READERS, RENEWABLE, ROUTED, SINGLE, renewal_contract, validate_routes
 
 LIMIT = 2 * 1024 * 1024
 MAX_ROW = 12 * 1024 * 1024
@@ -209,8 +209,16 @@ def deployment(raw, offer):
     m = docs["manifest.json"]
     v = offer["version"]
     version(v)
+    renewable = offer.get("schema") == RENEWABLE
+    if renewable:
+        require(m["runtime"] == DYNAMIC and offer.get("targetPolicy") is not None, MODE)
+        renewal_contract(offer.get("renewal"))
+        renewal_contract(m.get("renewal"))
+        require(offer["revision"] == m["revision"], MODE)
+    else:
+        require("renewal" not in m and "renewal" not in offer, MODE)
     expected = {
-        "schema": f"provmo.simulation.bcd.v{READERS.get(m['runtime'], 0)}",
+        "schema": f"provmo.simulation.bcd.v{5 if renewable else READERS.get(m['runtime'], 0)}",
         "purpose": "official-demo-prediction-only",
         "environment": "okx-demo",
         "product": "ProvMO",
@@ -233,12 +241,12 @@ def deployment(raw, offer):
         "live_enabled": False,
         "orders_allowed": False,
         "strategy_approval": False,
-        "auto_switch": False,
+        "auto_switch": renewable,
     }
     require(m["runtime"] in READERS, "当前部署需要未审核的推理运行时")
     require(
         offer.get("schema", f"provmo.simulation.bcd.index.v{READERS[m['runtime']]}")
-        == f"provmo.simulation.bcd.index.v{READERS[m['runtime']]}",
+        == f"provmo.simulation.bcd.index.v{5 if renewable else READERS[m['runtime']]}",
         MODE,
     )
     require(all(type(m[k]) is type(value) and m[k] == value for k, value in expected.items()), MODE)

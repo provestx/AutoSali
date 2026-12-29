@@ -10,6 +10,34 @@ ROUTED = "provmo.bcd.targets.v1"
 DYNAMIC = "provmo.bcd.dynamic.v1"
 READERS = {SINGLE: 2, ROUTED: 3, DYNAMIC: 4}
 UNIVERSE = "okx-demo-linear-usdt-swaps"
+RENEWABLE = "provmo.simulation.bcd.index.v5"
+RENEWAL = {
+    "schema": "provmo.weight-renewal.v1",
+    "channel": "okx-demo-900",
+    "activation": "next-uncovered-target",
+    "scope": "observation-and-new-sessions",
+    "running_session": False,
+}
+
+
+def renewal(index):
+    """只有签名的 v5 索引和内包同时声明新时格使用权，才能自动接续。"""
+    approved = index.get("schema") == RENEWABLE
+    require(index["auto_install"] is approved, "索引未按协议声明安装权限")
+    if approved:
+        renewal_contract(index.get("renewal"))
+    else:
+        require("renewal" not in index, "旧格式不得额外申请接续权限")
+    return approved
+
+
+def renewal_contract(value):
+    require(
+        value == RENEWAL and value["running_session"] is False,
+        "权重接续声明不符，拒绝切换运行中会话",
+    )
+
+
 META = (
     "instId",
     "ctType",

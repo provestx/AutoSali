@@ -16,6 +16,7 @@ public final class OperationsAudit: @unchecked Sendable {
     case checkSimulation, installSimulation, rollbackSimulation
     case checkReplay, importReplay, runReplay, revertReplay
     case checkDeployment, installDeployment, revertDeployment, rollbackDeployment
+    case checkModels, storeDeployment, selectDeployment, followDeployment, pinDeployment
     case checkComponents, installComponent, selectComponent, rollbackComponent, withdrawComponent
     case verify, configure, delete, start, monitor, pause, end, unknown
   }

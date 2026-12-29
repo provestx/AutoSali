@@ -194,6 +194,12 @@ def test_btc_demo(pg_db, clock, exchange, simulated, tmp_path):
         assert len(exchange.posts) == 2 and exchange.posts[-1][1]["reduceOnly"], v
         assert not s.tick()["hasPosition"] and len(exchange.posts) == 2
         assert len([r for r in records(pg_db[0]) if r["kind"] == "fill"]) == 2
+        from autosali.control.demo_observe import observe
+
+        timeline = observe(
+            pg_db[0], {"op": "demoObserve", "timeline": True}, clock=lambda: clock[0] + 10000
+        )
+        assert any("15 分钟" in event["title"] for event in timeline["events"])
 
 
 @pytest.mark.parametrize(
@@ -582,3 +588,92 @@ def test_flat_resume_requires_same_review_and_budget(pg_db, clock, venues, tmp_p
         v = s.fifteen_minute(Event(), f.digest, **kwargs)
         assert v["notionalPercent"] == 15 and v["reviewSha256"] == m.DYNAMIC
         assert v["state"] == "running" and not venues.posts
+
+
+def test_clock_gap_requires_a_second_real_read(monkeypatch):
+    f = Frozen()
+    slept = []
+    monkeypatch.setattr(m.time, "sleep", slept.append)
+
+    def turn(*readings):
+        return list(m.issued_batch(f, [item()], {"digest": "c" * 64}, iter(readings).__next__, T))
+
+    issued = T - 4400
+    assert turn(issued - 33, issued)[0][1] == issued
+    assert slept == [0.033]
+    assert not turn(issued - 33, issued - 1)
+    assert not turn(issued - 33, T)
+    assert not turn(issued - 251)
+    assert len(slept) == 3
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize("unfavorable", [1, 4])
+def test_recheck_only_before_order(
+    pg_db, clock, exchange, simulated, tmp_path, monkeypatch, unfavorable
+):
+    from autosali import demo_experiment_risk as risk
+
+    original = risk.proposal
+    batch = simulated.batch
+    simulated.batch = lambda items, catalog: {BTC: batch(items, catalog)[BTC]}
+    calls = []
+
+    def quote(*args, **kwargs):
+        calls.append(clock[0])
+        if len(calls) <= unfavorable:
+            raise risk.PriceDrift("标记价格偏离预测基准超过二十基点。")
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(risk, "proposal", quote)
+    with closing(DemoSession(pg_db[0], KEYS, home=tmp_path)) as session:
+        assert session.connect()["canFifteen"]
+        session.fifteen_minute(
+            Event(), simulated.digest, policy_digest=simulated.policy.digest, seats=1
+        )
+        clock[0] = T - 4200
+        outcome = session.tick()["fifteenOutcome"]
+        assert outcome["predicted"] == outcome["entered"] == 1
+        clock[0] = T + 500
+        view = session.tick()
+        assert view["fifteenOutcome"]["price"] == view["fifteenOutcome"]["rechecking"] == 1
+        assert not exchange.posts and not view["pending"]
+        assert not session._fifteen.round.consumed
+        clock[0] += 4999
+        session.tick()
+        assert len(calls) == 1
+        for i in range(1, 6):
+            clock[0] = T + 500 + 5100 * i
+            view = session.tick()
+        assert len(calls) == min(4, unfavorable + 1)
+        assert len(exchange.posts) == int(unfavorable == 1)
+        assert not view["fifteenOutcome"]["rechecking"]
+        assert view["fifteenOutcome"]["price"] == int(unfavorable == 4)
+        assert bool(session._fifteen.round.consumed) == (unfavorable == 1)
+        if unfavorable == 1:
+            assert view["protection"]["verified"]
+        clock[0] = T + m.MINUTE
+        session.tick()
+        assert len(exchange.posts) == int(unfavorable == 1)
+
+
+def test_direction_counts_exclude_labels_repeated_and_skipped_intent():
+    from autosali.demo_results import Results
+
+    results = Results("isolated")
+    base = {
+        "kind": "forecast",
+        "predictionKind": "fifteen_minute",
+        "instId": BTC,
+        "decisionUp": True,
+        "targetStart": T,
+    }
+    for event in (
+        base,
+        base,
+        dict(base, instId=ETH, decisionUp=False),
+        dict(base, predictionKind="strategy_intent", targetStart=T + m.STEP),
+        dict(base, predictionKind="fifteen_minute_label", targetStart=T + m.STEP),
+    ):
+        results.record(event)
+    assert results.counts["predictedLong"] == results.counts["predictedShort"] == 1

@@ -14,8 +14,9 @@ from .delivery import verified_commit
 from .model_source import API, JSON, SOURCE, ModelSource
 from .payload import decode, fields, read, require, trusted, version
 from .replay_contract import LIMIT, MAX_ROW, MODE
+from .targets import RENEWABLE, renewal
 
-DEPLOYMENT_INDEXES = frozenset(f"provmo.simulation.bcd.index.v{i}" for i in (2, 3, 4))
+DEPLOYMENT_INDEXES = frozenset(f"provmo.simulation.bcd.index.v{i}" for i in (2, 3, 4, 5))
 INCOMPATIBLE = "当前部署需要新的模型运行时，未找到签名指定且可用的兼容版本"
 OPS = {"checkReplay", "importReplay", "runReplay", "revertReplay"}
 ERROR = "历史包复算失败。请核对权重、历史月份、连续分钟线和就绪时间"
@@ -99,9 +100,11 @@ def _release(source, release, deployment, download, options, *, pin=None):
         and 0 < index["bytes"] <= LIMIT
         and index["horizon_seconds"] == 900
         and index["sha256"] == files[name]
-        and index["auto_install"] is index["live_enabled"] is index["execution_enabled"] is False,
+        and index["live_enabled"] is index["execution_enabled"] is False,
         MODE,
     )
+    renewable = renewal(index)
+    require(deployment or not renewable, MODE)
     if deployment:
         require(
             type(index["revision"]) is int
@@ -138,7 +141,7 @@ def _release(source, release, deployment, download, options, *, pin=None):
             pins = re.findall(rf"^{label}: ([0-9a-f]{{64}})$", message, re.MULTILINE)
             require(message.count(label) == len(pins) == 1, "签名提交缺少唯一模拟部署索引摘要")
             trusted(raw_index, pins[0])
-        if index["schema"] == "provmo.simulation.bcd.index.v4":
+        if index["schema"] in ("provmo.simulation.bcd.index.v4", RENEWABLE):
             from .targets import DYNAMIC, validate_routes
 
             validate_routes(
@@ -173,6 +176,8 @@ def _release(source, release, deployment, download, options, *, pin=None):
         SOURCE,
     )
     if deployment:
+        if renewable:
+            offer["renewal"] = index["renewal"]
         if index.get("target_policy"):
             offer["targetPolicy"] = index["target_policy"]
         offer.update(

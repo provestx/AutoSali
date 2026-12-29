@@ -98,6 +98,9 @@
         exports
       }
       .fixedSize(horizontal: false, vertical: true)
+      .onChange(of: status?.resident?.digest) { _, value in
+        if value != desk.info?.deployment?.installed?.digest { desk.refresh() }
+      }
       .onChange(of: desk.info?.deployment?.usable(at: model.now)?.digest, initial: true) { _, digest in
         model.demo.deploymentDigest = digest
       }
@@ -209,7 +212,7 @@
             if let package = desk.info?.deployment?.usable(at: model.now) {
               Text(package.build + " · " + package.coverage)
             } else if status?.resumeExits != true {
-              Label("请在更新中心安装有效的 15 分钟模拟部署。", systemImage: "info.circle")
+              Label("请在更新中心安装并选择有效的 15 分钟模型。", systemImage: "info.circle")
                 .foregroundStyle(Style.amber)
             }
             if let plan = status?.intentPolicy {
@@ -755,7 +758,7 @@
           Spacer()
           Text(version).fontWeight(.medium)
         }
-        Text(model.demo.mode == .fifteen ? "900 秒使用独立的模拟部署和策略。选择时效不会启动会话。" : "一个模型支持 24 小时和 180 秒预测。选择时效不会启动会话。")
+        Text(model.demo.mode == .fifteen ? "15 分钟模型可在后台观察。开启模拟交易须另选兼容策略并确认。" : "一个模型支持 24 小时和 180 秒预测。选择时效不会启动会话。")
           .foregroundStyle(.secondary)
         Button("查看 ProvMO") { model.page = .provmo }
       }

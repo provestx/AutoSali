@@ -421,6 +421,64 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
   public let horizonSeconds, nextFifteenAt: Int?
   public let fifteenDigest: String?
   public let intentPolicy: RunStrategy?
+  public struct FifteenOutcome: Decodable, Equatable, Sendable {
+    public let target, predicted, entered, signal, tail, unverified, other, checked, price, rejected: Int
+    public let rechecking: Int?
+    public let lastSymbol: String?
+    var valid: Bool {
+      target > 0 && target % 900000 == 0
+        && [predicted, entered, signal, tail, unverified, other, checked, price, rejected, rechecking ?? 0].allSatisfy { (0...4096).contains($0) }
+        && entered + signal + tail + unverified + other <= predicted
+        && price <= entered && rejected <= checked && (rechecking ?? 0) <= price
+        && (lastSymbol == nil || lastSymbol?.range(of: #"\A[A-Z0-9]{1,32}-USDT-SWAP\z"#, options: .regularExpression) != nil)
+    }
+  }
+  public struct Resident: Decodable, Equatable, Sendable {
+    public let digest: String?
+    public let phase: String
+    public let target, eligible, warm, ready: Int?
+    public let latest: Batch?
+    public struct Batch: Decodable, Equatable, Sendable {
+      public let target, count: Int
+      public let rows: [Point]
+      public struct Point: Decodable, Equatable, Identifiable, Sendable {
+        public let instId, mode, probability, mean: String
+        public let up: Bool
+        public let issued, received: Int
+        public var id: String { instId }
+      }
+    }
+    public var message: String {
+      switch phase {
+      case "loading": return "正在预热行情"
+      case "session": return "会话优先"
+      case "expired": return "权重已过期"
+      case "invalid": return "行情、时钟或权重待核验"
+      case "complete": return "观察完成"
+      default: return "等待下一时点"
+      }
+    }
+    var valid: Bool {
+      guard ["loading", "waiting", "complete", "session", "expired", "invalid"].contains(phase),
+        [eligible, warm, ready].compactMap({ $0 }).allSatisfy({ (0...4096).contains($0) }),
+        (warm ?? 0) <= (eligible ?? 0), (ready ?? 0) <= (eligible ?? 0),
+        digest == nil || digest?.range(of: #"\A[a-f0-9]{64}\z"#, options: .regularExpression) != nil
+      else { return false }
+      guard let latest else { return true }
+      return latest.target >= 900000 && latest.count >= 0 && latest.rows.count == min(latest.count, 256)
+        && Set(latest.rows.map(\.instId)).count == latest.rows.count
+        && latest.rows.allSatisfy { p in
+          guard let prob = Double(p.probability), let mean = Double(p.mean) else { return false }
+          return (0...1).contains(prob) && abs(mean) <= 10000
+            && p.instId.range(of: #"\A[A-Z0-9]{1,32}-USDT-SWAP\z"#, options: .regularExpression) != nil
+            && p.mode == (p.instId == "BTC-USDT-SWAP" ? "native" : "extrapolated")
+            && p.issued >= latest.target - 5000 && p.issued <= p.received && p.received < latest.target
+        }
+    }
+  }
+  public let resident: Resident?
+  public let fifteenOutcome: FifteenOutcome?
+  public let fifteenQueue: Int?
   public let fifteenScanned, fifteenEligible, fifteenReady, fifteenPredicted, fifteenSkipped: Int?
   public let fifteenScannedAt, fifteenLoaded, fifteenFailed: Int?
   public let fifteenPreview: Bool?
@@ -733,6 +791,8 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
   }
 
   public func checked() throws -> Self {
+    guard resident?.valid != false, fifteenOutcome?.valid != false,
+      fifteenOutcome == nil || horizonSeconds == 900 else { throw ClientError.mismatch }
     func amount(_ value: String) -> Bool {
       value.range(of: #"\A-?[0-9]{1,70}(?:\.[0-9]{1,32})?\z"#, options: .regularExpression) != nil
     }

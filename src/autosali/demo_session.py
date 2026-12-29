@@ -149,6 +149,7 @@ class DemoSession:
         self._research_model = None
         self._lock = RLock()
         self._active = Event()
+        self.public_history = None
         self._binding = None
         self._journal = None
         self._view = _empty()
@@ -847,6 +848,9 @@ class DemoSession:
                     target_percent=target_percent,
                     home=None if binding.fixture else home,
                 )
+                if self.public_history and not binding.fixture:
+                    # 只移交已确认的匿名分钟线和计算状态。清单、资格、报价和策略独立重验。
+                    run.market.series, run.market.pages, run.market.previous = self.public_history
                 if (
                     run.snapshot.capability.digest != digest
                     or run.snapshot.capability.grid.seconds != 900
@@ -1415,6 +1419,12 @@ class DemoSession:
                 "rejected",
             ):
                 raise
+            if (
+                isinstance(exc, DemoError)
+                and getattr(exc, "price_drift", False)
+                and not exc.unknown
+            ):
+                entry["priceDrift"] = True
             if isinstance(exc, DemoError) and str(exc) in market.SAFE_REASONS | {
                 portfolio.NO_CAPACITY,
                 portfolio.UNVERIFIED,
