@@ -3,6 +3,42 @@ import Foundation
 import XCTest
 
 final class ReleaseTests: XCTestCase {
+  func testSimulationUpgradeWithoutStandaloneDailyAndOfflineRollback() throws {
+    let digest = String(repeating: "a", count: 64)
+    let commit = String(repeating: "b", count: 40)
+    let decoder = JSONDecoder()
+    decoder.keyDecodingStrategy = .convertFromSnakeCase
+    func reply(_ fields: String) throws -> UpdateReply {
+      try decoder.decode(UpdateReply.self, from: Data("""
+        {"ok":true,"offer":{"version":"0.2","commit":"\(commit)","bytes":428842,
+        "manifestSha256":"\(digest)","modelSha256":"\(digest)","digest":"\(digest)"},
+        "state":{"software":"0.6.2","events":[],"running":false,"canRevertModel":false,
+        "unifiedBuild":"0.1-unified-r1"\(fields)}}
+        """.utf8))
+    }
+    let old = try reply("")
+    let state = try XCTUnwrap(old.state)
+    let offer = try XCTUnwrap(old.offer)
+    XCTAssertNil(state.model)
+    XCTAssertTrue(state.unifiedReady)
+    XCTAssertEqual(state.installedModel, "0.1")
+    XCTAssertTrue(offer.canInstallSimulation(on: state))
+    var request = UpdateRequest(op: "installSimulation", channel: .model)
+    request.confirmed = true
+    request.offer = offer
+    let encoded = try JSONEncoder().encode(request)
+    let object = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+    XCTAssertEqual(Set(object.keys), ["confirmed", "channel", "op", "offer"])
+    XCTAssertEqual((object["offer"] as? [String: Any])?["digest"] as? String, digest)
+    let updated = try XCTUnwrap(reply(#","simulationBuild":"0.2-simulation-r1""#).state)
+    XCTAssertTrue(updated.simulationReady)
+    XCTAssertEqual(updated.installedModel, "0.2")
+    XCTAssertFalse(offer.canInstallSimulation(on: updated))
+    let damaged = try XCTUnwrap(reply(#","simulationDamaged":true"#).state)
+    XCTAssertEqual(damaged.installedModel, "0.1")
+    XCTAssertTrue(offer.canInstallSimulation(on: damaged))
+  }
+
   func testOnlyConfirmedPreparedSoftwareCanChainIntoActivation() throws {
     func result(_ version: String, enabled: Bool = true, ok: Bool = true) throws -> UpdateReply {
       let payload = Data("""

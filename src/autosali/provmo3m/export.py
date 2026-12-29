@@ -395,6 +395,7 @@ def save(home, day, dest):
                     "unobserved",
                     "distinctTargets",
                     "pairedInputs",
+                    "challengerPairs",
                 )
             },
             "revision": revision,

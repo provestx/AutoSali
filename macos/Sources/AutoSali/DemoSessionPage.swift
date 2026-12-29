@@ -211,7 +211,8 @@
 
     @ViewBuilder private var experimentModel: some View {
       if desk.info?.unifiedReady == true {
-        Label("ProvMO 0.1 已核验 · 切换时效无需下载", systemImage: "checkmark.seal.fill")
+        Label(desk.info?.simulationReady == true
+          ? "ProvMO 0.1 双周期 · 0.2 仅做 BTC 研究对照" : "ProvMO 0.1 已核验 · 切换时效无需下载", systemImage: "checkmark.seal.fill")
           .foregroundStyle(Style.teal)
       } else {
         HStack {
