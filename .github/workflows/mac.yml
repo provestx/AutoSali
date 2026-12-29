@@ -1,0 +1,39 @@
+name: AutoSali 0.6.2 macOS check
+on:
+  push:
+    branches: [ "build/upgrade-061-to-062-check-5a05827d8" ]
+permissions:
+  contents: read
+jobs:
+  mac:
+    runs-on: macos-15
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 5a05827d81a1eeade51062fb5bbae92a9c2492e8
+          persist-credentials: false
+      - name: 核对目标版本
+        run: test "$(git rev-parse HEAD)" = "5a05827d81a1eeade51062fb5bbae92a9c2492e8"
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+      - name: 使用 0.6.1 的原构建工具验证更新
+        run: |
+          git fetch --no-tags --depth=1 https://github.com/provestx/AutoSali.git 86d543369823ec13e2a3d780346b15671b3e8b3e
+          git worktree add --detach "$RUNNER_TEMP/old" 86d543369823ec13e2a3d780346b15671b3e8b3e
+          export OLD_APP="$RUNNER_TEMP/old"
+          PYTHONPATH="$OLD_APP/src" python3 - <<'PY'
+          import os
+          from pathlib import Path
+          from autosali.updates.runtime import verify_build_inputs
+          old = Path(os.environ['OLD_APP'])
+          verify_build_inputs(old,Path.cwd())
+          print('0.6.1 原构建条件核对成功')
+          PY
+          cd macos
+          /bin/bash "$OLD_APP/macos/Scripts/build-mac.sh" --prepare
+          codesign --verify --strict .build/pack.*/AutoSali.app
+          test -s .build/pack.*/AutoSali.app/Contents/Resources/AutoSali.png
+          swift build -c debug --product AutoSali -Xswiftc -DAUTOSALI_MAC_CHECK
+
