@@ -90,7 +90,7 @@
             Divider()
             Text("网格标签　成熟 \(c.mature)　待定 \(c.pending)　缺失 \(c.missing)")
             Text("跳过 \(c.skipped)　失败 \(c.failed)　缺回执 \(c.unsealed)　时钟异常 \(c.invalidClock)")
-            Text("未观测 \(c.unobserved)　F15 输入配齐 \(c.pairedInputs) 组，未执行候选推理。")
+            Text("未观测 \(c.unobserved)　F15 输入配齐 \(c.pairedInputs) 组，0.2 按时且已成熟的对照 \(c.challengerPairs ?? 0) 组。")
               .foregroundStyle(.secondary)
           } else {
             Text("该日尚无新版计划记录。启动评估和旧版预测单独保留。")

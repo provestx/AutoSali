@@ -13,6 +13,16 @@ public struct Offer: Codable, Sendable {
     Self.numbers(current).lexicographicallyPrecedes(Self.numbers(version))
   }
 
+  public func canInstallSimulation(on state: UpdateStatus) -> Bool {
+    guard !state.simulationReady, version == "0.2", commit.count == 40,
+      let digest, digest.count == 64, (bytes ?? 0) > 0,
+      manifestSha256?.count == 64, modelSha256?.count == 64
+    else { return false }
+    return [commit, digest, manifestSha256 ?? "", modelSha256 ?? ""].allSatisfy { value in
+      value.allSatisfy { "0123456789abcdef".contains($0) }
+    }
+  }
+
   /// 仅在后台已核实发布信息且确有可安装版本时弹出一次确认。
   public func canInstall(_ channel: Channel, on state: UpdateStatus) -> Bool {
     guard let digest, digest.count == 64,
@@ -50,6 +60,16 @@ public struct UpdateStatus: Decodable, Sendable {
   public let software: String
   public let installed, installedPath, previousSoftware, modelPath: String?
   public let softwareSummary: String?
+  public let simulationBuild: String?
+  public let simulationDamaged: Bool?
+  public var simulationReady: Bool {
+    unifiedReady && simulationBuild == "0.2-simulation-r1" && simulationDamaged != true
+  }
+  public var installedModel: String {
+    if simulationReady { return "0.2" }
+    if unifiedReady { return "0.1" }
+    return "未安装"
+  }
   public let unifiedBuild: String?
   public let unifiedDamaged: Bool?
   public var unifiedReady: Bool { unifiedBuild == "0.1-unified-r1" && unifiedDamaged != true }
@@ -117,7 +137,9 @@ public struct UpdateClient: Sendable {
       var environment = ProcessInfo.processInfo.environment.filter {
         ["USER", "LOGNAME", "HOME", "TMPDIR", "LANG", "XDG_RUNTIME_DIR"].contains($0.key)
       }
-      if request.op == "check" || (request.op == "install" && request.file == nil) {
+      if ["check", "checkSimulation", "installSimulation"].contains(request.op)
+        || (request.op == "install" && request.file == nil)
+      {
         let network = ["HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR"]
         for (key, value) in ProcessInfo.processInfo.environment
         where network.contains(key.uppercased()) {
