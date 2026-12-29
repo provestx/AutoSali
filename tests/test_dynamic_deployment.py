@@ -189,3 +189,17 @@ def test_references_are_not_required_to_occupy_trading_pool():
     doc["data"].append(rows[1])
     with pytest.raises(Rejected):
         catalog(refs, target)
+
+
+def test_each_market_bar_requires_real_contract_units():
+    from types import SimpleNamespace
+
+    from autosali.demo_target_market import market_rows
+
+    rows = [[str(T - MINUTE), "2", "3", "1", "2", "4", "0.04", "0.08", "1"]]
+    feed = SimpleNamespace(account_clock=lambda: T, _get=lambda *_: rows)
+    spec = {"instId": BTC, "ctVal": "0.01", "tickSz": "1", "lotSz": "1"}
+    assert market_rows(feed, BTC, T, 1, spec)[0]["volume"] == 4
+    for fault in [{"instId": ETH}, {"ctVal": "1"}, {"tickSz": "2"}, {"lotSz": "3"}]:
+        with pytest.raises(Rejected):
+            market_rows(feed, BTC, T, 1, spec | fault)

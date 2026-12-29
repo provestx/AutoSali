@@ -17,7 +17,7 @@ BAD = "目标合约规格、公开行情或时间未核实"
 OHLCV = ("open", "high", "low", "close", "volume")
 
 
-def market_rows(features, symbol, end, count):
+def market_rows(features, symbol, end, count, spec=None):
     require(0 < count <= 300, BAD)
     rows = features._get(
         Endpoint.CANDLES,
@@ -32,6 +32,15 @@ def market_rows(features, symbol, end, count):
         o, h, low, c = [number(x, positive=True) for x in r[1:5]]
         v = number(r[5])
         require(v > 0 or (symbol != BTC and v == 0 and o == h == low == c), BAD)
+        if spec is not None:
+            # OKX 永续量为张，基础币量是张数乘面值。所有价格和数量使用行情市场网格。
+            require(
+                spec["instId"] == symbol
+                and v * Decimal(spec["ctVal"]) == number(r[6])
+                and v % Decimal(spec["lotSz"]) == 0
+                and all(x % Decimal(spec["tickSz"]) == 0 for x in (o, h, low, c)),
+                BAD,
+            )
         require(low <= min(o, c) and h >= max(o, c), BAD)
         values = dict(zip(OHLCV, (o, h, low, c, v), strict=True))
         result.append(
@@ -228,7 +237,7 @@ class Market:
                 for name, n in ((BTC, 37), (ETH, 31)):
                     if name not in refs:
                         try:
-                            refs[name] = market_rows(features, name, end, n)
+                            refs[name] = market_rows(features, name, end, n, self.previous[name][1])
                         except (ValueError, ArithmeticError, OSError):
                             pass
             name = queue.popleft()
@@ -238,7 +247,13 @@ class Market:
             if series.next_open < last:
                 count = min(300, (last - series.next_open) // MINUTE)
                 try:
-                    rows = market_rows(features, name, series.next_open + count * MINUTE, count)
+                    rows = market_rows(
+                        features,
+                        name,
+                        series.next_open + count * MINUTE,
+                        count,
+                        self.previous[name][1],
+                    )
                     series.extend(name, rows)
                 except (ValueError, ArithmeticError, OSError):
                     self.failed[name] = "目标分钟线缺失或未确认"

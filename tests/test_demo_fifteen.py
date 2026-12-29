@@ -149,7 +149,7 @@ def install(exchange, monkeypatch, clock, tmp_path):
         mark = "100" if req.url.params["instId"] == BTC else "100.01"
         return response(
             [
-                [str(t - (i + 1) * 60000), "100", "101", "99", mark, "1", "1", "100", "1"]
+                [str(t - (i + 1) * 60000), "100", "101", "99", mark, "1", "0.01", "1", "1"]
                 for i in range(int(req.url.params["limit"]))
             ]
         )
