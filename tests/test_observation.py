@@ -20,6 +20,7 @@ from autosali.updates.payload import sha
 
 journal = clock_journal
 END = T + 900_000
+AS_OF = T - 5000
 
 
 def snapshot(obj):
@@ -134,14 +135,14 @@ def test_900_prediction_matures_only_on_its_own_clock_and_restores(journal):
     tape.component = snapshot(multi_package())
     db = tape.db
     seed(tape)
-    issue(tape, recorder, current)
+    issue(tape, recorder, current, AS_OF + 1)
     assert db.execute(
         "SELECT session_id,horizon_seconds,available_at_ms FROM component_session"
-    ).fetchall() == [(tape.sid, 900, CUT + 1)]
+    ).fetchall() == [(tape.sid, 900, AS_OF + 1)]
     assert db.execute(
         "SELECT horizon_seconds,target_start_ms,target_end_ms,cutoff_ms,available_at_ms FROM component_prediction WHERE symbol=?",
         (BTC,),
-    ).fetchall() == [(900, T, END, CUT, CUT + 1)]
+    ).fetchall() == [(900, T, END, AS_OF, AS_OF + 1)]
     mature(tape, current)
     assert any(r["status"] == "mature" and r["targetEndMs"] == T + STEP for r in rows(db, "label"))
     assert not labels(db)
@@ -153,6 +154,15 @@ def test_900_prediction_matures_only_on_its_own_clock_and_restores(journal):
     with db:
         restarted.settle()
     assert not labels(db)
+    with db:
+        restarted.bars(
+            BTC,
+            PUBLIC,
+            [minute(T + i * MINUTE) for i in range(14)],
+            clock(END - 5),
+            clock(END - 1),
+            "fixture",
+        )
     current[0] = END + 5
     endpoint(restarted, current, "105", 1)
     assert not labels(db)  # 行情尚差 1 纳秒，禁止提前使用
@@ -171,7 +181,7 @@ def test_new_grid_independent_of_legacy_scores_and_late_data(journal):
     tape.component = snapshot(multi_package(periods=(900,)))
     tape.model = None
     seed(tape)
-    schedule = issue(tape, recorder, current)
+    schedule = issue(tape, recorder, current, AS_OF + 1)
     assert not rows(tape.db, "prediction")
     assert tape.db.execute("SELECT count(*) FROM component_prediction").fetchone() == (2,)
     current[0] += STEP
@@ -207,7 +217,7 @@ def test_offline_observe_entry_and_read_only_results(journal, tmp_path, monkeypa
         assert home == tmp_path and legacy is None and observation == model
         tape.component = observation
         seed(tape)
-        current[0] = CUT + 1
+        current[0] = AS_OF + 1
         ObservationSchedule(CUT - 10, standalone=True).issue(tape, recorder, current[0])
         assert not rows(tape.db, "prediction")
         assert not rows(tape.db, "sample")
@@ -237,7 +247,7 @@ def test_unsealed_and_late_observations_never_get_labels(journal):
     tape, recorder, current = journal
     tape.component = snapshot(multi_package())
     seed(tape)
-    current[0] = CUT + 1
+    current[0] = AS_OF + 1
 
     def delay(statement):
         if statement == "COMMIT":
@@ -262,3 +272,67 @@ def test_offline_180_and_900_clocks_are_independent(journal):
     assert labels(tape.db) == [(tape.sid, 180, T, T + STEP, 1, "mature", T + STEP + 500, 0)]
     assert not rows(tape.db, "prediction")
     assert not rows(tape.db, "label")
+
+
+def test_common_calendar_and_independent_cutoffs(journal):
+    from autosali.provmo3m.observation import next_target
+
+    start = T - 1
+    times = []
+    for _ in range(96):
+        start = next_target(start, 900)
+        times.append(start)
+    assert times[:-1] == [T + i * 900000 for i in range(95)]
+    assert times[-1] == T + 86400000
+    assert next_target(T + 84600000, 180) == T + 84600000 + 180000
+    tape, recorder, current = journal
+    tape.component = snapshot(multi_package())
+    seed(tape)
+    schedule = issue(*journal)
+    assert not tape.db.execute("SELECT 1 FROM component_prediction").fetchall()
+    current[0] = AS_OF
+    schedule.issue(tape, recorder, current[0])
+    assert tape.db.execute("SELECT DISTINCT cutoff_ms FROM component_prediction").fetchall() == [
+        (AS_OF,)
+    ]
+
+
+def test_interior_gap_and_late_bar_revision(journal):
+    tape, recorder, current = journal
+    tape.component = snapshot(multi_package())
+    seed(tape)
+    issue(tape, recorder, current, AS_OF + 1)
+    current[0] = END + 10
+    with tape.db:
+        tape.bars(
+            BTC,
+            PUBLIC,
+            [minute(T + i * MINUTE) for i in range(-1, 15) if i != 8],
+            clock(END + 2),
+            clock(END + 4),
+            "fixture",
+        )
+        tape.settle()
+    assert not labels(tape.db)
+    current[0] = END + 120001
+    with tape.db:
+        tape.settle()
+    assert labels(tape.db)[0][5] == "missing"
+    with tape.db:
+        tape.bars(
+            BTC,
+            PUBLIC,
+            [minute(T + 8 * MINUTE)],
+            clock(current[0] - 1),
+            clock(current[0]),
+            "fixture",
+        )
+    assert [x[5] for x in labels(tape.db)] == ["missing", "mature"]
+    paths = [
+        json.loads(x[0])
+        for x in tape.db.execute(
+            "SELECT bar_ids FROM component_path WHERE prediction_id IN (SELECT prediction_id FROM component_prediction WHERE symbol=?) ORDER BY revision",
+            (BTC,),
+        )
+    ]
+    assert [len(x) for x in paths] == [16, 16] and paths[0][9] is None and all(paths[1])

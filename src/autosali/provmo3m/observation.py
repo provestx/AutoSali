@@ -3,7 +3,7 @@
 import hashlib
 from decimal import Decimal
 
-from . import MINUTE, NS, SWAPS, encode
+from . import DAY, MINUTE, NS, SWAPS, encode
 from .evidence import outcome, uid
 from .schedule import LEAD
 
@@ -29,6 +29,9 @@ def prepare(db):
     CREATE INDEX IF NOT EXISTS component_pending_due ON component_pending(source,due);
     CREATE INDEX IF NOT EXISTS component_due ON component_prediction(source,target_end_ms);
     CREATE INDEX IF NOT EXISTS component_start ON component_prediction(source,target_start_ms);
+    CREATE TABLE IF NOT EXISTS component_path(
+      prediction_id TEXT NOT NULL, revision INTEGER NOT NULL, bar_ids BLOB NOT NULL,
+      PRIMARY KEY(prediction_id,revision));
     CREATE TABLE IF NOT EXISTS component_label(
       prediction_id TEXT NOT NULL, session_id TEXT NOT NULL, horizon_seconds INTEGER NOT NULL,
       target_start_ms INTEGER NOT NULL, target_end_ms INTEGER NOT NULL,
@@ -47,6 +50,15 @@ def bind(tape):
     )
 
 
+def next_target(after, horizon):
+    step = horizon * 1000
+    target = (after // step + 1) * step
+    # 15 分钟共同日历每天 95 格，末格起点 23:30 UTC。
+    if horizon == 900 and target % DAY > DAY - 30 * MINUTE:
+        return target + step
+    return target
+
+
 class ObservationSchedule:
     """独立 UTC 网格。3 分钟旧头沿用同一观察样本，其他头不依赖其成功与否。"""
 
@@ -59,14 +71,13 @@ class ObservationSchedule:
         model = tape.component
         if model is None or (model.observation == 180 and not self.standalone):
             return
-        step = model.observation * 1000
         if self.target is None:
-            self.target = (self.started // step + 1) * step
+            self.target = next_target(self.started, model.observation)
         t = self.target
-        cutoff = t - LEAD
+        cutoff = t - (5000 if model.observation == 900 else LEAD)
         if at < cutoff:
             return
-        self.target = (max(at, t) // step + 1) * step
+        self.target = next_target(max(at, t), model.observation)
         with tape.batch():
             if self.started > cutoff or at >= t or recorder.clock_failure(cutoff):
                 tape.health(
@@ -129,15 +140,17 @@ def seal(tape, row, generated_mono, confirmed, mono):
 
 
 def settle(tape, *, changed=None):
-    """只使用目标两端已确认、且在当前时刻已可用的收盘价。修订另记，旧预测永不重算。"""
+    """900 秒要求路径全部确认。旧时效仍按原端点口径，修订另记。"""
     at = tape.clock()
     where = """p.prediction_id IN
         (SELECT prediction_id FROM component_pending WHERE source=? AND due<=?)"""
     values = (tape.source, at)
     if changed:
         symbol, boundary = changed
-        where = "p.symbol=? AND (p.target_start_ms=? OR p.target_end_ms=?) AND p.target_end_ms<=?"
-        values = (symbol, boundary, boundary, at)
+        where = """p.symbol=? AND p.target_start_ms BETWEEN ? AND ?
+        AND p.target_end_ms BETWEEN ? AND ?
+        AND (p.horizon_seconds=900 OR p.target_start_ms=? OR p.target_end_ms=?)"""
+        values = (symbol, boundary - 900000, boundary, boundary, at, boundary, boundary)
     query = (
         """SELECT p.prediction_id,p.session_id,p.symbol,p.horizon_seconds,
             p.target_start_ms,p.target_end_ms,l.revision,l.status,l.start_id,l.end_id,l.available_at_ms
@@ -152,15 +165,33 @@ def settle(tape, *, changed=None):
     ).fetchall():
         if last and last > at:
             continue
-        a, b = (tape.public_bar(sym, tape.source, k - MINUTE, at) for k in (start, end))
+        boundaries = range(start, end + 1, MINUTE) if h == 900 else (start, end)
+        bars = [tape.public_bar(sym, tape.source, k - MINUTE, at) for k in boundaries]
+        a, b = bars[0], bars[-1]
         ids = (a and a["barId"], b and b["barId"])
-        valid = all(bar and Decimal(bar["volume"]) > 0 for bar in (a, b))
+        path = encode([bar and bar["barId"] for bar in bars])
+        valid = all(
+            bar and Decimal(bar["volume"]) > 0 and Decimal(bar["close"]) > 0 for bar in bars
+        )
         if not valid and prior != "mature" and at < end + 2 * MINUTE:
             continue
         status = "mature" if valid else "missing"
-        if ids == (old_a, old_b) and status == prior:
+        if (
+            ids == (old_a, old_b)
+            and status == prior
+            and (
+                h != 900
+                or tape.db.execute(
+                    "SELECT bar_ids FROM component_path WHERE prediction_id=? AND revision=?",
+                    (pid, rev),
+                ).fetchone()
+                == (path,)
+            )
+        ):
             continue
         tape.db.execute("DELETE FROM component_pending WHERE prediction_id=?", (pid,))
+        if h == 900:
+            tape.db.execute("INSERT INTO component_path VALUES(?,?,?)", (pid, (rev or 0) + 1, path))
         prices = (a and a["close"], b and b["close"])
         result = outcome(*prices) if valid else {}
         tape.db.execute(
