@@ -234,6 +234,9 @@ def venues(market, exchange, clock, monkeypatch, tmp_path, request):
 @pytest.mark.parametrize("policy", strategy.REVIEWS)
 async def test_finder_portfolio(pg_db, venues, clock, monkeypatch, tmp_path, keychain, policy):
     if policy == strategy.COST_REVIEW:
+        # 先按原入口核验私有包。成本情景的合成信号不能替代安装器的已知向量。
+        verified = three.load(tmp_path)
+        monkeypatch.setattr(three, "load", lambda _: verified)
         monkeypatch.setattr(
             three, "score", lambda m, t, c, v: (0.4, -45.0) if c[0] == "99.5" else (0.6, 45.0)
         )
@@ -597,7 +600,11 @@ def test_unknown_pending_never_auto_resume(pg_db, venues, tmp_path):
 
 @pytest.fixture
 def catalog(tmp_path, monkeypatch, historical_strategy_client):
+    # 目录测试始终使用合成模型。启用仓外安装夹具时也不能把空字典交给真实评分器。
     monkeypatch.setattr(three, "load", lambda home: {})
+    monkeypatch.setattr(
+        three, "score", lambda m, t, c, v: (0.42, -0.1) if c[0] == "99.5" else (0.60, 0.7)
+    )
     import test_strategy_library as lib
 
     store = lib.StrategyLibrary(tmp_path)
