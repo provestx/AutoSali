@@ -83,11 +83,13 @@ class ModelGit:
         self.calls = []
         files, message = catalog("model", models, revision)
         self.files = files
+        self.archived = None
         self.tree = {}
         self.blobs = {}
         tree = self.build({"releases": {"components-v1": files}})
         self.record = copy.deepcopy(lib.GitHub().record)
         self.record["name"] = "main"
+        self.record["commit"]["sha"] = f"{revision:040x}"
         commit = self.record["commit"]["commit"]
         commit.update(message=message, tree={"sha": tree})
 
@@ -116,7 +118,10 @@ class ModelGit:
     def read(self, host, path, accept, limit, **kwargs):
         assert host == API
         self.calls.append(path)
-        if path.startswith("/git/blobs/"):
+        if path.startswith("/contents/releases/components-v1/catalog.json?ref="):
+            assert accept == RAW and path.endswith(f"?ref={1:040x}")
+            raw = self.archived or b"!"
+        elif path.startswith("/git/blobs/"):
             assert accept == RAW
             raw = self.blobs[path.split("/")[-1]]
         else:
@@ -288,6 +293,8 @@ def test_model_rejects_invalid_pure_data(fault):
 
 def strategy_git(monkeypatch, *rules, revision=1):
     git = lib.GitHub()
+    if rules:
+        git.record["commit"]["sha"] = f"{revision + 1:040x}"
     exit_channel(git)
     if rules:
         files, message = catalog("strategy", [asdict(rule) for rule in rules], revision)
@@ -424,8 +431,10 @@ def test_publisher_builds_only_pinned_data(tmp_path, kind):
 
     one = asdict(RULE) if kind == "strategy" else package()
     two = asdict(replace(RULE, version="8.7.2")) if kind == "strategy" else package("9.0.0")
-    old, _ = generate("one", one)
-    new, index = generate("two", two, "--previous", old)
+    old, first = generate("one", one)
+    with pytest.raises(subprocess.CalledProcessError):
+        generate("untrusted", two, "--previous", old, "--previous-sha256", "0" * 64)
+    new, index = generate("two", two, "--previous", old, "--previous-sha256", sha(encode(first)))
     assert index["revision"] == 2 and len(index["entries"]) == 2
     for entry in index["entries"]:
         protocol.verify((new / (entry["digest"] + ".json")).read_bytes(), entry, kind)
@@ -715,3 +724,48 @@ def test_reject_invalid_extension(fault):
     files, _ = catalog("model", [obj])
     with pytest.raises(Rejected):
         protocol.verify(encode(obj), decode(files["catalog.json"])["entries"][0], "model")
+
+
+def test_corrupt_local_index_recovers_only_by_original_commit_and_digest(tmp_path, monkeypatch):
+    one = package()
+    old = ModelGit(one)
+    old.attach(monkeypatch)
+    manager = Manager(tmp_path, tmp_path)
+    manager.execute(CHECK)
+    key = sha(encode(one))
+    for op in ("install", "select"):
+        manager.execute(command(manager.report(), key, op))
+    previous = manager.state["modelCatalog"]
+    (model_library.folder(tmp_path) / (previous["digest"] + ".index")).write_bytes(b"!")
+    new = ModelGit(one, extended_package(), revision=2)
+    new.attach(monkeypatch)
+    new.archived = new.files["catalog.json"]
+    with pytest.raises(Rejected):
+        manager.execute(CHECK)
+    assert manager.state["modelCatalog"] == previous
+    new.archived = old.files["catalog.json"]
+    manager.execute(CHECK)
+    assert (
+        manager.report()["components"]["revision"] == 2
+        and model_library.active(tmp_path) == snapshot()
+    )
+
+
+def test_parameters_survive_app_version_without_widening_legacy(tmp_path, monkeypatch):
+    from autosali.strategies import library as storage
+    from autosali.strategies import portfolio
+
+    strategy_git(monkeypatch, RULE)
+    library = lib.StrategyLibrary(tmp_path)
+    state = library.execute({"op": "check"})
+    state = library.execute(lib.action("install", state, RULE))
+    state = library.execute(lib.action("select", state, RULE))
+    monkeypatch.setattr(storage, "APP", "1.5.0")
+    monkeypatch.setattr(portfolio, "APP", "1.5.0")
+    state = library.execute({"op": "status"})
+    by_digest = {row["digest"]: row for row in state["rows"]}
+    assert by_digest[RULE.digest]["compatible"]
+    assert not any(by_digest[r.digest]["compatible"] for r in (*CURRENT, *PREVIOUS))
+    assert library.freeze(identity=FrozenStrategy(RULE, 2).identity, **lib.GATE).rule == RULE
+    with pytest.raises(Rejected):
+        library.execute(lib.action("install", state, CURRENT[1]))

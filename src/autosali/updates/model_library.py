@@ -37,15 +37,20 @@ def folder(home):
     return private(private(home / "updates") / "components-v1")
 
 
-def _catalog(home, state):
+def _catalog(home, state, *, recovery=None):
     ref = state.get("modelCatalog")
     if not ref:
         return None
     fields(ref, "digest", "commit")
     matches(ref["digest"], "[0-9a-f]{64}")
     matches(ref["commit"], "[0-9a-f]{40}")
-    raw = read(folder(home) / (ref["digest"] + ".index"), components.LIMIT)
-    return components.signed_index(raw, ref["digest"], "model")
+    try:
+        raw = read(folder(home) / (ref["digest"] + ".index"), components.LIMIT)
+        return components.signed_index(raw, ref["digest"], "model")
+    except (OSError, ValueError, TypeError, KeyError, RecursionError):
+        if recovery is None:
+            raise
+        return recovery.archived_catalog(ref)
 
 
 def _entries(home, state):
@@ -129,9 +134,11 @@ def report(home, state):
                 "horizons": [86400, 180],
             }
         )
-    issue = None
+    issue = revision = None
     try:
-        entries = _entries(home, state)
+        index = _catalog(home, state)
+        revision = index["revision"] if index else None
+        entries = components.catalog(index, "model") if index else {}
         packages = state.get("modelPackages", {})
         require(type(packages) is dict and packages.keys() <= entries.keys(), DAMAGED)
         for commit in packages.values():
@@ -157,6 +164,8 @@ def report(home, state):
                     "reason": reason,
                     "horizons": [] if reason else [h["horizonSeconds"] for h in m["heads"]],
                     "runtime": None if reason else m["runtime"],
+                    "minProtocol": None if reason else m["minProtocol"],
+                    "beforeProtocol": None if reason else m["beforeProtocol"],
                     "lookbacks": [] if reason else [h["lookback"] for h in m["heads"]],
                     "inputs": [] if reason else [h["inputs"] for h in m["heads"]],
                     "outputs": [] if reason else [h["outputs"] for h in m["heads"]],
@@ -174,6 +183,7 @@ def report(home, state):
         "rows": rows,
         "issue": issue,
         "protocol": components.PROTOCOL,
+        "revision": revision,
     }
 
 
@@ -183,7 +193,8 @@ def execute(manager, request):
     if op == "checkComponents":
         require(set(request) <= {"channel", "op", "confirmed"})
         manager.progress("核对 ProvMO 签名主线、组件目录和读取能力")
-        result = ModelSource().component_catalog()
+        source = ModelSource()
+        result = source.component_catalog()
         if result is None:
             require(not state.get("modelCatalog"), components.CHANGED)
             return simulation.check_update(manager)
@@ -192,7 +203,7 @@ def execute(manager, request):
         if state.get("modelCatalog") and state["modelCatalog"].get("digest") == ref["digest"]:
             old = index
         else:
-            old = _catalog(home, state)
+            old = _catalog(home, state, recovery=source)
         entries = components.advance(old, index, "model")
         _publish(home, ref["digest"] + ".index", encode(index))
         count = sum(not components.reason("model", e["manifest"]) for e in entries.values())
@@ -239,6 +250,7 @@ def execute(manager, request):
         before = current(state)
         require(before != key, components.CHANGED)
         if key in (unified.PACKAGE, simulation.PACKAGE):
+            require(state.get("model") in (None, unified.PIN), "请先核对本机 Daily 版本")
             _legacy(home, key)
             values = {
                 "unified": unified.PACKAGE,

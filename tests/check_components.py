@@ -38,6 +38,8 @@ def fixture(channel):
         if rev == "offline":
             patch.setattr(ModelSource, "_read", offline)
             patch.setattr("autosali.strategies.source._get", offline)
+        elif rev == "legacy" and channel == "strategies":
+            strategy_git(patch)
         elif rev == "legacy":
             folders = json.loads((root / "legacy.json").read_bytes())
             git = ModelGit()

@@ -278,6 +278,14 @@ class ModelSource:
         index = components.signed_index(raw, pin, "model")
         return {"digest": pin, "commit": commit}, index
 
+    def archived_catalog(self, ref):
+        """仅从上次已核验的固定提交恢复同摘要的目录，供新旧版本逐项比对。"""
+        from . import components
+
+        path = f"/contents/{components.ROOT['model']}/catalog.json?ref={ref['commit']}"
+        raw = self._read(API, path, RAW, components.LIMIT)
+        return components.signed_index(raw, ref["digest"], "model")
+
     def component(self, entry):
         blob = self._file(entry["digest"] + ".json", entry["bytes"])
         require(blob["size"] == entry["bytes"], SOURCE)

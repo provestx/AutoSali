@@ -47,6 +47,19 @@ import Foundation
       print("原双周期 0.1 → 签名主线无新目录 → 固定 0.2 已通过")
     }
 
+    var profiles = try await strategies.run(.check)
+    for edition in [StrategyEdition.previous, .current] {
+      guard let row = profiles.options(edition).first(where: { $0.rule.id == "balanced" })
+      else { throw ClientError.mismatch }
+      let saved = try await strategies.run(profiles.confirmation(.install, row: row))
+      guard let ready = saved.rows.first(where: { $0.digest == row.digest && $0.installed })
+      else { throw ClientError.mismatch }
+      profiles = try await strategies.run(saved.confirmation(.select, row: ready))
+    }
+    guard profiles.choice?.rule.edition == .current, profiles.componentRevision == nil
+    else { throw ClientError.mismatch }
+    print("历史签名目录 · 0.3 和 0.4 已安装，当前偏好为 0.4")
+
     for (index, versions) in [("8.2.1", "8.7.1"), ("9.0.0", "8.9.0")].enumerated() {
       try Data(String(index + 1).utf8).write(to: root.appendingPathComponent("revision"))
       guard let catalog = try await send(check).state?.components,
@@ -62,7 +75,8 @@ import Foundation
       guard selected.current?.version == versions.0 else { throw ClientError.mismatch }
 
       let offered = try await strategies.run(.check)
-      guard offered.versions.first == versions.1, offered.options(.current).count == 4,
+      if index == 0 && offered.selected != profiles.selected { throw ClientError.mismatch }
+      guard offered.componentRevision == index + 1, offered.versions.first == versions.1, offered.options(.current).count == 4,
         offered.options(.previous).count == 4, let row = offered.options(version: versions.1).first,
         row.rule.maxPositions == 4, row.rule.parameters, row.rule.exits
       else { throw ClientError.mismatch }
@@ -80,6 +94,14 @@ import Foundation
     let state = try await strategies.run(.status)
     let old = try await strategies.run(state.confirmation(.rollback, row: original))
     guard old.choice?.digest == original.digest else { throw ClientError.mismatch }
+    var legacy = old
+    for edition in [StrategyEdition.current, .previous] {
+      guard let target = legacy.options(edition).first(where: { $0.installed })
+      else { throw ClientError.mismatch }
+      legacy = try await strategies.run(legacy.confirmation(.select, row: target))
+      guard legacy.choice?.rule.edition == edition else { throw ClientError.mismatch }
+    }
+    print("断网切回策略 0.4 和 0.3 通过")
     let prior = try await choose(installed, "8.2.1", "rollbackComponent")
     if CommandLine.arguments.contains("--legacy") {
       let simulation = try await choose(prior, "0.2", "selectComponent")

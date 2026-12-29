@@ -351,6 +351,10 @@
             .accessibilityIdentifier("model.check")
         }
         if let catalog = desk.info?.components {
+          if let revision = catalog.revision {
+            Text("模型目录第 \(revision) 版 · 组件协议 " + catalog.protocol)
+              .font(.callout).foregroundStyle(.secondary)
+          }
           if let issue = catalog.issue {
             Label(issue, systemImage: "exclamationmark.triangle").foregroundStyle(Style.amber)
           }
@@ -425,8 +429,8 @@
           VStack(alignment: .leading, spacing: 4) {
             Text("私有仓库 provestx/ProvMO · " + String(row.commit.prefix(12)))
             Text("SHA-256 " + row.digest)
-            if let runtime = row.runtime {
-              Text("读取协议 " + catalog.protocol + " · " + runtime)
+            if let runtime = row.runtime, let lower = row.minProtocol, let upper = row.beforeProtocol {
+              Text("组件协议 ≥ " + lower + " 且 < " + upper + " · " + runtime)
             }
             if let inputs = row.inputs, let outputs = row.outputs, let lookbacks = row.lookbacks,
               lookbacks.count == row.horizons.count,

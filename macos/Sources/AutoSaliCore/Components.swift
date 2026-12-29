@@ -8,11 +8,12 @@ public struct ModelCatalog: Decodable, Sendable {
     public let installed, damaged, legacy: Bool
     public let horizons: [Int]
     public let lookbacks: [Int]?
-    public let reason, runtime: String?
+    public let reason, runtime, minProtocol, beforeProtocol: String?
     public let inputs, outputs: [[String]]?
     public var id: String { digest }
   }
   public let token, `protocol`: String
+  public let revision: Int?
   public let selected, componentSelected, previous, issue: String?
   public let rows: [Row]
   public var current: Row? { rows.first { $0.digest == selected && $0.installed && !$0.damaged } }
