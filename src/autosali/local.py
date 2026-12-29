@@ -330,6 +330,11 @@ def run(mode):
             return
         if connected(home):
             raise Rejected("本机管理服务正在运行，请先关闭原服务")
+        if mode == "public" and sys.platform == "darwin":
+            try:
+                desktop.align_launcher(home, Path.cwd())
+            except (OSError, KeyError, ValueError, TypeError):
+                print("暂未关联应用图标，已保留原安装记录。继续打开当前版本。", flush=True)
         app = None
         if mode != "backup":
             app = desktop.native_app(

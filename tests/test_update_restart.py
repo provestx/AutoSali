@@ -167,3 +167,46 @@ def test_switch_checks_this_window_not_an_old_log(tmp_path):
     phases = []
     restart.open_window(tmp_path, phases.append, timeout=2)
     assert phases == ["管理窗口已显示"]
+
+
+@pytest.mark.parametrize("collision", [False, True])
+def test_first_folder_start_unifies_icon_without_overwriting_another_install(
+    tmp_path, monkeypatch, collision
+):
+    monkeypatch.setenv("HOME", str(tmp_path.resolve()))
+    source = installed(tmp_path / "Downloads")
+    home = local.private(tmp_path / "data")
+    parent = local.versions()
+    parent.parent.parent.mkdir(parents=True)
+    local.private(parent.parent)
+    local.private(parent)
+    dest = parent / source.name
+    m = manager.Manager(home, source)
+    raw = (source.parent / (source.name + ".zip")).read_bytes()
+    item = {"version": local.VERSION, "path": str(source), "hash": manager.inventory(source)}
+    offer = {"version": local.VERSION, "digest": sha(raw), "bytes": len(raw), "commit": "1" * 40}
+    m.commit("software", "已安装", installed=item, softwareOffer=offer)
+    (source / ".private-user-setting").write_text("保留")
+    if collision:
+        dest.mkdir()
+        (dest / "original").write_text("现有副本")
+        with pytest.raises(Rejected):
+            desktop.align_launcher(home, source)
+        assert (dest / "original").read_text() == "现有副本"
+        assert manager.Manager(home, source).state["installed"] == item
+        return
+    m.commit("software", "摘要已变化", softwareOffer={**offer, "digest": "f" * 64})
+    with pytest.raises(Rejected):
+        desktop.align_launcher(home, source)
+    assert not dest.exists()
+    m.commit("software", "已确认", softwareOffer=offer)
+    desktop.align_launcher(home, source)
+    installed_record = manager.Manager(home, source).state["installed"]
+    assert desktop.verified_target(installed_record) == dest and installed_record["managed"]
+    assert manager.inventory(source) == manager.inventory(dest)
+    assert not (dest / ".private-user-setting").exists()
+    assert (source / ".private-user-setting").read_text() == "保留"
+    with monkeypatch.context() as patch:
+        patch.setattr(desktop, "VERSION", "0.6.1")
+        patch.setattr(local, "VERSION", "0.6.1")
+        assert desktop.next_release(home, parent / "AutoSali-0.6.1") == dest
