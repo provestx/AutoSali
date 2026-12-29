@@ -187,8 +187,8 @@ class Bridge:
         if self.first_scan is None:
             self.first_scan = observed
         startup = self.first_scan == observed
-        t = observed if startup else observed // STEP * STEP
-        paired = self.tape.last("sample", sym, src, t)
+        t = end
+        paired = self.tape.last("sample", sym, src, t) if not startup and t % STEP == 0 else None
         args = self.inputs.pop(row["forecastKeySha256"], None)
         failed = row.get("gapReason")
         bars, pred, generated, cutoff = [], None, None, row["assessedAt"]
@@ -215,7 +215,7 @@ class Bridge:
             bars,
             pred,
             generated,
-            "startup" if startup else "grid",
+            "startup" if startup else "native",
             failed,
             native=True,
             decision={

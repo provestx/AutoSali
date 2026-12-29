@@ -6,12 +6,15 @@ import math
 import os
 import sqlite3
 import stat
+import time
 from collections import deque
+from contextlib import contextmanager
 from decimal import Decimal as D
 
 from .. import demo_three as three
 from . import MINUTE, NS, PUBLIC, ROOT, SCHEMA, STEP, SWAPS, digest, encode, missing, now
 from .evidence import bar, basis, mid, outcome, pair, uid
+from .schedule import CONTRACT, INELIGIBLE, LAGGED, LEAD, NATIVE, candidate, window
 
 FIELDS = (
     "inputSpec",
@@ -36,6 +39,9 @@ STREAM = {
     "health": "health",
     "execution": "demo",
     "position": "demo",
+    "plan": "events",
+    "candidate_input": "events",
+    "seal": "events",
     "sample": "events",
     "prediction": "events",
     "decision": "events",
@@ -98,6 +104,53 @@ class Tape:
         self.history = {s: deque(maxlen=181) for s in SWAPS}
         self.last_grid = None
         self.spreads = {}
+        self.issuing = None
+
+    @contextmanager
+    def batch(self):
+        """FULL 同步提交成功才可追加回执。崩溃留下的无回执预测永不补签。"""
+        if self.db.in_transaction or self.issuing is not None:
+            raise RuntimeError("封存必须使用独立事务")
+        self.issuing = []
+        try:
+            with self.db:
+                yield
+            if not self.issuing:
+                return
+            confirmed = self.clock()
+            mono = time.monotonic_ns()
+            with self.db:
+                for pred, generated_mono in self.issuing:
+                    # 单个投影可能已由外层 SAVEPOINT 回滚。
+                    if not self.db.execute(
+                        "SELECT 1 FROM event WHERE id=?", (pred["eventId"],)
+                    ).fetchone():
+                        continue
+                    drift = (confirmed - pred["generatedAtMs"]) * NS - (mono - generated_mono)
+                    self.put(
+                        "seal",
+                        pred["instId"],
+                        pred["marketSource"],
+                        sampleId=pred["sampleId"],
+                        predictionId=pred["predictionId"],
+                        predictionSha256=hashlib.sha256(encode(pred)).hexdigest(),
+                        scheduledAtMs=pred["scheduledAtMs"],
+                        cutoffMs=pred["cutoffMs"],
+                        generatedAtMs=pred["generatedAtMs"],
+                        predictionWrittenAtMs=pred["writtenAtMs"],
+                        confirmedAtMs=confirmed,
+                        sealedAtMs=confirmed,
+                        confirmedMonoNs=str(mono),
+                        clockReversed=confirmed < pred["writtenAtMs"]
+                        or (
+                            self.clock is now
+                            and pred["trigger"] == "grid"
+                            and abs(drift) > 100 * NS
+                        ),
+                        **INELIGIBLE,
+                    )
+        finally:
+            self.issuing = None
 
     def put(self, kind, sym=None, src=None, *, key=None, **data):
         self.seq += 1
@@ -143,6 +196,21 @@ class Tape:
         ).fetchone()
         return checked(*row) if row else None
 
+    def public_bar(self, sym, src, k, cutoff, *, current=False):
+        for r in self.db.execute(
+            "SELECT body,sha FROM event WHERE kind='bar1m' AND symbol=? AND src=? AND k=? ORDER BY rowid DESC",
+            (sym, src, k),
+        ):
+            b = checked(*r)
+            if (
+                b["channel"] == "history-candles"
+                and b["confirm"]
+                and (not current or b["sessionId"] == self.sid)
+                and (cutoff is None or int(b["readyUtcNs"]) <= cutoff * NS)
+            ):
+                return b
+        return None
+
     def bars(self, sym, src, raw, recv, ready, conn, channel="history-candles"):
         out = []
         for r in sorted(raw, key=lambda x: int(x[0])):
@@ -150,13 +218,17 @@ class Tape:
                 continue
             b = bar(r, recv, ready, conn, channel)
             if (
-                int(b["readyUtcNs"]) < b["endExclusiveMs"] * NS
+                int(b["recvUtcNs"]) < b["endExclusiveMs"] * NS
                 or int(b["recvUtcNs"]) > int(b["readyUtcNs"])
                 or int(b["recvMonoNs"]) > int(b["readyMonoNs"])
             ):
                 raise ValueError("分钟线时钟异常")
             k = b["openMs"]
             old = self.last("bar1m", sym, src, k)
+            if channel == "history-candles" and old and old["channel"] != channel:
+                old = self.public_bar(sym, src, k, None)
+            elif old and old["channel"] != channel:
+                old = None
             if (
                 old
                 and old["sessionId"] == self.sid
@@ -174,7 +246,9 @@ class Tape:
             )
             out.append(self.put("bar1m", sym, src, key=k, **b))
             # 只触发受修订边界影响的标签，不重算历史预测。
-            if old and old["close"] != b["close"]:
+            if channel == "history-candles" and (
+                not old or old["close"] != b["close"] or old["volume"] != b["volume"]
+            ):
                 for (payload,) in self.db.execute(
                     "SELECT body FROM todo WHERE spec=? AND due IN (?,?)",
                     (GRID, k + MINUTE, k + MINUTE + STEP),
@@ -226,30 +300,20 @@ class Tape:
             [None] * (181 - len(h)) + list(h), len(h) < 181 or self.books.interrupted(sym, t)
         )
 
-    def grid(self, sym, t, *, trigger="grid", failed=None):
-        if trigger == "grid" and t % STEP:
+    def grid(self, sym, t, *, trigger="grid", failed=None, clock_info=None):
+        planned = trigger == "grid"
+        if sym not in SWAPS or trigger not in ("grid", "startup") or (planned and t % STEP):
             raise ValueError
-        end = t // MINUTE * MINUTE - MINUTE
-        if self.last("sample", sym, self.source, t) and trigger == "grid":
+        if planned and (
+            self.last("plan", sym, self.source, t) or self.last("sample", sym, self.source, t)
+        ):
             return
-        bars = []
+        cutoff = t - LEAD if planned else t
+        end = t // MINUTE * MINUTE - MINUTE
+        sample_id = uid()
+        bars, pred, generated = [], None, None
         if not failed:
-            for k in range(end - 31 * MINUTE, end, MINUTE):
-                # 若 t 之后发生修订，回查 t 时已经就绪的版本。
-                found = False
-                for r in self.db.execute(
-                    "SELECT body,sha FROM event WHERE kind='bar1m' AND symbol=? AND src=? AND k=? ORDER BY rowid DESC",
-                    (sym, self.source, k),
-                ):
-                    b = checked(*r)
-                    if int(b["readyUtcNs"]) <= t * NS and b["sessionId"] == self.sid:
-                        bars.append(b)
-                        found = True
-                        break
-                if not found:
-                    failed = "warmup" if not bars else "missing_bar"
-                    break
-        pred = None
+            bars, failed = window(self, sym, end, 31, cutoff)
         if not failed:
             try:
                 if self.model is None:
@@ -258,10 +322,61 @@ class Tape:
                     pred = three.score(
                         self.model, end, [b["close"] for b in bars], [b["volume"] for b in bars]
                     )
-            except (ValueError, ArithmeticError, KeyError, TypeError):
+                    generated = self.clock()
+            except (ValueError, ArithmeticError, KeyError, TypeError, IndexError):
                 failed = "invalid_input"
-        return self.sample(
-            sym, self.source, t, t, end, bars, pred, self.clock() if pred else None, trigger, failed
+        if planned:
+            if not failed and not self.valid_prediction(pred, generated):
+                failed, pred, generated = "invalid_input", None, None
+            self.put(
+                "plan",
+                sym,
+                key=t,
+                sampleId=sample_id,
+                scheduledAtMs=t,
+                cutoffMs=cutoff,
+                trigger=trigger,
+                clockContract=CONTRACT,
+                inputVersion=LAGGED,
+                modelId="A",
+                modelVersion="0.1.0",
+                weightsSha256=three.WEIGHTS,
+                clock=clock_info,
+                reason=failed,
+                **INELIGIBLE,
+            )
+        result = self.sample(
+            sym,
+            self.source,
+            t,
+            cutoff,
+            end,
+            bars,
+            pred,
+            generated,
+            trigger,
+            failed,
+            sample_id=sample_id,
+        )
+        if planned and sym == SWAPS[0]:
+            candidate(
+                self,
+                sample_id,
+                t,
+                cutoff,
+                end,
+                failed if failed in ("clock", "started_after_cutoff", "scheduler_gap") else None,
+            )
+        return result
+
+    @staticmethod
+    def valid_prediction(pred, generated):
+        return (
+            isinstance(pred, (tuple, list))
+            and len(pred) == 2
+            and 0 <= pred[0] <= 1
+            and math.isfinite(pred[1])
+            and isinstance(generated, int)
         )
 
     def sample(
@@ -280,13 +395,13 @@ class Tape:
         native=False,
         decision=None,
         paired=None,
+        sample_id=None,
     ):
-        if pred is not None and not (
-            0 <= pred[0] <= 1 and math.isfinite(pred[1]) and generated >= cutoff
-        ):
+        generated_mono = time.monotonic_ns()
+        if pred is not None and not self.valid_prediction(pred, generated):
             failed, pred, generated = "invalid_input", None, None
         spec = "native" if native else "lag1_31"
-        ref, stats = self.basis_at(sym, t, src) if not native else self.basis_at(sym, -1, src)
+        ref, stats = self.basis_at(sym, cutoff, src) if not native else self.basis_at(sym, -1, src)
         complete = len(bars) == 31 and all(
             b["openMs"] == end - (31 - i) * MINUTE
             and int(b["readyUtcNs"]) <= ((decision or {}).get("ready") or cutoff * NS)
@@ -305,7 +420,9 @@ class Tape:
             "featureVersion": FEATURE,
             "basisRef": ref,
         }
-        sample = uid()
+        sample = sample_id or uid()
+        version = NATIVE if native else LAGGED
+        latest_ready = max((int(b["readyUtcNs"]) for b in bars), default=None)
         hashed = digest(inputs) if complete else None
         reason = failed or ("no_signal" if decision and decision.get("side") == "flat" else None)
         row = self.put(
@@ -315,13 +432,16 @@ class Tape:
             key=t if not native and trigger == "grid" else None,
             sampleId=sample,
             trigger=trigger,
+            clockContract=CONTRACT if not native else None,
+            inputVersion=version,
+            lastInputReadyUtcNs=str(latest_ready) if latest_ready is not None else None,
             runMode="demo" if native and src != "replay" else self.mode,
             domain=sym.split("-")[0] if sym in SWAPS else "other",
             horizonSec=180,
             inputSpreadBps=decision.get("spread")
             if decision
             else self.spreads.get(sym)
-            if self.last_grid == t
+            if self.last_grid == cutoff
             else None,
             scheduledAtMs=t,
             nativeScheduledAtMs=decision.get("scheduled") if decision else None,
@@ -343,8 +463,7 @@ class Tape:
             referencePx=bars[-1]["close"] if complete else None,
             referenceTimeMs=end if complete else None,
             pairedSampleId=paired,
-            trainingEligible=False,
-            independentEligible=False,
+            **INELIGIBLE,
             exclusionReasons=["research_review_required"]
             + (["outside_original_domain"] if sym not in SWAPS else []),
             **stats,
@@ -354,7 +473,7 @@ class Tape:
             return row, None
         p, r = pred
         pid = uid()
-        self.put(
+        prediction = self.put(
             "prediction",
             sym,
             src,
@@ -362,6 +481,14 @@ class Tape:
             predictionId=pid,
             modelId="A",
             modelVersion="0.1.0",
+            trigger=trigger,
+            inputVersion=version,
+            scheduledAtMs=t,
+            cutoffMs=cutoff,
+            generatedMonoNs=None if native else str(generated_mono),
+            domain=row["domain"],
+            modelScope=list(SWAPS),
+            **INELIGIBLE,
             weightsSha256=three.WEIGHTS,
             inputSha256=hashed,
             inferenceMode="offline" if self.mode == "replay" else "live" if native else "shadow",
@@ -369,11 +496,16 @@ class Tape:
             pUp=p,
             probabilityClass="up" if p >= 0.5 else "non_up",
             directionScore=p - 0.5,
+            directionSpec="probability_threshold_0.5",
+            independentDirection=None,
+            missingReasons={"independentDirection": "no_independent_head"},
             direction="up" if p >= 0.5 else "non_up",
             expectedReturnBps=r,
             effectiveModelId="A",
             fallbackReason=stats["fallbackReason"],
         )
+        if self.issuing is not None:
+            self.issuing.append((prediction, generated_mono))
         for label, start in ((GRID, t), (GENERATED, generated)):
             if label == GRID and (native or trigger != "grid"):
                 continue
@@ -438,6 +570,7 @@ class Tape:
             supersedes=item.get("last"),
             reason=reason,
             generatedDelayMs=item["generatedAtMs"] - item["targetStartMs"],
+            **INELIGIBLE,
             **result,
         )
         item.update(
@@ -461,12 +594,15 @@ class Tape:
             return
         sym, src = item["instId"], item["marketSource"]
         if item["labelSpec"] == GRID:
-            a, b = (self.last("bar1m", sym, src, k - MINUTE) for k in (end - STEP, end))
-            if a and b and max(int(x["readyUtcNs"]) for x in (a, b)) <= at * NS:
-                if [a["barId"], b["barId"]] != item.get("ids"):
+            a, b = (self.public_bar(sym, src, k - MINUTE, None) for k in (end - STEP, end))
+            ids = [x["barId"] if x else None for x in (a, b)]
+            if a and b and all(D(x["volume"]) > 0 for x in (a, b)):
+                if ids != item.get("ids") or item["status"] != "mature":
                     self.label(item, "mature", a, b, None)
-            elif at - end > 120000 and item.get("status") == "pending":
-                self.label(item, "missing", a, b, "missing_bar")
+            elif (at - end >= 120000 or item["status"] == "mature") and (
+                item["status"] != "missing" or ids != item["ids"]
+            ):
+                self.label(item, "missing", a, b, "zero_volume" if a and b else "missing_bar")
         else:
             a = item["start"]
             b = (

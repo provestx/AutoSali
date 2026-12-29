@@ -19,6 +19,7 @@ from autosali.provmo3m.bridge import Bridge
 from autosali.provmo3m.capture import Recorder, public
 from autosali.provmo3m.evidence import Books, basis, outcome, pair
 from autosali.provmo3m.export import ingest, interval, save, verify
+from autosali.provmo3m.schedule import LEAD
 from autosali.provmo3m.tape import FIELDS, GENERATED, GRID, Tape, database
 
 T = interval("2026-12-28") - STEP
@@ -87,7 +88,7 @@ def test_books_as_seen():
 
 
 def populate(db, model):
-    current = [T - STEP - 3000]
+    current = [T - LEAD - STEP - 3000]
     b = Books()
     tape = Tape(db, b, model, clock=lambda: current[0], source="replay", mode="replay")
     tape.health("start", fixture=True, packageSha256=three.PIN)
@@ -97,13 +98,14 @@ def populate(db, model):
     current[0] += 1000
     tape.health("connected")
     for i in range(181):
-        current[0] = g = T - STEP + i * 1000
+        current[0] = g = T - LEAD - STEP + i * 1000
         for s in PRODUCTS:
             quote(b, s, g, seq=i, delta=D(".01") * (i % 3) if s in SWAPS else 0)
         tape.quotes(g)
         if i == 179:
             tape.bars(BTC, "replay", history(T - MINUTE), clock(g - 100), clock(g), "fixture")
     current[0] = T + 123
+    quote(b, BTC, current[0], seq=181)
     a, pid = tape.grid(BTC, T)
     assert (
         a["status"] == "ok"
@@ -293,7 +295,7 @@ def test_restart(tmp_path, monkeypatch):
     monkeypatch.setattr(three, "score", lambda *args: (0.5, 0))
     with closing(database(tmp_path, True)) as db:
         a = Tape(db, Books(), {}, clock=lambda: T + 82)
-        a.bars(ETH, PUBLIC, history(T - MINUTE), clock(T - 450), clock(T - 400), "x")
+        a.bars(ETH, PUBLIC, history(T - MINUTE), clock(T - LEAD - 450), clock(T - LEAD - 400), "x")
         a.grid(ETH, T)
         db.commit()
     with closing(database(tmp_path, True)) as db:
