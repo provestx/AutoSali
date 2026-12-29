@@ -18,6 +18,7 @@ from uuid import uuid4
 import httpx
 
 from . import demo_fields as fields
+from . import protection_history
 from .account import ALGO_TYPES, AccountCheck, funds, overview, usdt_detail, verify_config
 from .bills import BillCheck, breakdown
 from .contracts import identifier, order_shape
@@ -893,71 +894,9 @@ class DemoAPI:
     def protective_fills(self, holding):
         """空仓只触发只读对账。原保护、子单和全部成交都能对应时才解除余仓标记。"""
         self._ready()
-        key = identifier(holding["clOrdId"])
-        symbol = check_symbol(holding["instId"])
-        qty = number(holding["net"], signed=True)
-        side = "sell" if qty > 0 else "buy"
-        stop = single(self._reader.get(Endpoint.ALGO, algoClOrdId=key))
-        expected = {
-            "instType": "SWAP",
-            "instId": symbol,
-            "tdMode": "isolated",
-            "posSide": "net",
-            "side": side,
-            "reduceOnly": "true",
-        }
-        children = stop.get("ordIdList")
-        trigger = timestamp(stop.get("triggerTime"))
-        now = self._reader.server_ms()
-        if (
-            any(
-                stop.get(k) != v
-                for k, v in {
-                    **expected,
-                    "algoClOrdId": key,
-                    "ordType": "conditional",
-                    "state": "effective",
-                    "actualSide": "sl",
-                    "slTriggerPxType": "mark",
-                    "slOrdPx": "-1",
-                }.items()
-            )
-            or not qty
-            or not holding["openedAt"] <= trigger <= now
-            or number(stop.get("slTriggerPx"), positive=True)
-            != number(holding["backup"], positive=True)
-            or number(stop.get("actualSz"), positive=True) != abs(qty)
-            or not isinstance(children, list)
-            or len(children) != 1
-            or stop.get("failCode") not in ("", None)
-        ):
-            raise Rejected("未核实本会话保护单的终态或触发记录")
-        oid = _exchange_id(children[0])
-        order = single(self._reader.get(Endpoint.ORDER, instId=symbol, ordId=oid))
-        if (
-            any(
-                order.get(k) != v
-                for k, v in {
-                    **expected,
-                    "ordId": oid,
-                    "ordType": "market",
-                    "state": "filled",
-                }.items()
-            )
-            or number(order.get("sz"), positive=True) != abs(qty)
-            or number(order.get("accFillSz"), positive=True) != abs(qty)
-            or oid in self._ids.values()
-            or not trigger <= timestamp(order.get("uTime")) <= self._reader.server_ms()
-        ):
-            raise Rejected("未核实保护单实际生成的平仓委托")
-        fills = self.fills(symbol, oid)
-        if any(
-            f["side"] != side
-            or not trigger <= timestamp(f["fillTime"]) <= timestamp(order["uTime"])
-            or f.get("clOrdId", "") != (order.get("clOrdId") or "")
-            for f in fills
-        ) or sum(number(f["fillSz"], positive=True) for f in fills) != abs(qty):
-            raise Rejected("未核实保护单逐笔成交或数量")
+        order, fills = protection_history.prove(
+            holding, self._reader, self.fills, self._ids.values()
+        )
         return self._project(order, fields.ORDER), fills
 
     @_operation
