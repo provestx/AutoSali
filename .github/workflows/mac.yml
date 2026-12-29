@@ -1,0 +1,49 @@
+name: AutoSali 0.6.2 macOS 窗口复测
+on:
+  push:
+    branches: [ "build/views-062-intel-70343aa26" ]
+permissions:
+  contents: read
+jobs:
+  views:
+    runs-on: macos-15-intel
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 70343aa261f080f370ea34d484e2bfb9ab098c9b
+          persist-credentials: false
+      - name: 核对目标版本并用内置离线样本检查两种窗口尺寸和两种外观
+        run: |
+          test "$(git rev-parse HEAD)" = "70343aa261f080f370ea34d484e2bfb9ab098c9b"
+          cat > "$RUNNER_TEMP/display.swift" <<'SWIFT'
+          import AppKit
+          import CoreGraphics
+          let display = CGMainDisplayID()
+          let options = [kCGDisplayShowDuplicateLowResolutionModes as String: true] as CFDictionary
+          let modes = (CGDisplayCopyAllDisplayModes(display, options) as? [CGDisplayMode]) ?? []
+          print("可用显示模式", modes.map { [$0.width, $0.height] })
+          for mode in modes.sorted(by: { $0.height < $1.height }) where mode.height >= 900 && mode.width >= 1320 {
+            if CGDisplaySetDisplayMode(display, mode, nil) == .success {
+              print("本次使用", mode.width, mode.height)
+              break
+            }
+          }
+          SWIFT
+          xcrun swift "$RUNNER_TEMP/display.swift"
+          sleep 2
+          test "$(git rev-parse HEAD)" = "70343aa261f080f370ea34d484e2bfb9ab098c9b"
+          TMPDIR=/tmp /bin/bash macos/verify.command
+      - name: 收集本次构建的只读离线样本检查结果
+        if: always()
+        run: |
+          mkdir -p report
+          unzip -oq macos/AutoSali-report-*.zip 'views/*.png' 'result.txt' 'window.txt' -d report
+          test "$(find report -name '*.png' | wc -l)" -eq 60
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: AutoSali-0.6.2-views-macOS
+          path: report/
+          if-no-files-found: error
+          retention-days: 2
