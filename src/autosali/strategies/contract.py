@@ -114,11 +114,18 @@ def catalog(obj):
 
 def verify_pack(raw, rule):
     require(rule.compatible, "此策略不适用于当前软件")
+    verify_content(raw, rule)
+
+
+def verify_content(raw, rule):
+    """核对签名目录中的原始数据，不授予安装或执行资格。"""
     require(len(raw) == rule.entry()["bytes"] and sha(raw) == rule.digest, CHANGED)
     from .portfolio import checked_entry
 
     require(
-        checked_entry({"rule": decode(raw), "digest": sha(raw), "bytes": len(raw)}) == rule, CHANGED
+        checked_entry({"rule": decode(raw), "digest": sha(raw), "bytes": len(raw)}, signed=True)
+        == rule,
+        CHANGED,
     )
 
 

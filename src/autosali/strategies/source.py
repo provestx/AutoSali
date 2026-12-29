@@ -9,8 +9,9 @@ from autosali.settings import Rejected
 from autosali.updates.delivery import verified_commit
 from autosali.updates.payload import decode, require, sha
 
-from .contract import MAX_INDEX, MAX_PACK, catalog, matches, verify_pack
+from .contract import MAX_INDEX, MAX_PACK, catalog, matches, verify_content
 from .portfolio import (
+    ORIGINS,
     PACK_V2,
     PACK_V3,
     PACK_V4,
@@ -89,10 +90,13 @@ def check():
 
 
 def download(commit, rule):
+    require(rule.compatible, "此策略不适用于当前软件")
+    # 只读与预登记规则逐项对应的签名源包，不能用新版编号拼接远端路径。
+    origin = ORIGINS.get(rule.digest, rule)
     base = _base(
         commit,
-        multi=rule.schema == PACK_V2,
-        five=rule.schema == PACK_V3,
-        exits=rule.schema == PACK_V4,
+        multi=origin.schema == PACK_V2,
+        five=origin.schema == PACK_V3,
+        exits=origin.schema == PACK_V4,
     )
-    verify_pack(_get(f"{base}/{rule.id}/{rule.version}.json", MAX_PACK), rule)
+    verify_content(_get(f"{base}/{origin.id}/{origin.version}.json", MAX_PACK), origin)

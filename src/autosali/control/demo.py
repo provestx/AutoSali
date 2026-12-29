@@ -229,13 +229,13 @@ class DemoController:
         if multi:
             limit = req.get("strategyLimit")
             versions = {
-                demo_three_strategy.MULTI: "2.0.0",
-                demo_three_strategy.FIVE: "3.0.0",
-                demo_three_strategy.EXITS: "4.0.0",
+                demo_three_strategy.MULTI: ("2.0.0",),
+                demo_three_strategy.FIVE: ("3.0.0", "0.3.0"),
+                demo_three_strategy.EXITS: ("4.0.0", "0.4.0"),
             }
             five = req["contract"] != demo_three_strategy.MULTI
             if (
-                req.get("strategyVersion") != versions[req["contract"]]
+                req.get("strategyVersion") not in versions[req["contract"]]
                 or type(limit) is not int
                 or not 1 <= limit <= (5 if five else 3)
             ):
@@ -338,7 +338,7 @@ class DemoController:
                 catalog
                 and (
                     view.get("resumeExits")
-                    or (not multi and req.get("strategyVersion") == "4.0.0")
+                    or (not multi and req.get("strategyVersion") in ("4.0.0", "0.4.0", "0.3.0"))
                     or not all(isinstance(req[k], str) and len(req[k]) <= 64 for k in identity)
                 )
             )

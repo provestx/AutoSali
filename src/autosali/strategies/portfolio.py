@@ -126,6 +126,17 @@ EXIT_PRESETS = tuple(
 )
 
 
+# 软件 0.6 独立登记两代规则。旧包只用于校验数据来源，保留原适用范围、摘要和历史记录。
+CURRENT = tuple(
+    replace(r, version="0.4.0", minApp="0.6.0", maxAppExclusive="0.7.0") for r in EXIT_PRESETS
+)
+PREVIOUS = tuple(
+    replace(r, version="0.3.0", minApp="0.6.0", maxAppExclusive="0.7.0") for r in FIVE_PRESETS
+)
+PROFILES = {r.digest: r for r in (*CURRENT, *PREVIOUS)}
+ORIGINS = dict(zip(PROFILES, (*EXIT_PRESETS, *FIVE_PRESETS), strict=True))
+
+
 def check_v4(obj):
     fields(obj, "schema", "revision", "entries")
     require(obj["schema"] == INDEX_V4, INVALID)
@@ -152,7 +163,7 @@ def check_v3(obj):
     old = []
     plans = {}
     for item in entries:
-        rule = checked_entry(item)
+        rule = checked_entry(item, signed=True)
         if rule.schema != PACK_V3:
             old.append(item)
             continue
@@ -168,9 +179,13 @@ def check_v3(obj):
     return {**legacy, **plans}
 
 
-def checked_entry(entry):
+def checked_entry(entry, *, signed=False):
     fields(entry, "rule", "digest", "bytes")
     number(entry["bytes"], 1, 1024)
+    if not signed and type(entry["digest"]) is str and entry["digest"] in PROFILES:
+        profile = PROFILES[entry["digest"]]
+        require(encode(profile.entry()) == encode(entry), INVALID)
+        return profile
     if type(entry["rule"]) is dict and entry["rule"].get("schema") in (PACK_V3, PACK_V4):
         for rule in EXIT_PRESETS if entry["rule"]["schema"] == PACK_V4 else FIVE_PRESETS:
             if encode(entry) == encode(rule.entry()):
@@ -202,7 +217,7 @@ def check_v2(obj):
     legacy = []
     plans = {}
     for entry in entries:
-        rule = checked_entry(entry)
+        rule = checked_entry(entry, signed=True)
         require(rule.schema not in (PACK_V3, PACK_V4), INVALID)
         if rule.schema != PACK_V2:
             legacy.append(entry)
@@ -233,7 +248,7 @@ class Selection:
         require(
             any(
                 type(self.rule) is type(r) and self.rule.digest == r.digest
-                for r in (*PRESETS, *FIVE_PRESETS, *EXIT_PRESETS)
+                for r in (*PRESETS, *FIVE_PRESETS, *EXIT_PRESETS, *PROFILES.values())
             ),
             INVALID,
         )

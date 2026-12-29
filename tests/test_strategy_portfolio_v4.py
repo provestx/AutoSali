@@ -20,6 +20,8 @@ from autosali.strategies.portfolio import (
     checked_entry,
 )
 
+pytestmark = pytest.mark.usefixtures("historical_strategy_client")
+
 
 def exit_channel(git):
     five_channel(git)

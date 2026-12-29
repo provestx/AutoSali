@@ -1113,7 +1113,9 @@ public struct DemoSessionControls: Sendable {
     guard let status = current(at: now) else { return false }
     switch action {
     case .three:
-      if useCatalog && status.startedAt == nil && selectedPlan?.valid != true { return false }
+      if useCatalog && status.startedAt == nil {
+        guard let selectedPlan, selectedPlan.rule.edition != nil, selectedPlan.valid else { return false }
+      }
       return mode == .three && status.permitsThree(at: now) && submittedRevision != status.revision && fault == nil
     case .experiment:
       return mode == .experiment && modelReady && status.permitsExperiment(at: now)

@@ -8,6 +8,8 @@ from test_strategy_portfolio_v2 import signed_channel
 from autosali.settings import Rejected
 from autosali.strategies.portfolio import FIVE_PRESETS, INDEX_V3, PRESETS, checked_entry
 
+pytestmark = pytest.mark.usefixtures("historical_strategy_client")
+
 
 def five_channel(git):
     signed_channel(git, 3)

@@ -1,5 +1,28 @@
 import Foundation
 
+/// 只在策略中心展示这两代。旧包仍按原始身份校验历史会话。
+public enum StrategyEdition: String, CaseIterable, Sendable {
+  case current = "0.4"
+  case previous = "0.3"
+
+  public var title: String { (self == .current ? "当次 " : "上次 ") + rawValue }
+  public var version: String { rawValue + ".0" }
+
+  func digest(_ id: String) -> String? {
+    switch (self, id) {
+    case (.current, "conservative"): return "31b45c1fef48d1bff0996053f6c9e6f0286a1f4497ab6b7fbcc299a611e1822e"
+    case (.current, "balanced"): return "752dc4e53242d26c72d4c785a73e124978771842e50bcdaaf44caabd12cd604a"
+    case (.current, "explore"): return "0d2606d7064382c1c4792db579eb47ee5c9ab69e02986c48852bc64a249d1ad9"
+    case (.current, "aggressive"): return "8237ab10fe5a6eb41e154f0e9a6edcafb65123d4c9bb2ef3430ead0c2cbbd09a"
+    case (.previous, "conservative"): return "c00d14fd8792036cfcfba6c71507b1788ce2727c442b41139cca3660db230624"
+    case (.previous, "balanced"): return "32f0bdc3c257a6ae1addfcb5b76342109bd346528739f46e882c0f204686febd"
+    case (.previous, "explore"): return "c820a85cfd5ef1a00f5de55b51b073885758445b7d0f19b0815893bebee0c31d"
+    case (.previous, "aggressive"): return "03bac110f2017f59e1668ec97c6c2278f3f2e65e6ee30767664a7a9e1fdd0518"
+    default: return nil
+    }
+  }
+}
+
 public struct RunStrategy: Decodable, Sendable, Equatable {
   public let rule: StrategyRule
   public let digest: String
@@ -17,7 +40,7 @@ public struct RunStrategy: Decodable, Sendable, Equatable {
     digest = entry.digest
     limit = rule.multi ? 1 : nil
   }
-  public var label: String { rule.title + " · " + rule.version }
+  public var label: String { rule.title + " · " + rule.displayVersion }
   static func fivePreset(_ id: String) -> (digest: String, long: Int, floor: Int)? {
     switch id {
     case "conservative": return ("63b244cca22a92f5d4a004cd82a1f9d24230fc7d80452d7357a5ec98c2855ad6", 5500, 10)
@@ -36,22 +59,36 @@ public struct RunStrategy: Decodable, Sendable, Equatable {
     default: return nil
     }
   }
+  // 导出、回执和启动分别使用相同的版本、兼容区间和摘要。
+  static func matchesProfile(id: String, version: String?, minApp: String?, maxApp: String?,
+    digest: String, exits: Bool) -> Bool
+  {
+    let edition: StrategyEdition = exits ? .current : .previous
+    if version == edition.version {
+      return minApp == "0.6.0" && maxApp == "0.7.0" && digest == edition.digest(id)
+    }
+    return version == (exits ? "4.0.0" : "3.0.0")
+      && minApp == (exits ? "0.5.28" : "0.5.16") && maxApp == "0.6.0"
+      && digest == (exits ? exitPreset(id)?.digest : fivePreset(id)?.digest)
+  }
+
   var valid: Bool {
+    if rule.edition != nil && !rule.five { return false }
     if !rule.exits && (rule.takeProfitBps != nil || rule.stopLossBps != nil || rule.version == "4.0.0") {
       return false
     }
     if rule.five {
       guard let limit, (1...5).contains(limit),
-        rule.version == (rule.exits ? "4.0.0" : "3.0.0"),
+        Self.matchesProfile(id: rule.id, version: rule.version, minApp: rule.minApp,
+          maxApp: rule.maxAppExclusive, digest: digest, exits: rule.exits),
         rule.schema == (rule.exits ? "autosali.strategy.v4" : "autosali.strategy.v3"),
-        rule.minApp == (rule.exits ? "0.5.28" : "0.5.16"),
-        rule.maxAppExclusive == "0.6.0", rule.horizonSeconds == 180,
+        rule.horizonSeconds == 180,
         rule.comparisonBps == 10, let expected = Self.fivePreset(rule.id)
       else { return false }
       if rule.exits {
-        guard let plan = Self.exitPreset(rule.id), digest == plan.digest,
+        guard let plan = Self.exitPreset(rule.id),
           rule.takeProfitBps == plan.profit, rule.stopLossBps == plan.loss else { return false }
-      } else if digest != expected.digest { return false }
+      }
       return rule.longProbBps == expected.long
         && rule.shortProbBps == 10000 - expected.long && rule.floorBps == expected.floor
         && rule.longPercent == nil && rule.shortPercent == nil
@@ -91,6 +128,17 @@ public struct StrategyRule: Decodable, Sendable, Equatable {
   public let longPercent, shortPercent, longProbBps, shortProbBps: Int?
   public let horizonSeconds, floorBps, comparisonBps, maxPositions: Int
   public let takeProfitBps, stopLossBps: Int?
+  public var edition: StrategyEdition? { StrategyEdition.allCases.first { $0.version == version } }
+  public var displayVersion: String {
+    if let edition { return edition.rawValue }
+    switch version {
+    case "4.0.0": return "0.4"
+    case "3.0.0": return "0.3"
+    case "2.0.0": return "0.2"
+    case "1.0.0": return "0.1"
+    default: return version
+    }
+  }
   public var exits: Bool { engine == "autosali.direction.3m.v4" && maxPositions == 5 }
   public var five: Bool { exits || engine == "autosali.direction.3m.v3" && maxPositions == 5 }
   public var exitSummary: String? {
@@ -124,14 +172,19 @@ public struct StrategyRule: Decodable, Sendable, Equatable {
   }
 }
 
-public struct StrategyEntry: Decodable, Sendable, Identifiable {
+public struct StrategyEntry: Decodable, Sendable, Identifiable, Equatable {
+  public let sourceDigest: String?
+  var selectable: Bool {
+    guard compatible, rule.edition != nil, RunStrategy(self).valid, let sourceDigest else { return false }
+    return sourceDigest == (rule.exits ? RunStrategy.exitPreset(rule.id)?.digest : RunStrategy.fivePreset(rule.id)?.digest)
+  }
   public let rule: StrategyRule
   public let digest: String
   public let installed, compatible, newerAvailable: Bool
   public let commit: String?
   public let bytes: Int
   public var id: String { digest }
-  public var label: String { "\(rule.title) · \(rule.version)" }
+  public var label: String { "\(rule.title) · \(rule.displayVersion)" }
   public var source: String {
     if let commit { return "GitHub · provestx/AutoSali · " + commit.prefix(10) }
     return "内置 · 原 3M 费用对照"
@@ -144,15 +197,18 @@ public struct StrategyState: Decodable, Sendable {
   public let selected, previous: String?
   public let rows: [StrategyEntry]
 
-  public var choice: StrategyEntry? {
-    rows.first { $0.digest == selected && $0.installed && $0.compatible }
+  public func options(_ edition: StrategyEdition) -> [StrategyEntry] {
+    rows.filter { $0.rule.edition == edition && $0.selectable }
   }
-  public var available: Int { rows.filter { !$0.installed && $0.compatible }.count }
+  public var choice: StrategyEntry? {
+    rows.first { $0.digest == selected && $0.installed && $0.selectable }
+  }
+  public var available: Int { rows.filter { !$0.installed && $0.selectable }.count }
 
   public func confirmation(_ action: StrategyRequest.Action, row: StrategyEntry) throws
     -> StrategyRequest
   {
-    guard let item = rows.first(where: { $0.id == row.id }), item.compatible else {
+    guard let item = rows.first(where: { $0 == row }), item.selectable else {
       throw ClientError.mismatch
     }
     switch action {

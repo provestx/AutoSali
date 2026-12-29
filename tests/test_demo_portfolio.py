@@ -596,7 +596,7 @@ def test_unknown_pending_never_auto_resume(pg_db, venues, tmp_path):
 
 
 @pytest.fixture
-def catalog(tmp_path, monkeypatch):
+def catalog(tmp_path, monkeypatch, historical_strategy_client):
     monkeypatch.setattr(three, "load", lambda home: {})
     import test_strategy_library as lib
 
@@ -787,17 +787,19 @@ def multi_catalog(catalog, monkeypatch, request):
     if getattr(request.node, "callspec", None) and request.node.callspec.params.get("five"):
         from test_strategy_portfolio_v3 import five_channel as signed_channel
 
-        from autosali.strategies.portfolio import FIVE_PRESETS as PRESETS
+        from autosali.strategies import contract, library, portfolio
+        from autosali.strategies.portfolio import PREVIOUS as PRESETS
+
+        # 从原目录升级，再用 0.6 客户端重新确认两代五币策略。
+        for module in (contract, library, portfolio):
+            monkeypatch.setattr(module, "APP", "0.6.0")
     if (
         getattr(request.node, "callspec", None)
         and request.node.callspec.params.get("five") == "exits"
     ):
         from test_strategy_portfolio_v4 import exit_channel as signed_channel
 
-        from autosali.strategies import portfolio as rules
-        from autosali.strategies.portfolio import EXIT_PRESETS as PRESETS
-
-        monkeypatch.setattr(rules, "APP", "0.5.28")
+        from autosali.strategies.portfolio import CURRENT as PRESETS
     store, _ = catalog
     git = lib.GitHub()
     signed_channel(git)
@@ -912,7 +914,7 @@ async def test_finder_multi_plan(
         assert (
             live["strategy"]["rule"]["version"]
             == identity["strategyVersion"]
-            == ("4.0.0" if five == "exits" else "3.0.0" if five else "2.0.0")
+            == ("0.4.0" if five == "exits" else "0.3.0" if five else "2.0.0")
         )
         assert live["strategy"]["rule"]["id"] == identity["strategyId"]
         assert live["strategy"]["rule"]["maxPositions"] == maximum

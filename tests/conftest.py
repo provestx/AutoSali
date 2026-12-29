@@ -49,3 +49,12 @@ def pg_db():
                 yield db, dsn, schema
         finally:
             conn.execute(sql.SQL("DROP SCHEMA IF EXISTS {} CASCADE").format(sql.Identifier(schema)))
+
+
+@pytest.fixture
+def historical_strategy_client(monkeypatch):
+    """重放 0.5 客户端的签名目录、安装和冻结流程，不修改旧包的兼容边界。"""
+    from autosali.strategies import contract, library, portfolio
+
+    for module in (contract, library, portfolio):
+        monkeypatch.setattr(module, "APP", "0.5.35")
