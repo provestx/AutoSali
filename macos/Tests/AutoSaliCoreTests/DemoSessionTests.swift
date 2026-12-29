@@ -28,6 +28,27 @@ final class DemoSessionTests: XCTestCase {
     controls.positionLimit = 3
     XCTAssertNil(controls.confirm(superseded,at:time,modelReady:false))
     controls.prepare(.three,at:time,modelReady:false)
+    XCTAssertEqual(controls.confirming?.fifteenReview, .dynamic)
+    controls.notionalPercent = DemoSessionStatus.fullBudgetChoice
+    XCTAssertNil(controls.confirming)
+    controls.mode = .three
+    XCTAssertEqual(controls.notionalPercent, 0)
+    controls.notionalPercent = 15
+    controls.mode = .fifteen
+    XCTAssertEqual(controls.notionalPercent, DemoSessionStatus.fullBudgetChoice)
+    controls.strictCost = true
+    controls.prepare(.three,at:time,modelReady:false)
+    XCTAssertEqual(controls.confirming?.fifteenReview, .strict)
+    controls.costAware = false
+    controls.prepare(.three,at:time,modelReady:false)
+    XCTAssertEqual(controls.confirming?.fifteenReview, .hold)
+    controls.rolling = false
+    controls.prepare(.three,at:time,modelReady:false)
+    XCTAssertEqual(controls.confirming?.fifteenReview, .single)
+    controls.rolling = true
+    controls.costAware = true
+    controls.strictCost = false
+    controls.prepare(.three,at:time,modelReady:false)
     let first = try XCTUnwrap(controls.confirming)
     let request = try XCTUnwrap(controls.confirm(first,at:time,modelReady:false))
     let body = try JSONSerialization.jsonObject(with:request.encode(revision:revision)) as? [String:Any]
@@ -37,7 +58,28 @@ final class DemoSessionTests: XCTestCase {
     XCTAssertNil(body?["strategyId"])
     XCTAssertEqual(body?["strategySha256"] as? String,plan.digest)
     XCTAssertEqual(body?["strategyLimit"] as? Int,3)
+    XCTAssertEqual(body?["reviewSha256"] as? String, DemoSessionStatus.FifteenReview.dynamic.rawValue)
+    XCTAssertEqual(body?["fullBudget"] as? Bool, true)
+    XCTAssertEqual(body?["sizingSha256"] as? String, DemoSessionStatus.cashContract)
+    XCTAssertNil(body?["notionalPercent"])
+    XCTAssertTrue(first.budget.contains("40.00 USDT"))
     XCTAssertNil(controls.confirm(first,at:time,modelReady:false))
+    var snapshot: [String:Any] = [
+      "model": DemoSessionStatus.fifteenName, "threeMinute": true, "horizonSeconds": 900,
+      "environment": "demo", "orderAccess": false, "account": funds, "lastAccountAt": time,
+      "threeContract": DemoSessionStatus.exploreContract, "fifteenDigest": digest,
+      "intentPolicy": ["rule": try JSONSerialization.jsonObject(with: JSONEncoder().encode(plan.rule)), "digest": plan.digest, "limit": 1] as [String:Any],
+      "reviewSha256": DemoSessionStatus.FifteenReview.dynamic.rawValue,
+      "fifteenScanned": 32, "fifteenEligible": 3, "fifteenRows": [
+        ["instId":"BTC-USDT-SWAP", "phase":"ready", "side":"short", "action":"enter",
+         "probabilityUp":"0.4", "expectedReturnBps":"-2.5"],
+        ["instId":"ETH-USDT-SWAP", "phase":"gap"], ["instId":"SOL-USDT-SWAP", "phase":"queued"]]]
+    let scan = try status(snapshot)
+    XCTAssertEqual(scan.filteredFifteen(.short, search:" btc ").first?.label, "做空候选")
+    XCTAssertEqual(scan.filteredFifteen(.gap).map { $0.instId }, ["ETH-USDT-SWAP"])
+    XCTAssertTrue(scan.filteredFifteen(.flat).isEmpty)
+    snapshot["reviewSha256"] = DemoSessionStatus.dynamicReview
+    XCTAssertThrowsError(try status(snapshot))
   }
 
   func testShanghaiDisplaysExactMillisecondsAndMarksMissingTimes() {

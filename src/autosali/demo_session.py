@@ -319,7 +319,7 @@ class DemoSession:
                         self._state, leg, changes["book"], self._capacity, self.timeline_ms()
                     )
                 )
-            elif self._state.get("reviewSha256") == exploration.DYNAMIC_REVIEW:
+            elif self._state.get("reviewSha256") in (exploration.DYNAMIC_REVIEW, fifteen.DYNAMIC):
                 changes.update(
                     review.settled_exit(self._state, leg, changes["book"], self.timeline_ms())
                 )
@@ -350,6 +350,7 @@ class DemoSession:
                         intentDigest=snapshot["entry"]["digest"],
                         intentLimit=snapshot["limit"],
                         intentRecordDigest=sha(encode(snapshot)),
+                        **snapshot.get("options", {}),
                     )
             elif self._view.get("threeMinute"):
                 if self._state.get("featureSha256") == three.PUBLIC:
@@ -794,7 +795,15 @@ class DemoSession:
         )
 
     def fifteen_minute(
-        self, cancelled, digest, *, policy_digest=None, seats=None, fast_finish=False
+        self,
+        cancelled,
+        digest,
+        *,
+        policy_digest=None,
+        seats=None,
+        fast_finish=False,
+        mode=None,
+        target_percent=0,
     ):
         from .strategies.library import StrategyLibrary
         from .updates.deployment import load
@@ -808,7 +817,10 @@ class DemoSession:
                 raise Rejected("原场次不得切换部署模型")
             self._journal.check()
             binding = self._binding
+            settings = fifteen.options(mode, target_percent)
             if resume:
+                if settings or policy_digest is not None or seats is not None:
+                    raise Rejected(fifteen.INVALID)
                 proof = binding.api.start()
                 run = None
             else:
@@ -819,17 +831,6 @@ class DemoSession:
                 policy = StrategyLibrary(home).policy(
                     policy_digest, resume=bool(status["startedAt"])
                 )
-                if status["startedAt"] and (
-                    not prior
-                    or prior
-                    != {
-                        "entry": policy.entry(),
-                        "limit": seats,
-                        "model": digest,
-                        "startedAt": status["startedAt"],
-                    }
-                ):
-                    raise Rejected("原场次不得切换策略或席位")
                 if (
                     not self._flat_before()
                     or not Account.read(binding.api, self._now, binding.source).flat()
@@ -837,14 +838,26 @@ class DemoSession:
                     raise Rejected(portfolio.UNVERIFIED)
                 now = self.timeline_ms()
                 deployment = load(home, digest, now)
-                run = fifteen.Run(deployment, policy, seats, now)
+                run = fifteen.Run(
+                    deployment, policy, seats, now, mode=mode, target_percent=target_percent
+                )
+                if (
+                    run.snapshot.capability.digest != digest
+                    or run.snapshot.capability.grid.seconds != 900
+                    or run.snapshot.capability.scope != "okx-demo"
+                ):
+                    raise Rejected(fifteen.INVALID)
+                if status["startedAt"] and prior != run.record(status["startedAt"]):
+                    raise Rejected("原场次不得切换策略、席位、复评或预算")
                 if not run.snapshot.valid(run.next):
                     raise Rejected("模型或策略不覆盖下一目标，不能启动")
                 if run.snapshot.capability.universe != "okx-demo-linear-usdt-swaps" and seats > len(
                     run.snapshot.capability.native + run.snapshot.capability.extrapolated
                 ):
                     raise Rejected("席位超过签名模型声明的范围")
-                proof = binding.api.start(fifteen=run, public_input=True)
+                proof = binding.api.start(
+                    fifteen=run, public_input=True, target_percent=target_percent
+                )
             binding.validate(proof)
             self._binding = replace(binding, executor=binding.api, experiment=True)
             self._active.set()
@@ -854,12 +867,9 @@ class DemoSession:
                 return self.finish(immediate=fast_finish)
             if not status["startedAt"]:
                 self._view.update(startedAt=self.timeline_ms(), series=[], decisions=[])
-            self._state["intentRecord"] = {
-                "entry": policy.entry(),
-                "limit": seats,
-                "model": digest,
-                "startedAt": self._view["startedAt"],
-            }
+            self._state["intentRecord"] = run.record(self._view["startedAt"])
+            self._state.update(settings)
+            self._view.update(settings)
             self._state["fifteen"] = digest
             self._fifteen = run
             self._view.update(
@@ -1410,7 +1420,8 @@ class DemoSession:
             self._fault(exc, "risk")
             return "合约、杠杆、保护或风险预算复核失败。"
         note = "已登记优先意图，请核对委托回执。"
-        if self._state.get("reviewSha256") in exploration.COST_POLICIES:
+        mode = self._state.get("reviewSha256")
+        if mode in (*exploration.COST_POLICIES, fifteen.DYNAMIC, fifteen.STRICT):
             metrics = self._binding.api.sizing
             expected = number(entry["expectedReturnBps"], signed=True)
             entry.update(
@@ -1423,10 +1434,15 @@ class DemoSession:
                 )
             )
             covered = Decimal(entry["edgeAfterCostBps"]) > 0
-            if self._state["reviewSha256"] == exploration.DYNAMIC_REVIEW:
+            if mode in (exploration.DYNAMIC_REVIEW, fifteen.DYNAMIC):
                 refusal = None
                 if settled := self._state.get("settledExits", {}).get(entry["instId"]):
-                    result = review.reentry(settled, entry, scan.recent.get(entry["instId"]))
+                    result = review.reentry(
+                        settled,
+                        entry,
+                        scan.recent.get(entry["instId"]),
+                        prefrozen=mode == fifteen.DYNAMIC,
+                    )
                     if result == review.WAIT_FRESH:
                         refusal = result
                     elif not covered:
@@ -1435,7 +1451,7 @@ class DemoSession:
                         note = result
                     else:
                         refusal = result or review.WAIT_GAIN
-            elif self._state["reviewSha256"] == exploration.TRIAL_REVIEW:
+            elif mode == exploration.TRIAL_REVIEW:
                 refusal = review.trial_gate(
                     self._state, self._capacity, entry["instId"], t, covered
                 )
@@ -1771,10 +1787,7 @@ class DemoSession:
                     if (
                         model is not None
                         or previous.get("strategyRecord")
-                        or previous.get("reviewSha256")
                         or previous.get("featureSha256")
-                        or previous.get("notionalPercent")
-                        or previous.get("fullBudget")
                         or (
                             not previous.get("intentRecord")
                             and set(previous.get("book", {})) - {"BTC-USDT-SWAP"}
@@ -1800,6 +1813,18 @@ class DemoSession:
                             raise Rejected(portfolio.UNVERIFIED)
                         policy = fifteen.restore_policy(record, previous["fifteen"])
                         restored["intentPolicy"] = {**policy.entry(), "limit": record["limit"]}
+                    settings = (record or {}).get("options", {})
+                    if any(
+                        type(previous.get(key, default)) is not type(settings.get(key, default))
+                        or previous.get(key, default) != settings.get(key, default)
+                        for key, default in (
+                            ("reviewSha256", None),
+                            ("notionalPercent", 0),
+                            ("sizingSha256", None),
+                            ("fullBudget", False),
+                        )
+                    ):
+                        raise Rejected("原场次复评或预算与策略快照不符")
                     restored.update(
                         experiment=False,
                         threeMinute=True,
@@ -1875,9 +1900,14 @@ class DemoSession:
                     ) != self._state.get("featureSha256"):
                         raise Rejected("原行情来源未核实")
                     self._journal.feature = restored.get("featureSha256")
+                    reviews = (
+                        fifteen.REVIEWS
+                        if restored.get("horizonSeconds") == 900
+                        else exploration.REVIEWS
+                    )
                     if restored.get("reviewSha256") not in (
                         None,
-                        *exploration.REVIEWS,
+                        *reviews,
                     ) or restored.get("reviewSha256") != self._state.get("reviewSha256"):
                         raise Rejected("原续持授权无法核对")
                     saved = restored.get("notionalPercent", 0)
@@ -2919,12 +2949,26 @@ class DemoSession:
                 and self._binding.api._target_percent != exploration.target_of(self._state)
             )
             or any(
-                self._view.get(key) != self._state.get(key)
-                for key in ("fullBudget", "sizingSha256", "notionalPercent")
+                self._view.get(key, default) != self._state.get(key, default)
+                for key, default in (
+                    ("fullBudget", False),
+                    ("sizingSha256", None),
+                    ("notionalPercent", 0),
+                )
             )
             or self._binding.api._unknown
             or self._view.get("featureSha256") != self._state.get("featureSha256")
             or self._view.get("reviewSha256") != self._state.get("reviewSha256")
+            or (
+                self._state.get("fifteen")
+                and not self._closing.is_set()
+                and (
+                    not self._fifteen
+                    or self._binding.api._fifteen is not self._fifteen
+                    or self._state.get("intentRecord")
+                    != self._fifteen.record(self._view["startedAt"])
+                )
+            )
             or self._state.get("strategyRecord")
             != (
                 {
@@ -2984,9 +3028,9 @@ class DemoSession:
                 stop = portfolio.scoped(account, symbol).stops[0]
                 if stop["algoId"] != stop_id:
                     lock("algo_evidence")
-                if exploration.exit_signal(self._strategy, pos.net, pos.average, pos.mark) or (
-                    pos.net * (pos.mark - number(held["normal"], positive=True)) <= 0
-                ):
+                if exploration.exit_signal(
+                    self._fifteen or self._strategy, pos.net, pos.average, pos.mark
+                ) or (pos.net * (pos.mark - number(held["normal"], positive=True)) <= 0):
                     lock("algo_expired")
             if not 0 <= self.timeline_ms() - checked_at <= QUOTE_MS:
                 lock("recheck_timeout")
@@ -3253,7 +3297,7 @@ class DemoSession:
                 held = leg["holding"]
                 scope = portfolio.scoped(account, symbol)
                 now = self._now()
-                row = None
+                code, facts, row = "risk", {}, None
                 if (
                     not (
                         problem
@@ -3267,23 +3311,48 @@ class DemoSession:
                     and self._active.is_set()
                 ):
                     current = "long" if scope.positions[symbol].net > 0 else "short"
-                    row = self._fifteen.renew(symbol, held, now, book, current)
-                if row:
+                    code, facts, row = self._fifteen.renew(
+                        symbol, leg, now, book, current, self._binding.api
+                    )
+                if not self._active.is_set():
+                    return
+                if self._closing.is_set():
+                    code = "finish"
+                reason = review.explain(code, facts)
+                event = {
+                    "kind": "risk",
+                    "instId": symbol,
+                    "decisionId": held["decisionId"],
+                    "reviewCode": code,
+                    "previousExitAt": held["exitAt"],
+                    "reviewedAt": self.timeline_ms(),
+                    "reason": reason,
+                    **facts,
+                }
+                if code == "renew":
                     self._save(
-                        {
-                            "kind": "risk",
-                            "instId": symbol,
-                            "decisionId": held["decisionId"],
-                            "nextReviewAt": row["reviewAt"],
-                            "reason": "十五分钟同向复核通过，保留原保护，不加仓。",
-                        },
+                        {**event, "nextReviewAt": row["reviewAt"], "reviewId": row["decisionId"]},
                         leg=symbol,
                         holding={**held, "exitAt": row["reviewAt"]},
                         extensions=leg.get("extensions", 0) + 1,
-                        reviewedAt=now,
+                        weakWindows=facts.get("weakWindows", 0),
+                        reviewedAt=event["reviewedAt"],
                     )
-                elif self._active.is_set():
-                    self._close_leg(symbol, scope, held, "十五分钟续持条件不符，仅减原仓。")
+                    self._view["experimentStatus"] = reason
+                else:
+                    if self._state.get("reviewSha256") == fifteen.DYNAMIC and row:
+                        self._save(
+                            event,
+                            leg=symbol,
+                            exitSignal={
+                                "key": row["forecastKeySha256"],
+                                "end": row["targetEnd"],
+                                "expected": row["expectedReturnBps"],
+                            },
+                        )
+                    else:
+                        self._save(event)
+                    self._close_leg(symbol, scope, held, reason)
             return
         model = None
         if (
@@ -3504,7 +3573,8 @@ class DemoSession:
             and self._active.is_set()
             and self._binding.executor
             and (
-                self._fifteen is not None or self._state.get("reviewSha256") in exploration.REVIEWS
+                (self._fifteen is not None and self._fifteen.mode != fifteen.SINGLE)
+                or self._state.get("reviewSha256") in exploration.REVIEWS
             )
             and self._view.get("reviewSha256") == self._state.get("reviewSha256")
             and not self._closing.is_set()
@@ -3633,7 +3703,8 @@ class DemoSession:
             exitBlocked=True,
             **(
                 {"cooldown": self.timeline_ms() + three.BAR}
-                if self._state.get("reviewSha256") not in (None, exploration.DYNAMIC_REVIEW)
+                if self._state.get("reviewSha256") in exploration.REVIEWS
+                and self._state.get("reviewSha256") != exploration.DYNAMIC_REVIEW
                 else {}
             ),
             quantity=close["body"]["sz"],

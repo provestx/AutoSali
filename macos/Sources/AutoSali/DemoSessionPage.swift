@@ -81,8 +81,9 @@
         }
         if canChooseMode { modePanel }
         if !hasSession { setup }
-        if model.demo.mode == .three && action == .three && canChooseMode && status?.startedAt == nil {
-          explorationSettings
+        if canChooseMode && status?.startedAt == nil {
+          if model.demo.mode == .three { explorationSettings }
+          if model.demo.mode == .fifteen { fifteenSettings }
         }
         if let status, let account = status.account, status.verified, status.source == .official {
           DemoHome(status: status, account: account).equatable()
@@ -198,8 +199,8 @@
             Picker("预测时效", selection: $model.demo.mode) {
               Text("24 小时").tag(DemoSessionControls.Mode.experiment)
               Text("180 秒").tag(DemoSessionControls.Mode.three)
-              Text("15 分钟").tag(DemoSessionControls.Mode.fifteen)
-            }.pickerStyle(.segmented).labelsHidden().controlSize(.large).frame(maxWidth: 320)
+              Text("900 秒 · 15 分钟").tag(DemoSessionControls.Mode.fifteen)
+            }.pickerStyle(.segmented).labelsHidden().controlSize(.large).frame(maxWidth: 380)
               .accessibilityIdentifier("demo.horizon")
               .disabled(model.disabled || status?.processing == true)
             Spacer(minLength: 0)
@@ -207,25 +208,12 @@
           if model.demo.mode == .fifteen {
             if let package = desk.info?.deployment?.usable(at: model.now) {
               Text(package.build + " · " + package.coverage)
-              if status?.startedAt == nil {
-                if let plan = model.demo.nextStrategy, plan.rule.intent, plan.rule.horizons?.contains(900) == true {
-                  Text(plan.label + " · " + plan.fingerprint)
-                  Picker("本场席位上限", selection: $model.demo.positionLimit) {
-                    ForEach(1...plan.rule.maxPositions, id: \.self) { n in Text("\(n) 席").tag(n) }
-                  }.pickerStyle(.segmented).frame(maxWidth: 420).accessibilityIdentifier("demo.intent.limit")
-                  Text(plan.rule.thresholds).font(.callout)
-                  if let until = plan.rule.validUntilMs {
-                    Text("策略有效至北京 " + DemoSessionStatus.beijingTime(until) + "，须同时满足模型有效期。")
-                  }
-                } else {
-                  Button("打开策略中心，安装并选择支持 900 秒的意图策略") { library.expanded = true; scrollToTop() }
-                }
-              } else if let plan = status?.intentPolicy {
-                Text("本场已冻结 · " + plan.allocation)
-              }
-              Text("预测与行情均按实际到达时间核验，回执迟到不补单。扣费后可能亏损。").foregroundStyle(.secondary)
             } else if status?.resumeExits != true {
-              Text("请到更新中心 → ProvMO → 检查模拟部署，安装有效的 15 分钟预测包。")
+              Label("请在更新中心安装有效的 15 分钟模拟部署。", systemImage: "info.circle")
+                .foregroundStyle(Style.amber)
+            }
+            if let plan = status?.intentPolicy {
+              Text("本场已冻结 · " + plan.allocation + " · " + DemoSessionStatus.targetLabel(status?.budgetChoice ?? 0))
             }
           } else if status?.resumeExits != true { experimentModel }
         } else if !hasSession {
@@ -259,6 +247,68 @@
       }
     }
 
+    private var fifteenSettings: some View {
+      VStack(alignment: .leading, spacing: 16) {
+        Panel("策略与资金") {
+          if let plan = model.demo.nextStrategy, plan.rule.intent, plan.rule.horizons?.contains(900) == true {
+            HStack {
+              Text(plan.label).font(.headline)
+              Text(plan.fingerprint).font(.caption.monospaced()).help(plan.digest)
+              Spacer()
+              Button("切换策略") { library.expanded = true; scrollToTop() }
+            }
+            Text(plan.rule.thresholds).font(.callout).fixedSize(horizontal: false, vertical: true)
+            if let until = plan.rule.validUntilMs {
+              Text("策略有效至北京 " + DemoSessionStatus.beijingTime(until) + "，须同时满足模型有效期。")
+                .font(.caption).foregroundStyle(.secondary)
+            }
+            Picker("本场最多持有", selection: $model.demo.positionLimit) {
+              ForEach(1...plan.rule.maxPositions, id: \.self) { n in Text("\(n) 席").tag(n) }
+            }.pickerStyle(.segmented).frame(maxWidth: 420).accessibilityIdentifier("demo.intent.limit")
+            Divider()
+            budgetPicker
+          } else {
+            Label("15 分钟模拟探索需要支持 900 秒的策略。", systemImage: "slider.horizontal.3")
+            Button("打开策略中心，安装并选择档位") { library.expanded = true; scrollToTop() }
+          }
+        }
+        Panel("行情与持仓") {
+          Label("启动即扫描 · 按整刻钟预测", systemImage: "clock")
+          Text("逐币回读已确认的公开分钟线。缺数、已过截止或回执迟到时跳过，不补单。委托与保护仅限官方模拟专户。")
+            .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+          Divider()
+          reviewOptions
+        }
+        HStack {
+          Spacer()
+          Button(action: scrollToTop) { Label("返回会话操作", systemImage: "arrow.up.to.line") }.buttonStyle(.link)
+        }
+      }.disabled(model.disabled || status?.processing == true)
+    }
+
+    @ViewBuilder private var reviewOptions: some View {
+      Toggle(model.demo.mode == .fifteen ? "连续持仓 · 每 900 秒复评" : "连续持仓 · 每 180 秒复评", isOn: $model.demo.rolling)
+        .accessibilityIdentifier("demo.rolling")
+      if model.demo.rolling {
+        VStack(alignment: .leading, spacing: 10) {
+          Toggle("成本感知 · 抑制频繁换仓", isOn: $model.demo.costAware)
+            .accessibilityIdentifier("demo.costAware")
+          if model.demo.costAware {
+            Toggle("严格成本筛选 · 每次开仓都须覆盖预计费用", isOn: $model.demo.strictCost)
+              .accessibilityIdentifier("demo.strictCost")
+            DisclosureGroup(model.demo.strictCost ? "严格筛选 · 可能整场空仓" : "动态换仓 · 首次试仓可能低于成本") {
+              Text(model.demo.strictCost ? DemoSessionStatus.costTerms : DemoSessionStatus.dynamicTerms)
+                .lineSpacing(3).fixedSize(horizontal: false, vertical: true).padding(.top, 4)
+            }.font(.callout).foregroundStyle(.secondary)
+          } else {
+            Text("仅同向达标续持，最多 10 个窗口。").font(.callout).foregroundStyle(.secondary)
+          }
+        }.quietGroup()
+      } else {
+        Text("每个预测窗口到期只减仓退出。").font(.callout).foregroundStyle(.secondary)
+      }
+    }
+
     private var explorationSettings: some View {
       VStack(alignment: .leading, spacing: 16) {
         Panel("策略与资金") {
@@ -266,7 +316,7 @@
             Toggle("使用策略库", isOn: $model.demo.useCatalog)
               .fontWeight(.semibold).accessibilityIdentifier("strategy.use")
             Spacer()
-            if let pick = model.demo.nextStrategy {
+            if let pick = model.demo.nextStrategy, !pick.rule.intent {
               Text(pick.label).fontWeight(.medium)
               Text(pick.fingerprint).font(.caption.monospaced()).help(pick.digest)
                 .accessibilityIdentifier("strategy.previewDigest")
@@ -275,7 +325,7 @@
             }
           }
           if model.demo.useCatalog {
-            if let pick = model.demo.nextStrategy {
+            if let pick = model.demo.nextStrategy, !pick.rule.intent {
               StrategyConditions(rule: pick.rule).quietGroup()
               Picker("本场最多持有", selection: $model.demo.positionLimit) {
                 ForEach(1...pick.rule.maxPositions, id: \.self) { n in Text("\(n) 币").tag(n) }
@@ -311,26 +361,7 @@
             : "预测与执行均使用 OKX 模拟盘。稀疏合约可能缺少有效分钟线。")
             .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
           Divider()
-          Toggle("连续持仓 · 每 180 秒复评", isOn: $model.demo.rolling)
-            .accessibilityIdentifier("demo.rolling")
-          if model.demo.rolling {
-            VStack(alignment: .leading, spacing: 10) {
-              Toggle("成本感知 · 抑制频繁换仓", isOn: $model.demo.costAware)
-                .accessibilityIdentifier("demo.costAware")
-              if model.demo.costAware {
-                Toggle("严格成本筛选 · 每次开仓都须覆盖预计费用", isOn: $model.demo.strictCost)
-                  .accessibilityIdentifier("demo.strictCost")
-                DisclosureGroup(model.demo.strictCost ? "严格筛选 · 可能整场空仓" : "动态换仓 · 首次试仓可能低于成本") {
-                  Text(model.demo.strictCost ? DemoSessionStatus.costTerms : DemoSessionStatus.dynamicTerms)
-                    .lineSpacing(3).fixedSize(horizontal: false, vertical: true).padding(.top, 4)
-                }.font(.callout).foregroundStyle(.secondary)
-              } else {
-                Text("仅同向达标续持，最多 10 个窗口。").font(.callout).foregroundStyle(.secondary)
-              }
-            }.quietGroup()
-          } else {
-            Text("每个预测窗口到期只减仓退出。").font(.callout).foregroundStyle(.secondary)
-          }
+          reviewOptions
         }
         HStack {
           Spacer()
@@ -349,9 +380,11 @@
           }
           Text("满仓探索").tag(DemoSessionStatus.fullBudgetChoice)
         }.pickerStyle(.segmented).frame(maxWidth: 650).accessibilityIdentifier("demo.notionalPercent")
-        let slots = model.demo.useCatalog ? model.demo.positionLimit : 3
-        if let status, !model.demo.useCatalog || model.demo.nextStrategy != nil {
-          Text(status.targetSummary(model.demo.notionalPercent, slots: slots))
+        let usePlan = model.demo.mode == .fifteen || model.demo.useCatalog
+        let slots = usePlan ? model.demo.positionLimit : 3
+        let cap = model.demo.mode == .fifteen ? model.demo.nextStrategy?.rule.targetBps : nil
+        if let status, !usePlan || model.demo.nextStrategy != nil {
+          Text(status.targetSummary(model.demo.notionalPercent, slots: slots, targetBps: cap))
             .font(.callout.monospacedDigit())
         }
         if model.demo.notionalPercent == DemoSessionStatus.fullBudgetChoice {
@@ -580,7 +613,7 @@
       }
       if status.recoveryChecks != nil { return "暂缓提交，正在按原编号只读复核，不重发委托。" }
       if status.state == .finishing {
-        if status.resumeExits == true { return "执行已暂停。核实原专户后，选择 180 秒并确认恢复收尾。" }
+        if status.resumeExits == true { return "执行已暂停。核实原专户后，选择原预测时效并确认恢复收尾。" }
         if status.finishImmediate == true && status.verified {
           return "停止新增，逐币核对原单、成交、保护和净仓。仅退出核实的原仓，所有待办核清后结束。"
         }
@@ -644,7 +677,7 @@
       if status.configured == nil { return "后台尚未报告凭据状态。请核对本机版本并刷新。" }
       if !configured { return "先设置模拟盘 API。验证通过后自动监测专户，模型需单独确认。" }
       if !status.verified { return "已保存凭据。请先验证模拟专户身份、权限及连接。" }
-      if action == .monitor { return "启动后记录专户变化。两种时效的模拟委托均需另行确认。" }
+      if action == .monitor { return "启动后记录专户变化。各时效的模拟委托均需另行确认。" }
       if action == .three && model.demo.mode == .fifteen {
         return "请核对模拟部署、900 秒意图策略、专户和席位。按合约独立核验，允许空仓。"
       }
@@ -722,7 +755,7 @@
           Spacer()
           Text(version).fontWeight(.medium)
         }
-        Text("一个模型支持 24 小时和 180 秒预测。选择时效不会启动会话。")
+        Text(model.demo.mode == .fifteen ? "900 秒使用独立的模拟部署和策略。选择时效不会启动会话。" : "一个模型支持 24 小时和 180 秒预测。选择时效不会启动会话。")
           .foregroundStyle(.secondary)
         Button("查看 ProvMO") { model.page = .provmo }
       }
@@ -730,6 +763,7 @@
 
     private var version: String {
       if desk.busy { return "正在核对…" }
+      if model.demo.mode == .fifteen { return desk.info?.deployment?.usable(at: model.now)?.build ?? "未核实" }
       if desk.info?.unifiedReady == true { return "ProvMO 0.1" }
       if desk.info?.damaged == true || desk.info?.unifiedDamaged == true { return "校验未通过" }
       guard desk.info != nil else { return "未核实" }

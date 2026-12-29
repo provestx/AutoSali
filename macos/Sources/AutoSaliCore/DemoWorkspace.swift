@@ -29,6 +29,21 @@ extension DemoSessionStatus {
     }
   }
 
+  public func filteredFifteen(_ filter: SignalFilter, search: String = "") -> [FifteenRow] {
+    let word = search.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+    return (fifteenRows ?? []).filter { row in
+      guard word.isEmpty || row.instId.contains(word) else { return false }
+      switch filter {
+      case .all: return true
+      case .long: return row.side == "long"
+      case .short: return row.side == "short"
+      case .flat: return row.side == "flat"
+      case .gap: return row.phase == "gap"
+      case .reused: return false
+      }
+    }
+  }
+
   public var scanQueueLabel: String {
     state == .running && threeScan?.scanDone == nil ? "待扫描" : "未覆盖"
   }

@@ -55,7 +55,7 @@ class Round:
         self.decisions = {}
         self.consumed = set()
 
-    def register(self, symbol, prediction, committed, positions, cost):
+    def register(self, symbol, prediction, committed, positions, cost, *, weak_windows=None):
         s = self.snapshot
         require(
             symbol in self.candidates and symbol not in self.decisions, "不在当期合格清单或回执重复"
@@ -66,7 +66,7 @@ class Round:
             "预测未按时落账，不补发",
         )
         portfolio = Portfolio(tuple(sorted(positions.items())), s.seats, cost)
-        intent = s.policy.decide(prediction, portfolio, s.capability)
+        intent = s.policy.decide(prediction, portfolio, s.capability, weak_windows=weak_windows)
         self.decisions[symbol] = Decision(prediction, committed, cost, intent)
         return intent
 

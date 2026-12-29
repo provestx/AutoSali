@@ -555,13 +555,13 @@ class DemoAPI:
         from .features import Features
 
         if fifteen is not None:
-            from ..demo_fifteen import Run
+            from ..demo_fifteen import Run, options
 
             if (
                 type(fifteen) is not Run
                 or not public_input
                 or strategy is not None
-                or target_percent
+                or fifteen.settings != options(fifteen.mode, target_percent)
             ):
                 raise Rejected("15 分钟独立模拟授权不符")
         if type(public_input) is not bool:
@@ -1641,6 +1641,7 @@ class DemoAPI:
             slots=limit,
             sizing=self.sizing,
             settled=settled,
+            target_bps=self._fifteen.rule.targetBps if self._fifteen else None,
         )
         portfolio.budget(
             funds,

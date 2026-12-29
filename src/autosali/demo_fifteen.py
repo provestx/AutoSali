@@ -6,9 +6,14 @@ from itertools import batched
 from uuid import uuid4
 
 from . import demo_portfolio as portfolio
+from . import demo_review as review
+from . import demo_three_strategy as exploration
 from .abi.bcd import forecast
 from .abi.runtime import Round, Snapshot
+from .demo_experiment_risk import TARGETS
+from .demo_session_orders import QUOTE_MS
 from .demo_target_market import Market, market_rows
+from .okx.demo import DemoError
 from .settings import Rejected
 from .strategies.intent import Policy
 from .updates.payload import require, sha
@@ -18,16 +23,37 @@ MODEL = "ProvMO-15M"
 STEP = 900_000
 LEGACY = "d4750a9fe151a0496f0b2996e69e67d6d3f24b9b45f5cd46f2edc23f3bd452b3"
 CONTRACT = sha(b"autosali.intent.v1/provmo.forecast.v1/okx-demo/isolated-net-no-add-reduce-only.v1")
+# 旧客户端不发送复评选择，维持原版最小张数、同向续持。新授权不能跨周期复用。
+SINGLE = sha(b"autosali.900.review.v1/single")
+ROLLING = sha(b"autosali.900.review.v1/hold/max10")
+DYNAMIC = sha(b"autosali.900.review.v1/dynamic/weak2/max10/post-flat")
+STRICT = sha(b"autosali.900.review.v1/strict/weak2/max10/fees-spread-impact-buffer")
+REVIEWS = (SINGLE, ROLLING, DYNAMIC, STRICT)
 INVALID = "官方模拟部署、意图策略或本场授权未核实"
 WAIT = "等待下一次预测，行情缺失或迟到不补单。"
 LOCAL = (ValueError, ArithmeticError, OSError, TypeError, KeyError)
 
 
+def options(mode, target):
+    require(type(target) is int and target in (*TARGETS, exploration.FULL), INVALID)
+    if mode is None:
+        require(target == 0, INVALID)
+        return {}
+    require(mode in REVIEWS, INVALID)
+    return {"reviewSha256": mode, **exploration.sizing_fields(target)}
+
+
 def restore_policy(record, digest):
     entry = record["entry"]
     rule = Policy.parse(entry["rule"])
+    config = record.get("options", {})
+    require(isinstance(config, dict), INVALID)
+    expected = options(config.get("reviewSha256"), exploration.target_of(config))
     require(
-        rule.entry() == entry
+        config == expected
+        and type(config.get("notionalPercent", 0)) is int
+        and type(config.get("fullBudget", False)) is bool
+        and rule.entry() == entry
         and record["model"] == digest
         and type(record["limit"]) is int
         and 1 <= record["limit"] <= rule.maxPositions,
@@ -92,7 +118,9 @@ def audit(p, generated, reference, receipt):
 
 
 class Run:
-    def __init__(self, deployment, policy, seats, at):
+    def __init__(self, deployment, policy, seats, at, *, mode=None, target_percent=0):
+        self.settings = options(mode, target_percent)
+        self.mode = mode
         self.deployment = deployment
         self.snapshot = Snapshot(deployment.capability, policy, seats)
         self.market = Market()
@@ -101,8 +129,19 @@ class Run:
         self.registered = {}
         self.entered = 0
         self.attempts = set()
+        self.recent = {}
         self.retry_at = 0
         self.quoted = 0
+        self.previewed = None
+
+    def record(self, started):
+        return {
+            "entry": self.rule.entry(),
+            "limit": self.seats,
+            "model": self.snapshot.capability.digest,
+            "startedAt": started,
+            **({"options": self.settings} if self.settings else {}),
+        }
 
     @property
     def rule(self):
@@ -127,16 +166,70 @@ class Run:
         del self.registered[name]
         return result.side
 
-    def renew(self, symbol, held, at, book, current):
+    def renew(self, symbol, leg, at, book, current, api):
+        held = leg["holding"]
         row = self.registered.pop(symbol, None)
         if not row or row["targetStart"] != held["exitAt"] or not self.round:
-            return None
-        intent = self.round.decisions[symbol].intent
+            return "input", {}, None
+        decision = self.round.decisions[symbol]
+        intent = decision.intent
         try:
             decided = self.round.consume(symbol, intent, at, book, verified=True, scope="okx-demo")
         except Rejected:
-            return None
-        return row if decided.action == "hold" and decided.side == current else None
+            return "stale", {}, None
+        if self.mode is not None and leg.get("extensions", 0) >= review.MAX_EXTENSIONS:
+            return "limit", {}, None
+        if decided.action != "hold" or decided.side != current:
+            return ("reverse" if intent.reason == "accepted" else "flat"), {}, row
+        if self.mode is None:
+            return "renew", {}, row
+        # 复评只消费本格已封存的同币意图，盘口复核只能否决续持。
+        try:
+            mark, quote, depth, spread, fee, slip = api.review_market(symbol, leg)
+            now = api.account_clock()
+        except DemoError as exc:
+            if exc.kind not in (
+                "protocol",
+                "validation",
+                "paused",
+                "timeout",
+                "network",
+                "rate_limit",
+            ):
+                raise
+            return "market", {}, None
+        except LOCAL:
+            return "market", {}, None
+        p = decision.prediction
+        net = Decimal(held["net"])
+        ref = Decimal(row["referencePx"])
+        if net * (mark - Decimal(held["normal"])) <= 0:
+            return "stop", {}, None
+        if signal := exploration.exit_signal(self, net, Decimal(held["average"]), mark):
+            return signal, {}, None
+        if not (
+            p.target <= now < min(p.target + review.GRACE, p.expires, intent.review_at)
+            and 0 <= now - quote < QUOTE_MS
+        ):
+            return "stale", {}, None
+        if depth < abs(net):
+            return "depth", {}, None
+        if fee > 5 or spread > 10 or slip > 10 or abs(mark - ref) > Decimal(".002") * ref:
+            return "cost", {}, None
+        if self.mode in (DYNAMIC, STRICT):
+            direction = "flat" if intent.reason == "direction_or_cost" else current
+            code, facts = review.retain(
+                current,
+                direction,
+                p.probability,
+                p.mean,
+                fee,
+                spread,
+                slip,
+                leg.get("weakWindows", 0),
+            )
+            return code, facts, row
+        return "renew", {}, row
 
     def _publish(self, session, account, target):
         api = session._binding.api
@@ -207,12 +300,19 @@ class Run:
         for name, (point, p) in rows.items():
             cost = Decimal(self.rule.comparisonBps) + market.candidates[name][1]
             try:
-                intent = self.round.register(name, p, committed, positions, cost)
+                leg = session._state.get("book", {}).get(name, {})
+                weak = (
+                    leg.get("weakWindows", 0)
+                    if self.mode in (DYNAMIC, STRICT) and self.rule.rebalanceEvery == 1
+                    else None
+                )
+                intent = self.round.register(name, p, committed, positions, cost, weak_windows=weak)
             except Rejected:
                 continue
             row = {
                 **point,
                 "committedAt": committed,
+                "forecastKeySha256": sha(f"{p.model}/{p.symbol}/{p.target}/{p.horizon}".encode()),
                 "side": intent.side,
                 "reviewAt": intent.review_at,
                 "costCovered": abs(p.mean) > cost,
@@ -272,9 +372,25 @@ class Run:
                 continue
             if not session._active.is_set() or session._closing.is_set():
                 return
-            session._view["experimentStatus"] = session._three_entry(
-                account, dict(row), self, risk_book
+            entry = dict(row)
+            reason = session._three_entry(account, entry, self, risk_book)
+            if reason == review.WAIT_GAIN:
+                self.recent[name] = entry
+            session._save(
+                {
+                    "kind": "risk",
+                    "instId": name,
+                    "decisionId": row["decisionId"],
+                    "reason": reason,
+                    "costSkipped": reason in review.COST_SKIPS,
+                    **{
+                        k: entry[k]
+                        for k in ("entryCheck", *review.COST_FIELDS, *review.REENTRY_FIELDS)
+                        if k in entry
+                    },
+                }
             )
+            session._view["experimentStatus"] = reason
             session._view["fifteenQueue"] = len(names) - 1
             return
 
@@ -299,6 +415,98 @@ class Run:
             session._save(event, fifteenDue=due[1:])
             session._view["fifteenLabel"] = event
 
+    def _scan(self, session, t, at):
+        """首轮立即查清单。冻结后和跨日空档只预览，新目标必须重新取得有效清单。"""
+        if self.market.target == t or at < self.retry_at:
+            return
+        if not t - STEP <= at < t - 10000 and self.previewed == t:
+            return
+        api = session._binding.api
+        view = session._view
+        try:
+            _, universe, excluded, prices = api.three_market()
+            if not session._active.is_set() or session._closing.is_set():
+                return
+            view.update(
+                fifteenScanned=len(universe) + excluded,
+                fifteenScannedAt=at,
+                fifteenEligible=0,
+                fifteenReady=0,
+                fifteenLoaded=0,
+                fifteenFailed=0,
+                fifteenPredicted=0,
+                fifteenSkipped=0,
+                fifteenQueue=0,
+                fifteenRows=[],
+                fifteenPreview=True,
+                warmingFifteen=False,
+            )
+            if not t - STEP <= at < t - 10000 or api.account_clock() >= t - 10000:
+                self.previewed = t
+                view["experimentStatus"] = (
+                    "已扫描市场，当前不在有效采集期。下一可用窗口将重新核对清单。"
+                )
+                return
+            self.market.begin(
+                api.features,
+                prices,
+                view["fifteenScanned"],
+                t,
+                session._state.get("book", {}),
+                self.snapshot,
+            )
+            if self.market.target != t:
+                return
+            view.update(fifteenPreview=False, fifteenEligible=len(self.market.candidates))
+            view["experimentStatus"] = (
+                "已扫描市场，正在分批回读各币本月已确认分钟线。"
+                if self.market.candidates
+                else "本轮没有符合合约、报价和策略要求的候选。"
+            )
+        except LOCAL:
+            self.retry_at = min(at + 15000, t)
+            view["experimentStatus"] = "公开、模拟专户或参考合约清单不完整，稍后重试。"
+
+    def _progress(self, view, t, at):
+        market = self.market
+        if market.target != t:
+            return
+        names = set(market.candidates)
+        loaded = market.loaded.copy() & names
+        failed = market.failed.copy().keys() & names
+        ready = (market.ready.copy().keys() & names) - failed
+        if at >= t - 10000:
+            failed |= names - ready
+        view.update(
+            fifteenLoaded=len(loaded),
+            fifteenReady=len(ready),
+            fifteenFailed=len(failed),
+            warmingFifteen=bool(names - ready - failed) and at < t - 10000,
+        )
+        decisions = self.registered if self.round and self.round.target == t else {}
+        results = []
+        for name in sorted(names, key=lambda s: (s not in decisions, s not in ready, s))[:256]:
+            phase = (
+                "ready"
+                if name in ready
+                else "gap"
+                if name in failed
+                else "loading"
+                if name in loaded
+                else "queued"
+            )
+            item = {"instId": name, "phase": phase}
+            if name in decisions:
+                row = decisions[name]
+                item.update(
+                    side=row["side"],
+                    action=row["intent"]["action"],
+                    probabilityUp=row["probabilityUp"],
+                    expectedReturnBps=row["expectedReturnBps"],
+                )
+            results.append(item)
+        view["fifteenRows"] = results
+
     def step(self, session, account):
         at = session.timeline_ms()
         if at >= self.next:
@@ -315,28 +523,14 @@ class Run:
             self._label(session, at)
         view = session._view
         if not self.snapshot.valid(t):
+            view["warmingFifteen"] = False
             view["experimentStatus"] = "模型或策略已到期，仅保护和收尾。"
             return
         api = session._binding.api
-        if self.market.target != t and self.retry_at <= at < t - 10000 and at >= t - 899000:
-            try:
-                _, universe, excluded, prices = api.three_market()
-                self.market.begin(
-                    api.features,
-                    prices,
-                    len(universe) + excluded,
-                    t,
-                    session._state.get("book", {}),
-                    self.snapshot,
-                )
-                view.update(
-                    fifteenScanned=self.market.total, fifteenEligible=len(self.market.candidates)
-                )
-            except LOCAL:
-                self.retry_at = at + 15000
-                view["experimentStatus"] = "公开、模拟专户或参考合约清单不完整，稍后重试。"
-                return
-        if self.market.target == t and t - 40000 <= at < t - 12000 and self.quoted != t:
+        self._scan(session, t, at)
+        if self.market.target != t:
+            return
+        if t - 40000 <= at < t - 12000 and self.quoted != t:
             # 长时间预热后，在冻结前用本轮模拟公开报价更新策略成本。执行前另核盘口。
             try:
                 fresh = api.fifteen_quotes()
@@ -346,18 +540,19 @@ class Run:
                 self.quoted = t
                 self.market.candidates = {s: fresh[s] for s in self.market.candidates if s in fresh}
                 view["fifteenEligible"] = len(self.market.candidates)
-        view["warmingFifteen"] = self.market.target == t and at < t - 10000
+        self._progress(view, t, at)
         if (
-            self.market.target != t
-            or at < t - 5000
+            at < t - 5000
             or session._state.get("fifteenLast", 0) >= t
             or (self.round and self.round.target == t)
         ):
             return
         try:
             self._publish(session, account, t)
+            self._progress(session._view, t, at)
         except LOCAL:
-            view["experimentStatus"] = "本格推理、市场时钟或账户快照核验失败，保留退出。"
+            self.registered = {}
+            session._view["experimentStatus"] = "本格推理、市场时钟或账户快照核验失败，保留退出。"
 
 
 def matches_spec(product, spec):

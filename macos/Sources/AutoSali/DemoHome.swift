@@ -22,22 +22,7 @@
             DemoHoldings(status: status, account: account)
           }
           if status.horizonSeconds == 900 {
-            Panel("15 分钟预测与策略") {
-              if let plan = status.intentPolicy { Text(plan.allocation + " · " + plan.fingerprint) }
-              Text("扫描 \(status.fifteenScanned ?? 0) · 候选 \(status.fifteenEligible ?? 0) · 已预测 \(status.fifteenPredicted ?? 0) · 跳过 \(status.fifteenSkipped ?? 0)")
-              Text(status.experimentMessage ?? "正在核对行情")
-              if let point = status.fifteenPoint {
-                Text(point.instId + (point.mode == "extrapolated" ? " · 实验外推，未原生训练" : " · 原生")
-                  + (point.costCovered ? " · 预测覆盖估计成本" : " · 未覆盖估计成本"))
-                Text(DemoSessionStatus.beijingTime(point.targetStart) + (point.decisionUp ? " · 判涨" : " · 判跌")
-                  + String(format: " · 上涨概率 %.2f%% · 预测收益 %+.3f bp", (Double(point.probabilityUp) ?? 0) * 100, Double(point.expectedReturnBps) ?? 0))
-                Text(String(format: "5%% / 50%% / 95%% 分位  %.3f / %.3f / %.3f bp", point.q05Bps, point.q50Bps, point.q95Bps))
-                Text("区间来源 " + point.quantileSources.joined(separator: "、")).foregroundStyle(.secondary)
-              }
-              if let label = status.fifteenLabel {
-                Text((label.instId ?? "BTC-USDT-SWAP") + " · " + DemoSessionStatus.beijingTime(label.targetStart) + String(format: " · 已到期标的收益 %+.3f bp", label.actualBps))
-              }
-            }
+            FifteenScanSummary(status: status)
           } else {
           ViewThatFits(in: .horizontal) {
             HStack(alignment: .top, spacing: 14) {
@@ -183,7 +168,9 @@
         } else if book.items.count == book.limit && status.state == .running {
           Label("本场 \(book.limit) 席已满 · 继续逐币管理，空出席位后再评估新仓", systemImage: "checkmark.circle")
         }
-        if status.rolling {
+        if status.horizonSeconds == 900 {
+          Text("900 秒 · " + (status.fifteenReview?.summary ?? "同向达标续持")).font(.callout)
+        } else if status.rolling {
           if status.reviewSha256 == DemoSessionStatus.dynamicReview {
             Text("动态换仓 · 每 180 秒复评 · 空席可补新币 · 同币等新信号并核算成本").font(.callout)
           } else if status.reviewSha256 == DemoSessionStatus.trialReview {
@@ -222,7 +209,7 @@
         }
         DisclosureGroup("预算、逐币测算与最近委托", isExpanded: $showDetails) {
           VStack(alignment: .leading, spacing: 10) {
-            Text(status.targetSummary(status.budgetChoice, slots: book.limit))
+            Text(status.targetSummary(status.budgetChoice, slots: book.limit, targetBps: status.intentPolicy?.rule.targetBps))
             if let detail = book.cashDetail { Text(detail) }
             Text(status.utilization ?? "名义使用率待仓位核实")
             ForEach(legs) { item in
@@ -356,6 +343,52 @@
         }
         Text("下次评估 · " + DemoSessionStatus.beijingTime(next)).font(.callout.monospacedDigit())
       }.accessibilityElement(children: .combine)
+    }
+  }
+
+  @MainActor struct FifteenScanSummary: View {
+    let status: DemoSessionStatus
+
+    var body: some View {
+      Panel("900 秒 · 市场扫描", status.fifteenPreview == true ? "仅预览" : "北京时间") {
+        if let plan = status.intentPolicy {
+          Text(plan.allocation + " · " + plan.fingerprint).font(.headline)
+        }
+        if let at = status.fifteenScannedAt {
+          Text("清单 " + DemoSessionStatus.beijingTime(at) + " · 扫描 \(status.fifteenScanned ?? 0) · 候选 \(status.fifteenEligible ?? 0)")
+            .monospacedDigit()
+          if status.fifteenPreview != true {
+            let count = status.fifteenEligible ?? 0
+            let loaded = status.fifteenLoaded ?? 0
+            let ready = status.fifteenReady ?? 0
+            if status.warmingFifteen == true && count > 0 {
+              ProgressView(value: Double(loaded), total: Double(count)).accessibilityLabel("行情回读")
+            }
+            Text("已回读 \(loaded) · 就绪 \(ready) · 缺数 \(status.fifteenFailed ?? 0) · 已预测 \(status.fifteenPredicted ?? 0) · 跳过 \(status.fifteenSkipped ?? 0)")
+              .font(.callout.monospacedDigit())
+          }
+        }
+        if status.state == .running, let next = status.nextFifteenAt {
+          Text("下一目标 " + DemoSessionStatus.beijingTime(next)).foregroundStyle(.secondary)
+        }
+        Text(status.experimentMessage ?? "正在核对行情").fixedSize(horizontal: false, vertical: true)
+        recent
+      }.accessibilityIdentifier("demo.fifteen.scan")
+    }
+
+    @ViewBuilder private var recent: some View {
+      if let point = status.fifteenPoint {
+        Divider()
+        Text("最近预测 · " + point.instId + (point.mode == "extrapolated" ? " · 实验外推，未原生训练" : " · 原生")
+          + (point.costCovered ? " · 预测覆盖估计成本" : " · 未覆盖估计成本"))
+        Text(DemoSessionStatus.beijingTime(point.targetStart) + (point.decisionUp ? " · 判涨" : " · 判跌")
+          + String(format: " · 上涨概率 %.2f%% · 预测收益 %+.3f bp", (Double(point.probabilityUp) ?? 0) * 100, Double(point.expectedReturnBps) ?? 0))
+        Text(String(format: "5%% / 50%% / 95%% 分位  %.3f / %.3f / %.3f bp", point.q05Bps, point.q50Bps, point.q95Bps))
+        Text("区间来源 " + point.quantileSources.joined(separator: "、")).foregroundStyle(.secondary)
+      }
+      if let label = status.fifteenLabel {
+        Text((label.instId ?? "BTC-USDT-SWAP") + " · " + DemoSessionStatus.beijingTime(label.targetStart) + String(format: " · 已到期标的收益 %+.3f bp", label.actualBps))
+      }
     }
   }
 

@@ -174,6 +174,7 @@ class Market:
         self.candidates = {}
         self.catalog = None
         self.total = 0
+        self.loaded = set()
 
     def begin(self, features, prices, total, target, held, snapshot):
         if self.thread and self.thread.is_alive():
@@ -183,6 +184,7 @@ class Market:
         self.failed = {}
         self.ready = {}
         self.total = total
+        self.loaded = set()
         self.catalog = proof
         for name in prices:
             try:
@@ -255,6 +257,7 @@ class Market:
                         self.previous[name][1],
                     )
                     series.extend(name, rows)
+                    self.loaded.add(name)
                 except (ValueError, ArithmeticError, OSError):
                     self.failed[name] = "目标分钟线缺失或未确认"
                     self.last[name] = target

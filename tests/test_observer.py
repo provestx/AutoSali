@@ -98,3 +98,65 @@ def test_illiquid_contract_cannot_block_scoring_pool():
     assert scoreable(NAMES[0], candles)
     assert not scoreable(NAMES[0], candles[:-1])
     assert not scoreable(NAMES[0], [replace(c, quote_volume=D(0)) for c in candles])
+
+
+def test_reviewed_notices_keep_delisted_contracts_out():
+    from autosali.okx.reviews import quarantined
+    from autosali.survey import notice_review
+
+    entries = [
+        ("perpetual-futures-for-initusdt", "perpetual futures for INITUSDT ", 1798452010568),
+        ("perpetual-futures-for-flexusdt", "perpetual futures for FLEXUSDT", 1798446608263),
+        ("xflex-spot-trading-pairs", "xFLEX spot trading pairs", 1798446605329),
+    ]
+    rows = [
+        {
+            "标题": "OKX to delist " + title,
+            "链接": "https://www.okx.com/help/okx-to-delist-" + slug,
+            "公布时间": at,
+        }
+        for slug, title, at in entries
+    ]
+    excluded = {"INIT-USDT-SWAP", "FLEX-USDT-SWAP"}
+    assert notice_review(rows, [*excluded, "XFLEX-USDT-SWAP"]) == (excluded, [])
+    assert excluded <= quarantined(1798452010568)
+    assert "INIT-USDT-SWAP" not in quarantined(1798452010567)
+    assert notice_review([dict(rows[0], 标题="changed")], [])[1] == [rows[0]["链接"]]
+
+
+async def test_observer_retries_recover_without_exposing_network_errors(monkeypatch):
+    import asyncio
+    from contextlib import nullcontext
+
+    from autosali import observer
+
+    store = Mock()
+    monkeypatch.setattr(observer, "database", lambda _: nullcontext(Mock()))
+    monkeypatch.setattr(observer, "Lease", lambda *_: nullcontext(Mock()))
+    monkeypatch.setattr(observer, "MarketStore", lambda _: store)
+    summary = {"公开观察名单": NAMES, "待复核公告": 0}
+    results = [
+        Rejected("合格产品列表为空"),
+        OSError("private"),
+        dict(summary, 待复核公告=3),
+        summary,
+    ]
+    monkeypatch.setattr(observer, "survey", Mock(side_effect=results))
+    waits = []
+
+    async def wait(duration):
+        waits.append(duration)
+
+    async def stop(_dsn, data, seconds):
+        assert data == summary
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(observer.asyncio, "sleep", wait)
+    monkeypatch.setattr(observer, "cycle", stop)
+    with pytest.raises(asyncio.CancelledError):
+        await observer.observe("test")
+    events = [call.args for call in store.event.call_args_list]
+    assert waits == [60, 120, 1800]
+    assert [e[1] for e in events] == ["更新名单", "巡检暂停", "巡检暂停", "巡检暂停", "巡检通过"]
+    assert "合格产品列表为空" in events[1][2] and "private" not in str(events)
+    assert "3 条公告" in events[3][2]
