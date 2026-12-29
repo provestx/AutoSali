@@ -2,6 +2,7 @@
 
 import asyncio
 from contextlib import closing
+from dataclasses import replace
 from decimal import Decimal as D
 from threading import Event
 
@@ -341,9 +342,20 @@ async def test_finder_intent_confirmation(pg_db, venues, clock, monkeypatch, tmp
                 await request(**cmd, strategySha256=policy.policy.digest, strategyLimit=bad)
             )["ok"]
         cmd.update(strategySha256=policy.policy.digest, strategyLimit=3)
+        budget = {"fullBudget": True, "sizingSha256": m.exploration.CASH}
+        for extra in [
+            budget,
+            {"reviewSha256": m.exploration.DYNAMIC_REVIEW},
+            dict(budget, reviewSha256=m.DYNAMIC, notionalPercent=10),
+            dict(budget, reviewSha256=m.DYNAMIC, sizingSha256=m.exploration.SIZING),
+        ]:
+            assert not (await request(**cmd, **extra))["ok"]
+        cmd.update(**budget, reviewSha256=m.DYNAMIC)
         assert (await request(**cmd))["ok"]
         v = await multi.settled(request)
         assert v["state"] == "running" and v["intentPolicy"]["limit"] == 3, v
+        assert v["fullBudget"] and v["reviewSha256"] == m.DYNAMIC
+        assert v["fifteenScannedAt"] and len(v["fifteenRows"]) == 4
         assert not (await request(**cmd))["ok"]
         clock[0] = T - 4200
         async with asyncio.timeout(5):
@@ -363,3 +375,210 @@ async def test_finder_intent_confirmation(pg_db, venues, clock, monkeypatch, tmp
         )["ok"]
         assert (await multi.settled(request))["state"] == "ended"
         assert not venues.positions and not venues.protection
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize("advance", [m.STEP, 30000, 10000, 4200])
+def test_immediate_market_scan_even_when_too_late(
+    pg_db, clock, venues, tmp_path, monkeypatch, advance
+):
+    f = install(venues, monkeypatch, clock, tmp_path)
+    clock[0] = T - advance
+    with closing(DemoSession(pg_db[0], KEYS, home=tmp_path)) as s:
+        s.connect()
+        v = s.fifteen_minute(
+            Event(), f.digest, policy_digest=f.policy.digest, seats=1, mode=m.SINGLE
+        )
+        assert v["fifteenScannedAt"] == T - advance and v["fifteenScanned"] >= 4
+        assert v["fifteenPreview"] == (advance <= 10000)
+        assert not venues.posts
+        if advance <= 10000:
+            assert v["fifteenRows"] == []
+            clock[0] = T
+            v = s.tick()
+            assert v["fifteenScannedAt"] == T and not v["fifteenPreview"]
+        assert len(v["fifteenRows"]) == 4 and v["fifteenEligible"] == 4
+        assert not venues.posts
+        if advance == 30000:
+            assert v["fifteenReady"] == v["fifteenLoaded"] == 4
+            clock[0] = T - 4200
+            assert all(item["action"] == "enter" for item in s.tick()["fifteenRows"])
+            clock[0] = T + 500
+            s.tick()
+            s.tick()
+            for offset in [-30000, -4200, 500]:
+                clock[0] = T + m.STEP + offset
+                s.tick()
+            assert len(venues.posts) == 2 and venues.posts[-1][1]["reduceOnly"]
+
+
+def prepare_policy(monkeypatch, venues, clock, tmp_path, rule):
+    monkeypatch.setattr(Frozen, "policy", rule)
+    f = install(venues, monkeypatch, clock, tmp_path)
+    old = venues.transport.handler
+
+    def deep(req):
+        if req.url.path.endswith("/market/books"):
+            return response(
+                [
+                    {
+                        "asks": [["100.01", "5000", "0", "1"]],
+                        "bids": [["99.99", "5000", "0", "1"]],
+                        "ts": str(clock[0]),
+                    }
+                ]
+            )
+        return old(req)
+
+    venues.transport.handler = deep
+    original = f.batch
+    f.signal = (0.60, 25.0)
+
+    def batch(items, proof):
+        rows = original(items, proof)
+        for symbol, row in rows.items():
+            prob, bps = f.signal if symbol == BTC or len(venues.products) == 5 else (0.5, 0.0)
+            row.update(probability_up=prob, return_bps=bps, q95_bps=55.0, q05_bps=-55.0)
+        return rows
+
+    f.batch = batch
+    return f
+
+
+def submit_window(s, clock, index, steps=2):
+    for offset in [-30000, -4200, *(500 + n * 1300 for n in range(steps))]:
+        clock[0] = T + index * m.STEP + offset
+        v = s.tick()
+    return v
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize("five", [True])
+@pytest.mark.parametrize(
+    "target,cap,minimum,maximum",
+    [
+        (m.exploration.FULL, 2500, 9500, 10000),
+        (m.exploration.FULL, 500, 2400, 2500),
+        (15, 2500, 1450, 1500),
+    ],
+)
+def test_fractional_and_full_seats(
+    pg_db, clock, venues, tmp_path, monkeypatch, five, target, cap, minimum, maximum
+):
+    rule = replace(
+        Frozen.policy,
+        engine="probability-mean.v1",
+        targetBps=cap,
+        longProbBps=5500,
+        shortProbBps=4500,
+    )
+    f = prepare_policy(monkeypatch, venues, clock, tmp_path, rule)
+    with closing(DemoSession(pg_db[0], KEYS, home=tmp_path)) as s:
+        s.connect()
+        v = s.fifteen_minute(
+            Event(),
+            f.digest,
+            policy_digest=rule.digest,
+            seats=5,
+            mode=m.DYNAMIC,
+            target_percent=target,
+        )
+        assert v["fifteenEligible"] == 5
+        v = submit_window(s, clock, 0, 9)
+        assert len(venues.positions) == len(venues.protection) == 5, (
+            v.get("experimentStatus"),
+            v.get("fault"),
+            v.get("reason"),
+        )
+        assert minimum < D(v["portfolio"]["gross"]) <= maximum
+        assert all(
+            abs(D(row["pos"])) <= D(v["account"]["equity"]) * cap / 10000
+            for row in venues.positions.values()
+        )
+        assert len(venues.posts) == 5
+        s.pause()
+    with closing(DemoSession(pg_db[0], KEYS, home=tmp_path)) as s:
+        v = s.connect()
+        assert v["resumeExits"] and v["reviewSha256"] == m.DYNAMIC
+        assert m.exploration.target_of(v) == target
+        s.fifteen_minute(Event(), f.digest, fast_finish=True)
+        for _ in range(12):
+            clock[0] += 1000
+            if s.tick()["state"] == "ended":
+                break
+        assert not venues.positions and not venues.protection
+        assert all(order[1]["reduceOnly"] for order in venues.posts[5:])
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize("case", ["weak", "reverse", "strict", "plain"])
+def test_dynamic_hold_and_new_window_after_exit(pg_db, clock, venues, tmp_path, monkeypatch, case):
+    rule = replace(
+        Frozen.policy,
+        engine="probability-mean.v1",
+        targetBps=2500,
+        longProbBps=5500,
+        shortProbBps=4500,
+    )
+    f = prepare_policy(monkeypatch, venues, clock, tmp_path, rule)
+    with closing(DemoSession(pg_db[0], KEYS, home=tmp_path)) as s:
+        s.connect()
+        mode = {"strict": m.STRICT, "plain": m.ROLLING}.get(case, m.DYNAMIC)
+        if case == "strict":
+            f.signal = (0.60, 0.5)
+        s.fifteen_minute(Event(), f.digest, policy_digest=rule.digest, seats=1, mode=mode)
+        v = submit_window(s, clock, 0)
+        if case == "strict":
+            assert not venues.posts and v["experimentStatus"] == m.review.SKIP
+            return
+        assert list(venues.positions) == [BTC], (v.get("experimentStatus"), v.get("fault"))
+        f.signal = (0.41, -1.0) if case == "reverse" else (0.501, 0.1)
+        if case == "weak":
+            for step in (1, 2):
+                v = submit_window(s, clock, step)
+                assert len(venues.posts) == 1 and v["portfolio"]["items"][0]["extensions"] == step
+                assert s._state["book"][BTC]["weakWindows"] == step
+        v = submit_window(s, clock, 3 if case == "weak" else 1)
+        assert len(venues.posts) == 2 and venues.posts[-1][1]["reduceOnly"] and not venues.positions
+        if case == "reverse":
+            assert BTC in s._state["settledExits"]
+            f.signal = (0.61, 0.5)
+            v = submit_window(s, clock, 2, 1)
+            assert v["experimentStatus"] == m.review.WAIT_NET and len(venues.posts) == 2
+            f.signal = (0.61, 35.0)
+            v = submit_window(s, clock, 3)
+            assert list(venues.positions) == [BTC] and len(venues.posts) == 3, v.get(
+                "experimentStatus"
+            )
+
+
+def test_weak_reverse_only_inside_cost_buffer_and_safe_tail():
+    # 轻微反向即使达到较低开仓门槛，也先比较换向成本。不能突破尾部限制或复用退出意图。
+    rule = replace(Frozen.policy, engine="probability-mean.v1", longProbBps=5050, shortProbBps=4950)
+    f = Frozen()
+    data = f.predict({"target_start_ms": T}) | {"probability_up": 0.49, "return_bps": -0.5}
+    p = m.forecast(f, item(), data, "c" * 64, T - 4000)
+    book = Portfolio(((BTC, 400),), 1, D(12))
+    assert rule.decide(p, book, f.capability).action == "exit"
+    assert rule.decide(p, book, f.capability, weak_windows=0).action == "hold"
+    assert rule.decide(p, book, f.capability, weak_windows=2).action == "exit"
+    for change in [{"probability": D(".48")}, {"q05": D(-101)}, {"q95": D(101)}]:
+        assert (
+            rule.decide(replace(p, **change), book, f.capability, weak_windows=0).action == "exit"
+        )
+
+
+@pytest.mark.postgres
+def test_flat_resume_requires_same_review_and_budget(pg_db, clock, venues, tmp_path, monkeypatch):
+    f = install(venues, monkeypatch, clock, tmp_path)
+    kwargs = {"policy_digest": f.policy.digest, "seats": 3, "mode": m.DYNAMIC, "target_percent": 15}
+    with closing(DemoSession(pg_db[0], KEYS, home=tmp_path)) as s:
+        s.connect()
+        s.fifteen_minute(Event(), f.digest, **kwargs)
+        s.pause()
+        for change in [{"mode": m.STRICT}, {"target_percent": m.exploration.FULL}, {"seats": 2}]:
+            with pytest.raises(Rejected):
+                s.fifteen_minute(Event(), f.digest, **(kwargs | change))
+        v = s.fifteen_minute(Event(), f.digest, **kwargs)
+        assert v["notionalPercent"] == 15 and v["reviewSha256"] == m.DYNAMIC
+        assert v["state"] == "running" and not venues.posts

@@ -234,13 +234,17 @@ class DemoController:
             required.add("featureSha256")
         rolling = "reviewSha256" in req
         if rolling:
-            if op != "demoThree" or req["reviewSha256"] not in demo_three_strategy.REVIEWS:
+            allowed = {
+                "demoThree": demo_three_strategy.REVIEWS,
+                "demoFifteen": demo_fifteen.REVIEWS,
+            }
+            if req["reviewSha256"] not in allowed.get(op, ()):
                 _refuse()
             required.add("reviewSha256")
         target = req.get("notionalPercent", 0)
         if "fullBudget" in req:
             if (
-                op != "demoThree"
+                op not in ("demoThree", "demoFifteen")
                 or req["fullBudget"] is not True
                 or "notionalPercent" in req
                 or req.get("sizingSha256") != demo_three_strategy.CASH
@@ -248,7 +252,7 @@ class DemoController:
                 _refuse()
             target = demo_three_strategy.FULL
             required.update(("fullBudget", "sizingSha256"))
-        elif op == "demoThree" and "notionalPercent" in req:
+        elif op in ("demoThree", "demoFifteen") and "notionalPercent" in req:
             if type(target) is not int or target not in TARGETS:
                 _refuse()
             if not target or req.get("sizingSha256") != demo_three_strategy.SIZING:
@@ -359,7 +363,19 @@ class DemoController:
         ):
             _refuse()
         if op == "demoFifteen" and (
-            (
+            (view.get("resumeExits") and (target or rolling))
+            or (target and not rolling)
+            or (
+                view.get("startedAt")
+                and not view.get("resumeExits")
+                and (
+                    req.get("reviewSha256") != view.get("reviewSha256")
+                    or target != demo_three_strategy.target_of(view)
+                    or req.get("strategySha256") != (view.get("intentPolicy") or {}).get("digest")
+                    or req.get("strategyLimit") != (view.get("intentPolicy") or {}).get("limit")
+                )
+            )
+            or (
                 not view.get("resumeExits")
                 and (
                     not isinstance(req.get("strategySha256"), str)
@@ -470,6 +486,8 @@ class DemoController:
                 bool(view.get("resumeExits")),
                 req.get("strategySha256"),
                 req.get("strategyLimit"),
+                req.get("reviewSha256"),
+                target,
             )
         self.pending = (
             op,
@@ -507,11 +525,17 @@ class DemoController:
             self._marker(False)
             return _resting(self.conn)
         if op == "demoFifteen":
-            digest, immediate, resume, policy, seats = keys
+            digest, immediate, resume, policy, seats, mode, target = keys
             if bool(self.session.snapshot().get("resumeExits")) != resume:
                 _refuse()
             return self.session.fifteen_minute(
-                self.cancelled, digest, fast_finish=immediate, policy_digest=policy, seats=seats
+                self.cancelled,
+                digest,
+                fast_finish=immediate,
+                policy_digest=policy,
+                seats=seats,
+                mode=mode,
+                target_percent=target,
             )
         if op in ("demoThree", "resumeThreeExits"):
             if self.session.snapshot()["resumeExits"] != (op == "resumeThreeExits"):

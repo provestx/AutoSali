@@ -1,4 +1,4 @@
-"""日频固定 BTC，三分钟探索按本人确认的名义预算逐币限额。按模拟专户实测费率、合约和杠杆复核。"""
+"""日频固定 BTC，短周期探索按本人确认的名义预算逐币限额。按模拟专户实测费率、合约和杠杆复核。"""
 
 from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal, localcontext
 from uuid import uuid4
@@ -201,6 +201,7 @@ def proposal(
     slots=1,
     sizing=None,
     settled=0,
+    target_bps=None,
 ):
     if (
         type(target_percent) is not int
@@ -276,6 +277,11 @@ def proposal(
             margin_cap = (
                 min(funds.equity * GROSS / slots, funds.equity * GROSS - held.margin) / margin
             )
+        # 签名意图只能收紧用户分席预算，先取交集再按步长向下取整。
+        if target_bps is not None:
+            if type(target_bps) is not int or not 1 <= target_bps <= 10000:
+                raise Rejected(UNSAFE)
+            exposure_cap = min(exposure_cap, funds.equity * target_bps / 10000 / unit)
         # 两套风险预算与 allocate 使用同一公式；最终仍由 allocate 复核。
         risk = risk_units(
             funds.equity,

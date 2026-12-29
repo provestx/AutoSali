@@ -1,6 +1,7 @@
 """纯声明式策略。只输出目标及其理由，不能产生委托或取得交易器引用。"""
 
 from dataclasses import asdict, dataclass
+from decimal import Decimal
 
 from autosali.abi.contracts import (
     ABI,
@@ -21,6 +22,18 @@ from autosali.abi.contracts import (
 from .contract import encode, fields, matches, number, require, semver, sha
 
 ENGINES = ("direction-mean.v1", "probability-mean.v1")
+
+
+def weak_hold(support, signed, weak, net_gain):
+    """仅缓冲轻微转弱。明确反向、第三次转弱或换向净增益为正时不续持。"""
+    return (
+        support >= Decimal(".48")
+        and not (support == Decimal(".48") and signed < 0)
+        and signed >= -2
+        and type(weak) is int
+        and 0 <= weak < 2
+        and net_gain <= 0
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -116,7 +129,9 @@ class Policy:
         require(route != TRANSFER or self.allowExtrapolation, "策略未授权外推")
         require(self.validFromMs <= target < self.validUntilMs, "策略尚未生效或已过期")
 
-    def decide(self, prediction: Prediction, portfolio: Portfolio, capability):
+    def decide(
+        self, prediction: Prediction, portfolio: Portfolio, capability, *, weak_windows=None
+    ):
         p = prediction
         p.check(capability, p.symbol, p.target)
         self.accepts(capability, p.symbol, p.target)
@@ -136,7 +151,21 @@ class Policy:
                 reason = "accepted"
         if held:
             # 同一格只续持或退出。反向信号不能反手，无同向加仓。
-            action = "hold" if held * wanted > 0 else "exit"
+            # 仅在用户明确授权时由策略生成缓冲意图。不得把已登记的退出改写为续持。
+            signed = p.mean if held > 0 else -p.mean
+            support = p.probability if held > 0 else 1 - p.probability
+            adverse = -p.q05 if held > 0 else p.q95
+            buffered = (
+                weak_windows is not None
+                and held * wanted <= 0
+                and reason != "tail_risk"
+                and not self.coverCosts
+                and adverse <= self.tailBps
+                and weak_hold(support, signed, weak_windows, -2 * signed - portfolio.cost_bps)
+            )
+            if buffered:
+                reason = "direction_or_cost"
+            action = "hold" if held * wanted > 0 or buffered else "exit"
             wanted = held if action == "hold" else 0
         else:
             action = "enter" if wanted else "skip"

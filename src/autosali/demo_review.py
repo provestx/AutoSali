@@ -1,4 +1,4 @@
-"""同一已授权 3M 净仓的限时复评。无写入接口，预测标签不因续持而改变。"""
+"""同一已授权模拟净仓的限时复评。无写入接口，预测标签不因续持而改变。"""
 
 from decimal import Decimal
 from uuid import uuid4
@@ -8,6 +8,7 @@ from . import demo_three as three
 from . import demo_three_strategy as strategy
 from .okx.demo import DemoError
 from .okx.wire import number
+from .strategies.intent import weak_hold
 
 MAX_EXTENSIONS = 9
 GRACE = 30_000
@@ -89,13 +90,17 @@ def settled_exit(state, symbol, book, at):
     return {"settledExits": {**state.get("settledExits", {}), symbol: record}}
 
 
-def reentry(exit_record, entry, prior):
+def reentry(exit_record, entry, prior, *, prefrozen=False):
     """平仓后按当前方向比较。旧预测只作信号变化的基准，不累加跨窗口收益。"""
     target = entry["targetStart"]
     if (
         target <= exit_record["at"]
         or entry.get("reused")
-        or entry["generatedAt"] < target
+        or (entry["generatedAt"] < target and not prefrozen)
+        or (
+            prefrozen
+            and not (exit_record["at"] < entry["inputEnd"] <= entry["generatedAt"] < target)
+        )
         or entry["forecastKeySha256"] == exit_record.get("key")
         or target < exit_record.get("end", 0)
     ):
@@ -121,6 +126,7 @@ def reentry(exit_record, entry, prior):
         and prior["targetEnd"] == target
         and prior["targetStart"] > exit_record["at"]
         and prior["targetStart"] >= exit_record["end"]
+        and (not prefrozen or prior["inputEnd"] > exit_record["at"])
         and prior["forecastKeySha256"] not in (entry["forecastKeySha256"], exit_record["key"])
     ):
         previous = sign * number(prior["expectedReturnBps"], signed=True)
@@ -190,12 +196,7 @@ def retain(same, direction, probability, expected, fee, spread, slip, weak):
         return "renew", {**facts, "weakWindows": 0}
     if support <= Decimal(".48") and signed < 0:
         return "reverse", facts
-    if (
-        support >= Decimal(".48")
-        and signed >= -BUFFER
-        and weak < 2
-        and Decimal(facts["edgeAfterCostBps"]) <= 0
-    ):
+    if weak_hold(support, signed, weak, Decimal(facts["edgeAfterCostBps"])):
         return "renew", {**facts, "weakWindows": weak + 1}
     return ("flat" if direction == "flat" else "reverse"), facts
 
