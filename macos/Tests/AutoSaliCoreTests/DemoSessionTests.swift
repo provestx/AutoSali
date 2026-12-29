@@ -78,6 +78,20 @@ final class DemoSessionTests: XCTestCase {
     XCTAssertEqual(scan.filteredFifteen(.short, search:" btc ").first?.label, "做空候选")
     XCTAssertEqual(scan.filteredFifteen(.gap).map { $0.instId }, ["ETH-USDT-SWAP"])
     XCTAssertTrue(scan.filteredFifteen(.flat).isEmpty)
+    snapshot["fifteenLoaded"] = 2
+    snapshot["fifteenWarm"] = 2
+    snapshot["fifteenReused"] = 1
+    snapshot["fifteenDeferred"] = 1
+    snapshot["fifteenRows"] = [
+      ["instId":"BTC-USDT-SWAP", "phase":"ready"],
+      ["instId":"ETH-USDT-SWAP", "phase":"loading", "warm":true],
+      ["instId":"SOL-USDT-SWAP", "phase":"queued", "deferred":true]]
+    let pending = try status(snapshot)
+    XCTAssertEqual(pending.fifteenRows?.map { $0.label }, ["输入就绪", "等待末段", "下轮续读"])
+    XCTAssertTrue(pending.filteredFifteen(.gap).isEmpty)
+    snapshot["fifteenDeferred"] = 2
+    XCTAssertThrowsError(try status(snapshot))
+    snapshot["fifteenDeferred"] = 1
     snapshot["reviewSha256"] = DemoSessionStatus.dynamicReview
     XCTAssertThrowsError(try status(snapshot))
   }

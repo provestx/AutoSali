@@ -839,7 +839,13 @@ class DemoSession:
                 now = self.timeline_ms()
                 deployment = load(home, digest, now)
                 run = fifteen.Run(
-                    deployment, policy, seats, now, mode=mode, target_percent=target_percent
+                    deployment,
+                    policy,
+                    seats,
+                    now,
+                    mode=mode,
+                    target_percent=target_percent,
+                    home=None if binding.fixture else home,
                 )
                 if (
                     run.snapshot.capability.digest != digest

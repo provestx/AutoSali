@@ -361,10 +361,13 @@
             let count = status.fifteenEligible ?? 0
             let loaded = status.fifteenLoaded ?? 0
             let ready = status.fifteenReady ?? 0
+            let warm = status.fifteenWarm ?? ready
             if status.warmingFifteen == true && count > 0 {
-              ProgressView(value: Double(loaded), total: Double(count)).accessibilityLabel("行情回读")
+              ProgressView(value: Double(warm), total: Double(count)).accessibilityLabel("历史预热")
             }
-            Text("已回读 \(loaded) · 就绪 \(ready) · 缺数 \(status.fifteenFailed ?? 0) · 已预测 \(status.fifteenPredicted ?? 0) · 跳过 \(status.fifteenSkipped ?? 0)")
+            Text("已读到行情 \(loaded) · 其中复用缓存 \(status.fifteenReused ?? 0) · 历史已补齐 \(warm) · 下轮续读 \(status.fifteenDeferred ?? 0)")
+              .font(.callout.monospacedDigit())
+            Text("输入就绪 \(ready) · 缺数 \(status.fifteenFailed ?? 0) · 已预测 \(status.fifteenPredicted ?? 0) · 跳过 \(status.fifteenSkipped ?? 0)")
               .font(.callout.monospacedDigit())
           }
         }
