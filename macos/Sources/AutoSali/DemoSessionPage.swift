@@ -177,17 +177,31 @@
 
     private var modePanel: some View {
       Panel("运行模式") {
-        Picker("运行模式", selection: $model.demo.mode) {
+        Picker("运行模式", selection: Binding(
+          get: { model.demo.mode == .three ? DemoSessionControls.Mode.experiment : model.demo.mode },
+          set: { model.demo.mode = $0 }
+        )) {
           Text("仅观察专户").tag(DemoSessionControls.Mode.monitor)
-          Text("历史复算").tag(DemoSessionControls.Mode.history)
-          Text("24 小时模拟实验").tag(DemoSessionControls.Mode.experiment)
-          Text("180 秒模拟探索").tag(DemoSessionControls.Mode.three)
+          Text("ProvMO 模拟实验").tag(DemoSessionControls.Mode.experiment)
+          if desk.current != nil || model.demo.mode == .history {
+            Text("历史复算").tag(DemoSessionControls.Mode.history)
+          }
         }
         .pickerStyle(.segmented).labelsHidden().controlSize(.large)
         .disabled(model.disabled || status?.processing == true)
         .accessibilityIdentifier("demo.mode")
-        if (action == .three || action == .experiment) && status?.resumeExits != true {
-          experimentModel
+        if model.demo.mode == .experiment || model.demo.mode == .three {
+          HStack(spacing: 16) {
+            Text("预测时效").fontWeight(.medium)
+            Picker("预测时效", selection: $model.demo.mode) {
+              Text("24 小时").tag(DemoSessionControls.Mode.experiment)
+              Text("180 秒").tag(DemoSessionControls.Mode.three)
+            }.pickerStyle(.segmented).labelsHidden().controlSize(.large).frame(maxWidth: 320)
+              .accessibilityIdentifier("demo.horizon")
+              .disabled(model.disabled || status?.processing == true)
+            Spacer(minLength: 0)
+          }
+          if status?.resumeExits != true { experimentModel }
         } else if !hasSession {
           Label(action == .start ? "使用本机 ProvMO 0.1 复算历史样本，不提交委托。" : "只记录专户变化，不调用模型或提交委托。",
             systemImage: "lock").font(.callout).foregroundStyle(.secondary)
@@ -197,23 +211,23 @@
 
     @ViewBuilder private var experimentModel: some View {
       if desk.info?.unifiedReady == true {
-        Label("ProvMO 0.1 · 双周期 r1 已在本机核验", systemImage: "checkmark.seal.fill")
+        Label("ProvMO 0.1 已核验 · 切换时效无需下载", systemImage: "checkmark.seal.fill")
           .foregroundStyle(Style.teal)
       } else {
         HStack {
-          Button("一键安装 ProvMO 0.1 双周期") {
+          Button("安装 ProvMO 0.1") {
             var request = UpdateRequest(op: "installUnified", channel: .model)
             request.confirmed = true
             desk.send(request)
           }.disabled(desk.busy || hasSession)
-          Text("使用已有私仓授权 · 24 小时 / 180 秒 · 纯数据候选 r1")
+          Text("一次安装支持 24 小时和 180 秒")
             .font(.callout).foregroundStyle(.secondary)
         }
         if let text = desk.progress { Text(text) }
         else if desk.failed, let text = desk.outcome { Text(text).foregroundStyle(Style.loss) }
       }
       if action == .experiment {
-        Label("Daily 模拟委托须核验实验契约并单独确认。", systemImage: "flask")
+        Label("24 小时模拟委托须核验实验契约并单独确认。", systemImage: "flask")
           .font(.callout).foregroundStyle(Style.violet)
       }
     }
@@ -597,14 +611,14 @@
       if status.configured == nil { return "后台尚未报告凭据状态。请核对本机版本并刷新。" }
       if !configured { return "先设置模拟盘 API。验证通过后自动监测专户，模型需单独确认。" }
       if !status.verified { return "已保存凭据。请先验证模拟专户身份、权限及连接。" }
-      if action == .monitor { return "启动后记录专户变化。Daily 与 3M 模拟委托需另行确认。" }
+      if action == .monitor { return "启动后记录专户变化。两种时效的模拟委托均需另行确认。" }
       if action == .three {
         if status.startedAt != nil { return "请先结束当前会话，再验证同一模拟账户。" }
         if model.demo.useCatalog && library.busy { return "正在核实本机策略，请稍候。" }
         if model.demo.useCatalog && model.demo.nextStrategy == nil {
           return "请先在策略中心选择已安装的策略。"
         }
-        if desk.info?.unifiedReady != true { return "请先核验 ProvMO 0.1 双周期 r1。" }
+        if desk.info?.unifiedReady != true { return "请先核验 ProvMO 0.1。" }
         if !ready { return "请核对专户、未决委托和持仓后刷新。" }
         return "每 180 秒分批扫描，BTC、ETH 以外为未验证外推。启动前须核对本场配置。"
       }
@@ -615,7 +629,7 @@
           return "请先结束当前会话，再验证专户并选择官方模拟实验。"
         }
         if !ready { return "实验尚未就绪，请刷新并核对专户、挂单、持仓及保护状态。" }
-        return "立即回读行情，随后每 3 分钟评估。Daily 预测 24 小时，3M 需另选。"
+        return "立即回读行情，随后每 3 分钟评估。当前预测时效为 24 小时。"
       }
       if !ready { return "启动条件尚未满足。请核对模拟专户、模型用途和后台检查结果。" }
       return "启动后持续记录专户变化，另行复算历史样本。暂停研究后仍会刷新专户。"
@@ -672,18 +686,18 @@
           Spacer()
           Text(version).fontWeight(.medium)
         }
-        Text("ProvMO 0.1 原包保留历史用途。官方模拟实验须另验专用契约并由你主动确认。")
+        Text("一个模型支持 24 小时和 180 秒预测。选择时效不会启动会话。")
           .foregroundStyle(.secondary)
-        Button("查看模型与版本") { model.page = .provmo }
+        Button("查看 ProvMO") { model.page = .provmo }
       }
     }
 
     private var version: String {
       if desk.busy { return "正在核对…" }
-      if desk.info?.unifiedReady == true { return "ProvMO 0.1 · 双周期 r1" }
+      if desk.info?.unifiedReady == true { return "ProvMO 0.1" }
       if desk.info?.damaged == true || desk.info?.unifiedDamaged == true { return "校验未通过" }
       guard desk.info != nil else { return "未核实" }
-      return desk.current.map { "ProvMO " + $0.manifest.version } ?? "未安装"
+      return "未安装"
     }
 
     private func prepare(_ action: DemoSessionControls.Action) {

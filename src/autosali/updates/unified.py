@@ -128,8 +128,8 @@ def install(manager, *, withdraw):
     if withdraw:
         with exclusive(manager.home, LOCK):
             require(manager.state.get("unified") == PACKAGE)
-            manager.commit("model", "已停用双周期，保留原日频副本。", unified="disabled")
-        return "已停用双周期，三分钟预测不可用。日频只使用已核实的原版。"
+            manager.commit("model", "已停用 ProvMO，保留历史资料。", unified="disabled")
+        return "已停用 ProvMO 的两个预测时效，本机资料仍保留。"
     require(manager.state.get("model") in (None, PIN), "请先核对本机 Daily 版本，禁止隐式降级。")
     root = private(manager.space / "unified")
     try:

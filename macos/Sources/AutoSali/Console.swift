@@ -91,8 +91,7 @@
     var modelReady: Bool {
       if desk.busy { return false }
       if demo.mode == .experiment || demo.mode == .three {
-        if desk.info?.unifiedDamaged == true { return false }
-        if desk.info?.unifiedReady == true { return true }
+        return desk.info?.unifiedReady == true
       }
       return desk.info?.damaged != true && DemoSessionStatus.accepts(desk.current)
     }
