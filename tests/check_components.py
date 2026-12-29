@@ -42,8 +42,11 @@ def fixture(channel):
         raise AssertionError("离线阶段禁止访问发布源")
 
     with pytest.MonkeyPatch.context() as patch:
-        if rev == "replay":
-            folder = Path((root / "historical").read_text()) / "mirror"
+        if rev in ("replay", "deployment"):
+            folder = (
+                Path((root / ("historical" if rev == "replay" else "deployment")).read_text())
+                / "mirror"
+            )
 
             def replay_read(host, path, accept, limit, **kwargs):
                 assert host == "api.github.com"
@@ -145,12 +148,14 @@ def run():
             unified.BUILD: os.getenv("TEST_PROVMO_UNIFIED"),
         }
         legacy = all(folders.values())
+        if path := os.getenv("AUTOSALI_TEST_DEPLOYMENT"):
+            (root / "deployment").write_text(path)
         if path := os.getenv("AUTOSALI_TEST_HISTORICAL"):
             (root / "historical").write_text(path)
         if legacy:
             (root / "legacy.json").write_text(json.dumps(folders))
         subprocess.run(
-            [binary, root, *(["--legacy"] if legacy else [])],
+            [binary, root, *(["--legacy"] if legacy else []), *sys.argv[1:]],
             cwd=root,
             env=env,
             check=True,

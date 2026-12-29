@@ -26,7 +26,7 @@ OHLCV = ("open", "high", "low", "close", "volume")
 GOLDEN = {"all", "disagree", "fallback", "missing_c", "missing_d", "no_risk", "only_d", "warmup"}
 
 
-def _primary(group, count, t):
+def _primary(group, count, t, freeze):
     fields(group, "symbol", "bars")
     bars = group["bars"]
     require(group["symbol"] == BTC and type(bars) is list and len(bars) == count <= 44640, BAD)
@@ -38,7 +38,7 @@ def _primary(group, count, t):
             all(type(k) is int for k in (start, arrival, ready))
             and start == t - (count + 1 - index) * MINUTE
             and row["confirmed"] is True
-            and start + MINUTE <= arrival <= ready <= t - 10000,
+            and start + MINUTE <= arrival <= ready <= freeze,
             BAD,
         )
         require(all(finite(row[k]) and 1e-18 <= row[k] < 1e18 for k in OHLCV), BAD)
@@ -49,7 +49,7 @@ def _primary(group, count, t):
     return result
 
 
-def _dual(mask, t):
+def _dual(mask, t, freeze):
     if mask is None:
         return False
     names = ("first_open_ms", "last_end_ms", "ready_ms")
@@ -58,7 +58,7 @@ def _dual(mask, t):
     require(
         all(type(mask[k]) is int for k in names)
         and mask["first_open_ms"] == t - 62 * MINUTE
-        and mask["last_end_ms"] == t - MINUTE <= mask["ready_ms"] <= t - 10000
+        and mask["last_end_ms"] == t - MINUTE <= mask["ready_ms"] <= freeze
         and type(checks) is list
         and len(checks) == 12
         and all(type(x) is bool for x in checks),
@@ -76,7 +76,7 @@ class Replay:
         self.last = self.month = None
         self.bars = []
 
-    def predict(self, request):
+    def predict(self, request, *, preview=False):
         from .research_replay import _series
 
         names = ("target_start_ms", "as_of_ms", "horizon_seconds")
@@ -85,9 +85,15 @@ class Replay:
         require(
             all(type(v) is int for v in (t, now, horizon))
             and 0 < t < 253402300800000
-            and t % 900000 == 0
-            and t % DAY <= DAY - 30 * MINUTE
-            and now == t - 5000
+            and (
+                (
+                    self.meta.get("runtime") == "provmo.bcd.demo.v1"
+                    and t % MINUTE == 0
+                    and t - MINUTE <= now < t
+                )
+                if preview
+                else (t % 900000 == 0 and t % DAY <= DAY - 30 * MINUTE and now == t - 5000)
+            )
             and horizon == 900,
             PERIOD,
         )
@@ -106,10 +112,11 @@ class Replay:
             BAD,
         )
         count = (t - self.last) // MINUTE if more else max(61, prefix)
-        incoming = _primary(request["primary"], count, t)
+        freeze = now if preview else t - 10000
+        incoming = _primary(request["primary"], count, t, freeze)
         history = (self.bars + incoming)[-max(61, prefix) :] if more else incoming
-        eth = _series(request["secondary"], ETH, t, t - 10000)[0]
-        dual = _dual(request["dual"], t)
+        eth = _series(request["secondary"], ETH, t, freeze)[0]
+        dual = _dual(request["dual"], t, freeze)
         btc = history[-61:]
         c, v = ([r[i] for r in btc] for i in (3, 4))
         x = _inputs(c, v, eth)
@@ -135,7 +142,7 @@ class Replay:
             BAD,
         )
         self.month, self.last, self.bars = month, t, history
-        return dict(
+        result = dict(
             model_id=MODEL,
             version=self.meta["version"],
             symbol=BTC,
@@ -144,7 +151,7 @@ class Replay:
             horizon_seconds=horizon,
             as_of_ms=now,
             input_cutoff_utc_ms=t - MINUTE,
-            observation_freeze_ms=t - 10000,
+            observation_freeze_ms=freeze,
             probability_up=p,
             raw_up=p >= 0.5,
             decision_up=vote >= 0.5,
@@ -162,6 +169,15 @@ class Replay:
             component_approved=False,
             **dict(zip(QUANTILES, q, strict=True)),
         )
+        if self.meta.get("runtime") == "provmo.bcd.demo.v1":
+            result.update(
+                scope="offline-check",
+                build=self.meta["build"],
+                demo_input=False,
+                orders_allowed=False,
+                environment="okx-demo",
+            )
+        return result
 
 
 def verify(docs):

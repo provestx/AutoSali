@@ -385,6 +385,8 @@
         Text("新版输出仅用于研究对照。模拟策略仍使用单独核准的 0.1 权重，安装不会启动会话或处理持仓。")
           .foregroundStyle(.secondary).font(.callout)
         Divider()
+        deploymentPanel
+        Divider()
         replayPanel
         DisclosureGroup("旧版恢复与授权") {
           VStack(alignment: .leading, spacing: 8) {
@@ -402,6 +404,41 @@
           }.font(.callout).padding(.top, 6)
         }
       }
+    }
+
+    private var deploymentPanel: some View {
+      let catalog = desk.info?.deployment
+      return VStack(alignment: .leading, spacing: 8) {
+        HStack {
+          Text("BTC · 15 分钟官方模拟预测").font(.headline)
+          Spacer()
+          Button("检查模拟部署") {
+            desk.send(UpdateRequest(op: "checkDeployment", channel: .model))
+          }.accessibilityIdentifier("model.deployment.check")
+          if let request = catalog?.installation, let item = catalog?.available {
+            Button("安装 " + item.build + "…") {
+              desk.approval = Approval(title: "安装官方模拟预测包？",
+                detail: (item.prerelease ? "预发布版本。" : "") + "只适用于 BTC 的 900 秒预测。安装不会启动策略或切换运行会话。\nSHA-256 " + item.digest,
+                request: request)
+            }.accessibilityIdentifier("model.deployment.install")
+          }
+        }
+        if let item = catalog?.available ?? catalog?.installed {
+          Text((item.prerelease ? "预发布 · " : "") + item.build + " · 北京 "
+               + DemoSessionStatus.beijingTime(item.first) + " 至 "
+               + DemoSessionStatus.beijingTime(item.until - 1_800_000) + "（最后起点）")
+        }
+        if let item = catalog?.installed, let removal = catalog?.removal {
+          HStack {
+            Text(catalog?.damaged == true ? "部署包损坏" : catalog?.expired == true ? "已过期" : "已安装 " + item.build)
+            Button("停用部署…") {
+              desk.approval = Approval(title: "停用新场次的 15 分钟预测？",
+                detail: "保留原 180 秒、24 小时及历史包。当前会话继续使用冻结版本。", request: removal)
+            }
+          }
+        }
+        Text("仅限 OKX 官方模拟盘。模拟实验需另行确认，未验证扣费后盈利。").foregroundStyle(.secondary)
+      }.font(.callout)
     }
 
     private var replayPanel: some View {

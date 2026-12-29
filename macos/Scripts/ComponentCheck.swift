@@ -71,6 +71,31 @@ import Foundation
       print("历史发布源 → 0.2.1 独立下载 → 8/8 → 断网复算与回退，原模型未变")
     }
 
+    if FileManager.default.fileExists(atPath: root.appendingPathComponent("deployment").path) {
+      let marker = root.appendingPathComponent("revision")
+      try Data("deployment".utf8).write(to: marker)
+      let before = try await send(status).state?.installedModel
+      let listing = try await send(UpdateRequest(op: "checkDeployment", channel: .model))
+      guard var action = listing.state?.deployment?.installation, !action.confirmed
+      else { throw ClientError.mismatch }
+      action.confirmed = true
+      let installed = try await send(action)
+      guard let catalog = installed.state?.deployment, var back = catalog.removal,
+        let item = catalog.usable(at: 1798553700000), item.build == "0.2.1-simulation-r2",
+        item.digest == "da1a44dded156a531c9e6f7133a6d438c7d47f8a4f8f1ecfc03abc2bc07c6b98",
+        installed.state?.installedModel == before else { throw ClientError.mismatch }
+      try Data("offline".utf8).write(to: marker)
+      guard try await send(status).state?.deployment?.installed?.digest == item.digest
+      else { throw ClientError.mismatch }
+      back.confirmed = true
+      let restored = try await send(back)
+      guard restored.state?.deployment?.installed == nil, restored.state?.installedModel == before
+      else { throw ClientError.mismatch }
+      print("签名 r2 → 安装 → 断网重载 → 停用，旧版选择及会话未变")
+      try Data("legacy".utf8).write(to: marker)
+      if CommandLine.arguments.contains("--deployment-only") { return }
+    }
+
     var profiles = try await strategies.run(.check)
     for edition in [StrategyEdition.previous, .current] {
       guard let row = profiles.options(edition).first(where: { $0.rule.id == "balanced" })

@@ -34,7 +34,7 @@ from autosali.local import (
 from autosali.settings import Rejected
 from autosali.store import select_path
 
-from . import model_library, replay_package, simulation, unified
+from . import deployment, model_library, replay_package, simulation, unified
 from .archive import SOFTWARE_PATHS
 from .delivery import fetch, verify_model_access
 from .incremental import SOURCE, SoftwarePlan, checked_files, software_version
@@ -242,6 +242,7 @@ class Manager:
             or (self.state.get("model") and not self.state.get("previousModel"))
         )
         data["components"] = model_library.report(self.home, self.state)
+        data["deployment"] = deployment.report(self)
         data["historical"] = replay_package.report(self)
         if getattr(self, "replay_result", None):
             data["historical"]["example"] = self.replay_result
@@ -458,6 +459,8 @@ class Manager:
         op = request["op"]
         channel = request["channel"]
         require(channel in ("model", "software"))
+        if channel == "model" and op in deployment.OPS:
+            return deployment.execute(self, request)
         if channel == "model" and op in replay_package.OPS:
             return replay_package.execute(self, request)
         if channel == "model" and op in model_library.OPS:

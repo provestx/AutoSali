@@ -11,7 +11,7 @@ from autosali.settings import Rejected
 
 from .components import CHANGED
 from .delivery import verified_commit
-from .model_source import SOURCE, ModelSource
+from .model_source import API, JSON, SOURCE, ModelSource
 from .payload import decode, fields, read, require, trusted, version
 from .replay_contract import LIMIT, MAX_ROW, MODE
 
@@ -19,18 +19,36 @@ OPS = {"checkReplay", "importReplay", "runReplay", "revertReplay"}
 ERROR = "历史包复算失败。请核对权重、历史月份、连续分钟线和就绪时间"
 
 
-def discover(source, *, download=False):
+def discover(source, *, download=False, deployment=False):
     require(source.identity() is True, SOURCE)
-    release = source._json("/releases/latest")
+    if deployment:
+        items = decode(source._read(API, "/releases?per_page=20", JSON, 512 * 1024))
+        options = [
+            r
+            for r in items
+            if r["draft"] is False
+            and re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+-r[1-9][0-9]{0,4}", r["tag_name"])
+        ]
+        require(options, "未发现已正式签发的当前模拟预测包")
+        release = max(
+            options,
+            key=lambda r: (
+                version(r["tag_name"].split("-")[0][1:]),
+                int(r["tag_name"].split("-r")[1]),
+            ),
+        )
+    else:
+        release = source._json("/releases/latest")
     tag = release.get("tag_name")
     require(
         isinstance(tag, str)
-        and re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag)
-        and release["draft"] is release["prerelease"] is False
+        and re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+(?:-(?:simulation-)?r[1-9][0-9]{0,4})?", tag)
+        and release["draft"] is False
+        and (deployment or release["prerelease"] is False)
         and release["author"]["id"] == 306046961,
         SOURCE,
     )
-    v = tag[1:]
+    v = tag[1:].partition("-")[0]
     version(v)
     ref = source._json("/git/ref/tags/" + tag)
     require(ref["ref"] == "refs/tags/" + tag and ref["object"]["type"] == "commit", SOURCE)
@@ -38,36 +56,56 @@ def discover(source, *, download=False):
     require(re.fullmatch("[0-9a-f]{40}", oid), SOURCE)
     commit, tree = verified_commit(source._json("/commits/" + oid))
     require(commit == oid, SOURCE)
-    for part in ("releases", "simulation", v + "-r1"):
+    for part in ("releases", "simulation"):
         child = source._tree(tree).get(part)
         require(
             child and child["type"] == "tree" and child["mode"] == "040000",
             "当前发布没有可核验的独立历史包",
         )
         tree = child["sha"]
-    source._files = source._tree(tree)
+    folders = source._tree(tree)
+    revisions = {
+        int(k.rsplit("r", 1)[1]): item
+        for k, item in folders.items()
+        if re.fullmatch(re.escape(v) + r"-r[1-9][0-9]{0,4}", k)
+    }
+    revision = int(tag.split("-r")[1]) if deployment else 1
+    if deployment:
+        require(revision >= 2, "最新正式发行尚未提供当前模拟部署包")
+    child = revisions.get(revision)
+    require(child and child["type"] == "tree" and child["mode"] == "040000", SOURCE)
+    source._files = source._tree(child["sha"])
     index = decode(source._blob(source._file("current.json", 8192)))
-    stem = "ProvMO-" + v + "-simulation-r1"
+    stem = f"ProvMO-{v}-simulation-r{revision}"
     name = stem + ".zip"
     files = index["files"]
     require(
-        index["schema"] == "provmo.simulation.bcd.index.v1"
-        and index["product"] == "ProvMO"
-        and index["channel"] == "historical-simulation"
+        index["product"] == "ProvMO"
         and index["version"] == v
-        and index["build"] == v + "-simulation-r1"
+        and index["build"] == f"{v}-simulation-r{revision}"
         and index["filename"] == name
         and type(index["bytes"]) is int
         and 0 < index["bytes"] <= LIMIT
         and index["horizon_seconds"] == 900
         and index["sha256"] == files[name]
-        and index["signed_component"]
-        is index["auto_install"]
-        is index["live_enabled"]
-        is index["execution_enabled"]
-        is False,
+        and index["auto_install"] is index["live_enabled"] is index["execution_enabled"] is False,
         MODE,
     )
+    if deployment:
+        require(
+            index["schema"] == "provmo.simulation.bcd.index.v2"
+            and index["revision"] == revision
+            and index["environment"] == "okx-demo"
+            and index["realtime_inference"] is True,
+            MODE,
+        )
+    else:
+        require(
+            index["schema"] == "provmo.simulation.bcd.index.v1"
+            and index["channel"] == "historical-simulation"
+            and index["signed_component"] is False,
+            MODE,
+        )
     offer = {
         "version": v,
         "commit": commit,
@@ -83,6 +121,14 @@ def discover(source, *, download=False):
         ),
         SOURCE,
     )
+    if deployment:
+        offer.update(
+            first=index["valid_from_ms"],
+            until=index["valid_until_ms"],
+            build=index["build"],
+            revision=revision,
+            prerelease=release["prerelease"],
+        )
     blob = source._file(name, LIMIT)
     require(blob["size"] == offer["bytes"], SOURCE)
     if not download:
@@ -92,14 +138,19 @@ def discover(source, *, download=False):
     return offer, package
 
 
-def isolated(raw, offer, row=b""):
+def isolated(raw, offer, row=b"", *, mode="historical"):
     trusted(raw, offer["digest"])
     require(len(raw) == offer["bytes"] <= LIMIT and len(row) <= MAX_ROW)
     control = json.dumps(offer).encode() + b"\n"
     require(len(control) < 4096)
     try:
         result = subprocess.run(
-            [sys.executable, "-IBS", str(Path(__file__).resolve().with_name("replay_worker.py"))],
+            [
+                sys.executable,
+                "-IBS",
+                str(Path(__file__).resolve().with_name("replay_worker.py")),
+                mode,
+            ],
             input=control + raw + row,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
@@ -110,7 +161,10 @@ def isolated(raw, offer, row=b""):
         )
     except subprocess.TimeoutExpired:
         raise Rejected("历史包复算超时，已停止本次试算") from None
-    require(result.returncode == 0 and 0 < len(result.stdout) <= 8192, ERROR)
+    require(
+        result.returncode == 0 and 0 < len(result.stdout) <= 8192,
+        ERROR if mode == "historical" else "部署包、有效期、实际时钟或输入未通过核验",
+    )
     return decode(result.stdout)
 
 

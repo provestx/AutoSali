@@ -19,15 +19,21 @@ def main():
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
     from autosali.updates.historical import Replay
     from autosali.updates.payload import decode, require
-    from autosali.updates.replay_contract import LIMIT, MAX_ROW, validate
+    from autosali.updates.replay_contract import LIMIT, MAX_ROW, deployment, issue, validate
 
     data = sys.stdin.buffer
     offer = decode(data.readline(4096))
     require(type(offer["bytes"]) is int and 0 < offer["bytes"] <= LIMIT)
-    docs, report = validate(data.read(offer["bytes"]), offer)
+    mode = sys.argv[1]
+    require(mode in ("historical", "deployment", "preview", "scheduled"))
+    load = validate if mode == "historical" else deployment
+    docs, report = load(data.read(offer["bytes"]), offer)
     row = data.read(MAX_ROW + 1)
     require(len(row) <= MAX_ROW)
-    if row:
+    if mode in ("scheduled", "preview"):
+        report = issue(docs, decode(row), offer["digest"], preview=mode == "preview")
+    elif row:
+        require(mode == "historical")
         report["example"] = Replay(docs).predict(decode(row))
     print(json.dumps(report, allow_nan=False))
 

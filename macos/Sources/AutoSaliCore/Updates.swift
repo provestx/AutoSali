@@ -63,6 +63,7 @@ public struct UpdateStatus: Decodable, Sendable {
   public let softwareSummary: String?
   public let components: ModelCatalog?
   public let historical: HistoricalPackage?
+  public let deployment: DemoDeployment?
   public let simulationBuild: String?
   public let simulationDamaged: Bool?
   public var simulationReady: Bool {
@@ -227,5 +228,39 @@ public struct HistoricalPackage: Decodable, Sendable {
     var action = UpdateRequest(op: "revertReplay", channel: .model)
     action.digest = digest
     return action
+  }
+}
+
+public struct DemoDeployment: Decodable, Sendable {
+  public struct Package: Decodable, Sendable {
+    public let version, commit, digest, build: String
+    public let first, until, revision: Int
+    public let prerelease: Bool
+    public var valid: Bool {
+      revision >= 2 && first < until && first % 900000 == 0 && until % 900000 == 0
+        && digest.range(of: #"\A[a-f0-9]{64}\z"#, options: .regularExpression) != nil
+        && commit.range(of: #"\A[a-f0-9]{40}\z"#, options: .regularExpression) != nil
+    }
+  }
+  public let available, installed: Package?
+  public let expired, damaged: Bool?
+  public func usable(at now: Int) -> Package? {
+    guard let installed, installed.valid, expired != true, damaged != true,
+      now < installed.until - 900_000 else { return nil }
+    return installed
+  }
+  public var installation: UpdateRequest? {
+    guard let available, available.valid, available.digest != installed?.digest || damaged == true
+    else { return nil }
+    var request = UpdateRequest(op: "installDeployment", channel: .model)
+    request.digest = available.digest
+    request.target = available.commit
+    return request
+  }
+  public var removal: UpdateRequest? {
+    guard let installed else { return nil }
+    var request = UpdateRequest(op: "revertDeployment", channel: .model)
+    request.digest = installed.digest
+    return request
   }
 }
