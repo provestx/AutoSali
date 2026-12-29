@@ -1,0 +1,30 @@
+name: AutoSali 0.6.2 · 核对并上传更新中心对应的完整包
+on:
+  push:
+    branches: [ "build/publish-062-2e5b3fa7d" ]
+permissions:
+  contents: write
+jobs:
+  upload:
+    runs-on: ubuntu-latest
+    if: github.repository == 'provestx/AutoSali' && github.actor == 'provestx'
+    timeout-minutes: 5
+    env:
+      GH_REPO: provestx/AutoSali
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 9abba6d80cb4bcef0a7b938038702880f4296246
+          persist-credentials: false
+      - name: 核对发布文件提交与每份文件的 SHA-256
+        run: |
+          test "$(git rev-parse HEAD)" = "9abba6d80cb4bcef0a7b938038702880f4296246"
+          echo 'ca0a80a4917a989fcec8c3a3ca3a5a60db3fcd89e0ac7209e23f1d274e24c540  AutoSali-0.6.2.zip' | sha256sum -c -
+          echo 'f37b7e3f47098bdfe3f46765de63ffd04dff7bf4f800e2190163c2e6df620075  AutoSali-0.6.2.manifest.json' | sha256sum -c -
+          echo 'a5ed21a6a4776608b1a5bd80a0c6a8d6c2787d43b28e24605fecb4deccb4303c  AutoSali-0.6.2.zip.sha256' | sha256sum -c -
+      - name: 仅向指定的空草稿上传，保留所有既有版本
+        run: |
+          test "$(gh api repos/provestx/AutoSali/releases/502245777 --jq '[.tag_name,.target_commitish,.draft,(.assets|length)] | @tsv')" = "$(printf 'v0.6.2\t2e5b3fa7d13a437a47514ec7d205c2aae355cf5b\ttrue\t0')"
+          test "$(gh api repos/provestx/AutoSali/commits/v0.6.2 --jq .sha)" = "2e5b3fa7d13a437a47514ec7d205c2aae355cf5b"
+          gh release upload v0.6.2 AutoSali-0.6.2.zip AutoSali-0.6.2.manifest.json AutoSali-0.6.2.zip.sha256
