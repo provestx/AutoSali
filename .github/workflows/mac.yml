@@ -7,12 +7,12 @@ permissions:
 jobs:
   mac:
     if: github.repository == 'provestx/AutoSali' && github.actor == 'provestx'
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          ref: b97eb10c77bafe81ddd37532a118988442bb7d0b
+          ref: 3a55928f5d1de28ae4115fcfd7589f8dcfe6a714
           persist-credentials: false
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
         with:
@@ -21,7 +21,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(uname -m)" = arm64
-          test "$(git rev-parse HEAD)" = b97eb10c77bafe81ddd37532a118988442bb7d0b
+          test "$(git rev-parse HEAD)" = 3a55928f5d1de28ae4115fcfd7589f8dcfe6a714
           git fetch --no-tags --depth=1 https://github.com/provestx/AutoSali.git 2378c0b732136e59e336adfd18f2dda9ef22e4a5
           git worktree add --detach "$RUNNER_TEMP/old" 2378c0b732136e59e336adfd18f2dda9ef22e4a5
           export OLD_APP="$RUNNER_TEMP/old"
