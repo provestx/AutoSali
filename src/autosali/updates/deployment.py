@@ -21,7 +21,31 @@ EXPIRED = "模拟部署权重尚未冻结或已过期，请在更新中心核对
 class Deployment:
     offer: dict
     raw: bytes
-    monthly = True
+    info: dict
+
+    @property
+    def capability(self):
+        from autosali.abi.contracts import LIST, OPEN, Capability, Grid
+
+        from .research_replay import BTC
+
+        return Capability(
+            self.digest,
+            self.offer["build"],
+            Grid(self.info["horizon"], 84600000),
+            (BTC,),
+            tuple(s for s in (self.info["routes"] or {}) if s != BTC),
+            self.info["first"],
+            self.info["until"],
+            "okx-demo",
+            OPEN if self.info["openUniverse"] else LIST,
+        )
+
+    def batch(self, items, catalog):
+        row = json.dumps(
+            {"items": items, "catalog": catalog}, allow_nan=False, separators=(",", ":")
+        ).encode()
+        return isolated(self.raw, self.offer, row, mode="batch")
 
     @property
     def digest(self):
@@ -43,7 +67,7 @@ def _file(home, digest):
 def verify(raw, offer, at):
     info = isolated(raw, offer, mode="deployment")
     require(
-        all(offer[k] == info[k] for k in ("first", "until", "build")) and info["verified"] == 8,
+        all(offer[k] == info[k] for k in ("first", "until", "build")) and info["verified"] > 0,
         CHANGED,
     )
     require(info["frozen"] <= at < info["until"], EXPIRED)
@@ -55,8 +79,7 @@ def load(home, digest, at):
     offer = state.get("deployment")
     require(offer and offer["digest"] == digest, CHANGED)
     raw = read(_file(home, digest), LIMIT)
-    verify(raw, offer, at)
-    return Deployment(offer, raw)
+    return Deployment(offer, raw, verify(raw, offer, at))
 
 
 def report(manager):

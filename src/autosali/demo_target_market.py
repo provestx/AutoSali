@@ -1,0 +1,245 @@
+"""宿主持有的公开行情适配。模拟专户和公开市场分别核验，行情预热不阻塞保护轮询。"""
+
+import json
+import re
+from collections import deque
+from decimal import Decimal
+from threading import Event, Thread
+
+from .okx.wire import Endpoint, check_symbol, number
+from .settings import Rejected
+from .updates.payload import require, sha
+from .updates.research_replay import BTC, ETH, MINUTE
+from .updates.streaming import Prefix, month_start
+from .updates.targets import META, instrument
+
+BAD = "目标合约规格、公开行情或时间未核实"
+OHLCV = ("open", "high", "low", "close", "volume")
+
+
+def market_rows(features, symbol, end, count):
+    require(0 < count <= 300, BAD)
+    rows = features._get(
+        Endpoint.CANDLES,
+        {"instId": check_symbol(symbol), "bar": "1m", "after": str(end), "limit": str(count)},
+    )
+    received = features.account_clock()
+    require(len(rows) == count and received >= end, BAD)
+    result = []
+    for i, r in enumerate(reversed(rows)):
+        t = end - (count - i) * MINUTE
+        require(isinstance(r, list) and len(r) == 9 and r[0] == str(t) and r[8] == "1", BAD)
+        o, h, low, c = [number(x, positive=True) for x in r[1:5]]
+        v = number(r[5])
+        require(v > 0 or (symbol != BTC and v == 0 and o == h == low == c), BAD)
+        require(low <= min(o, c) and h >= max(o, c), BAD)
+        values = dict(zip(OHLCV, (o, h, low, c, v), strict=True))
+        result.append(
+            {
+                "open_ms": t,
+                "confirmed": True,
+                "received_ms": received,
+                **{key: float(value) for key, value in values.items()},
+            }
+        )
+    ready = features.account_clock()
+    require(ready >= received, BAD)
+    for row in result:
+        row["ready_ms"] = ready
+    return result
+
+
+def _spec(row, symbol, start):
+    require(
+        row["instFamily"] == row["uly"] == symbol[:-5]
+        and re.fullmatch("[0-9]{13}", row["listTime"])
+        and 0 < int(row["listTime"]) <= start,
+        BAD,
+    )
+    spec = instrument({k: row[k] for k in META}, symbol)
+    require(symbol != BTC or Decimal(spec["ctVal"]) == Decimal("0.01"), BAD)
+    return spec
+
+
+def _unique(rows):
+    names = {}
+    for row in rows:
+        if type(row) is dict and type(symbol := row.get("instId")) is str:
+            names[symbol] = row if symbol not in names else None
+    return names
+
+
+def catalog(features, target):
+    """仅绑定宿主实际取得的两份匿名清单。模拟权限及报价另由 three_market 核实。"""
+    start = month_start(target)
+    demo, public = features.demo_catalog, features.public_catalog
+    times = (demo["received_ms"], public["received_ms"])
+    require(target - 900000 <= min(times) <= max(times) <= target - 10000, "合约清单过期或迟到")
+    left, right = _unique(demo["data"]), _unique(public["data"])
+    eligible = {}
+    for symbol in features.specs:
+        try:
+            d = _spec(left[symbol], symbol, start)
+            p = _spec(right[symbol], symbol, start)
+            if Decimal(d["ctVal"]) == Decimal(p["ctVal"]):
+                eligible[symbol] = (d, p)
+        except (ValueError, KeyError, TypeError, ArithmeticError):
+            continue
+    require(BTC in eligible and ETH in eligible, "月度预测所需的 BTC 或 ETH 参考规格不完整")
+    doc = {
+        "schema": "provmo.okx.demo.catalog.v1",
+        "environment": "okx-demo",
+        "demo": demo,
+        "market": public,
+    }
+    raw = json.dumps(doc, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
+    return eligible, {"digest": sha(raw), "received": min(times)}
+
+
+def _check_grid(row, spec):
+    for key in OHLCV:
+        if key in row:
+            unit = Decimal(spec["lotSz" if key == "volume" else "tickSz"])
+            require(Decimal(str(row[key])) % unit == 0, BAD)
+
+
+def _reference(symbol, rows, count):
+    fields = ("open_ms", "confirmed", "received_ms", "ready_ms", "close", "volume")
+    return {"symbol": symbol, "bars": [{k: r[k] for k in fields} for r in rows[-count:]]}
+
+
+def frozen_request(series, target, specs, refs):
+    symbol = series.symbol
+    rows = list(series.bars)
+    state = series.freeze(target)
+    require(all(r["volume"] > 0 for r in rows), BAD)
+    _check_grid(rows[-1], specs[symbol][1])
+    req = {
+        "target_start_ms": target,
+        "as_of_ms": target - 5000,
+        "horizon_seconds": 900,
+        "primary": {"symbol": symbol, "bars": rows},
+        "secondary": None,
+        "dual": None,
+        "missing": [],
+        "continuation": False,
+    }
+    if symbol != BTC:
+        req.update(
+            extrapolate=True,
+            instrument=specs[symbol][0],
+            btc_reference=_reference(BTC, refs[BTC], 37),
+        )
+        _check_grid(req["btc_reference"]["bars"][-1], specs[BTC][1])
+    if symbol != ETH:
+        req["secondary"] = _reference(ETH, refs[ETH], 31)
+        _check_grid(req["secondary"]["bars"][-1], specs[ETH][1])
+    return {"request": req, "prefix": state}
+
+
+class Market:
+    """分批处理整份清单。先续已有仓和进度，再轮转未覆盖标的。每币独立月内状态。"""
+
+    def __init__(self):
+        self.series = {}
+        self.last = {}
+        self.previous = {}
+        self.ready = {}
+        self.failed = {}
+        self.stop = Event()
+        self.thread = None
+        self.target = None
+        self.candidates = {}
+        self.catalog = None
+        self.total = 0
+
+    def begin(self, features, prices, total, target, held, snapshot):
+        if self.thread and self.thread.is_alive():
+            return
+        specs, proof = catalog(features, target)
+        eligible = {}
+        self.failed = {}
+        self.ready = {}
+        self.total = total
+        self.catalog = proof
+        for name in prices:
+            try:
+                require(name in specs, BAD)
+                snapshot.policy.accepts(snapshot.capability, name, target)
+                eligible[name] = prices[name]
+            except Rejected as exc:
+                self.failed[name] = str(exc)
+        self.candidates = eligible
+        self.series = {
+            k: v
+            for k, v in self.series.items()
+            if k in specs and self.previous.get(k) == specs[k] and v.month == month_start(target)
+        }
+        self.previous = specs
+        self.target = target
+        ordered = sorted(
+            eligible, key=lambda s: (s not in held, self.last.get(s, 0), -prices[s][0], s)
+        )
+        self.thread = Thread(
+            target=self.collect,
+            args=(features, ordered, target),
+            daemon=True,
+            name="autosali-confirmed-bars",
+        )
+        self.thread.start()
+
+    def collect(self, features, ordered, target):
+        # 线程只接收匿名行情对象，不持有会话、交易适配器或凭证。
+        end = target - MINUTE
+        refs = {}
+        queue = deque(ordered)
+        cold = deque()
+        while queue and not self.stop.is_set():
+            now = features.account_clock()
+            if now >= target - 10000:
+                return
+            last = min(end, now // MINUTE * MINUTE)
+            if last == end:
+                for name, n in ((BTC, 37), (ETH, 31)):
+                    if name not in refs:
+                        try:
+                            refs[name] = market_rows(features, name, end, n)
+                        except (ValueError, ArithmeticError, OSError):
+                            pass
+            name = queue.popleft()
+            if name not in self.series:
+                self.series[name] = Prefix(name, target)
+            series = self.series[name]
+            if series.next_open < last:
+                count = min(300, (last - series.next_open) // MINUTE)
+                try:
+                    rows = market_rows(features, name, series.next_open + count * MINUTE, count)
+                    series.extend(name, rows)
+                except (ValueError, ArithmeticError, OSError):
+                    self.failed[name] = "目标分钟线缺失或未确认"
+                    self.last[name] = target
+                    continue
+            if series.next_open == end:
+                try:
+                    item = frozen_request(series, target, self.previous, refs)
+                    require(features.account_clock() <= target - 10000, BAD)
+                    self.ready[name] = item
+                except (ValueError, ArithmeticError, KeyError):
+                    self.failed[name] = "参考行情、精度或冻结时限不符"
+                self.last[name] = target
+            elif series.next_open < last and last != end:
+                # 月初前缀取完一个再开始下一个。最后一分钟优先补齐已预热的全部合约。
+                queue.appendleft(name)
+            else:
+                cold.append(name)
+            if last != end and (not queue or features.account_clock() >= end):
+                if not queue and features.account_clock() < end:
+                    self.stop.wait(0.25)
+                queue.extendleft(reversed(cold))
+                cold.clear()
+            if last == end and not queue and cold:
+                queue.extend(cold)
+                cold.clear()
+
+    def close(self):
+        self.stop.set()

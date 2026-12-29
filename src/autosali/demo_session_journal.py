@@ -195,7 +195,10 @@ class Journal:
                 {
                     "runContract": run["experimentSha256"],
                     **(
-                        {"fifteenDigest": run.get("modelDigest")}
+                        {
+                            "fifteenDigest": run.get("modelDigest"),
+                            "intentRecordDigest": run.get("intentRecordDigest"),
+                        }
                         if run.get("horizon_seconds") == 900
                         else {}
                     ),

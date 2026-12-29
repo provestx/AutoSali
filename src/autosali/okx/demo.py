@@ -986,6 +986,8 @@ class DemoAPI:
         return sorted(found.values(), key=lambda r: (int(r["ts"]), r["fundingId"]))
 
     def _risk_slots(self):
+        if self._fifteen:
+            return self._fifteen.seats
         return self._strategy.risk_slots if self._strategy else 1
 
     def _check_entry(self, body: dict, *, deadline=None):
@@ -1047,10 +1049,18 @@ class DemoAPI:
                     raise
                 except Rejected:
                     raise EntryCheck("held_snapshot") from None
-                limit = self._strategy.positions if self._strategy else portfolio.MAX_COINS
+                limit = (
+                    self._fifteen.seats
+                    if self._fifteen
+                    else (self._strategy.positions if self._strategy else portfolio.MAX_COINS)
+                )
                 try:
                     other = portfolio.validate(
-                        fresh, held, self._reader.server_ms(), limit=limit, strategy=self._strategy
+                        fresh,
+                        held,
+                        self._reader.server_ms(),
+                        limit=limit,
+                        strategy=self._fifteen or self._strategy,
                     )
                 except portfolio.PortfolioCheck as exc:
                     code = "held_" + exc.code
@@ -1070,6 +1080,11 @@ class DemoAPI:
                     single(raw_public), single(raw_account)
                 ):
                     raise EntryCheck("entry_exchange")
+                if (
+                    self._fifteen
+                    and extra.notional * 10000 > fresh.balance.equity * self._fifteen.rule.targetBps
+                ):
+                    raise EntryCheck("entry_target")
                 if not cash and self._target_percent:
                     target = fresh.balance.equity * self._target_percent / 100
                     if extra.notional * limit > target or other.notional + extra.notional > target:
@@ -1375,7 +1390,7 @@ class DemoAPI:
         self._scan_products = {}
         if not self._running or self._exits_only:
             raise Rejected("未核实扫描时钟或会话")
-        products, universe, unsupported = discover(self._reader)
+        products, universe, unsupported = discover(self._reader, features=self.features)
         if self.features:
             self.features.match(products, self.account_clock())
         eligible = {
@@ -1511,8 +1526,8 @@ class DemoAPI:
                 or self._exits_only
                 or self._write_hold
                 or self._unknown
-                or book
-                or not account.flat()
+                or symbol in book
+                or len(book) >= self._fifteen.seats
                 or not self.features
                 or symbol not in self._scan_products
                 or symbol not in self.features.specs
@@ -1520,8 +1535,10 @@ class DemoAPI:
             ):
                 raise Rejected("15 分钟行情、专户或持仓状态未核实")
             at = self._reader.server_ms()
-            direction = self._fifteen.consume(forecast, at)
-            return self._priced_entry(account, forecast, book, symbol, direction, 1, at)
+            direction = self._fifteen.consume(forecast, at, book)
+            return self._priced_entry(
+                account, forecast, book, symbol, direction, self._fifteen.seats, at
+            )
         if forecast.get("featureSha256") != (PUBLIC if self.features else None):
             raise Rejected("行情来源与授权不符")
         if self.features and (
@@ -1594,7 +1611,9 @@ class DemoAPI:
         t = forecast["targetStart"]
         self.sizing = {}
         funds = account.balance
-        other = portfolio.validate(account, book, at, limit=limit, strategy=self._strategy)
+        other = portfolio.validate(
+            account, book, at, limit=limit, strategy=self._fifteen or self._strategy
+        )
         cash = self._target_percent == FULL
         settled = portfolio.settled_margin(account, book) if cash else Decimal(0)
         side = "buy" if direction == "long" else "sell"
@@ -1620,6 +1639,11 @@ class DemoAPI:
             cash=cash,
             settled=settled,
         )
+        if (
+            self._fifteen
+            and order.reservation.notional * 10000 > funds.equity * self._fifteen.rule.targetBps
+        ):
+            raise Rejected(portfolio.NO_CAPACITY)
         if order.signal.instrument != self._scan_products[symbol]:
             raise Rejected("扫描后合约规格已变化")
         self._approved_entry = (

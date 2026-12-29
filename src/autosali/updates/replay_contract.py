@@ -6,6 +6,7 @@ from datetime import UTC, datetime, timedelta
 from .historical import verify
 from .payload import MODEL_FILES, decode, fields, require, sha, trusted, unpack, version
 from .research_replay import BAD, BTC, HEADS, MINUTE, MODEL, _estimate, _vector, finite
+from .targets import DYNAMIC, READERS, ROUTED, SINGLE, validate_routes
 
 LIMIT = 2 * 1024 * 1024
 MAX_ROW = 12 * 1024 * 1024
@@ -209,13 +210,12 @@ def deployment(raw, offer):
     v = offer["version"]
     version(v)
     expected = {
-        "schema": "provmo.simulation.bcd.v2",
-        "runtime": "provmo.bcd.demo.v1",
+        "schema": f"provmo.simulation.bcd.v{READERS.get(m['runtime'], 0)}",
         "purpose": "official-demo-prediction-only",
         "environment": "okx-demo",
         "product": "ProvMO",
         "model_id": MODEL,
-        "symbol": BTC,
+        "symbol" if m["runtime"] == SINGLE else "native_symbol": BTC,
         "version": v,
         "window_months": 24,
         "bar_seconds": 60,
@@ -235,6 +235,12 @@ def deployment(raw, offer):
         "strategy_approval": False,
         "auto_switch": False,
     }
+    require(m["runtime"] in READERS, "当前部署需要未审核的推理运行时")
+    require(
+        offer.get("schema", f"provmo.simulation.bcd.index.v{READERS[m['runtime']]}")
+        == f"provmo.simulation.bcd.index.v{READERS[m['runtime']]}",
+        MODE,
+    )
     require(all(type(m[k]) is type(value) and m[k] == value for k, value in expected.items()), MODE)
     revision = m["revision"]
     require(
@@ -250,11 +256,28 @@ def deployment(raw, offer):
         and first % 86400000 <= 84600000,
         MODE,
     )
+    validate_routes(m, docs["model.json"])
     training = m["training"]
+    issued = m.get("transfer", training)
+    if m["runtime"] == ROUTED:
+        require(
+            issued["frozen_ms"] == frozen
+            and issued["first_target"] == first
+            and issued["until"] == until,
+            MODE,
+        )
     require(
         mature == training["latest_mature_label_ms"]
-        and frozen == training["frozen_ms"]
-        and first == training["first_target_ms"]
+        and (
+            training["frozen_ms"] == frozen
+            if m["runtime"] == SINGLE
+            else mature < training["frozen_ms"] <= frozen
+        )
+        and (
+            training["first_target_ms"] == first
+            if m["runtime"] == SINGLE
+            else training["frozen_ms"] < training["first_target_ms"] <= first
+        )
         and until == training["end_exclusive_ms"],
         MODE,
     )
@@ -266,8 +289,15 @@ def deployment(raw, offer):
         and mature < int(month.replace(day=1, hour=0, minute=0, second=0).timestamp()) * 1000,
         MODE,
     )
-    _architecture(docs["model.json"])
+    model = docs["model.json"]
+    if m["runtime"] == ROUTED:
+        model = {k: v for k, v in model.items() if k not in ("routes", "expires")}
+    _architecture(model)
     return docs, {
+        "runtime": m["runtime"],
+        "routes": m.get("routes"),
+        "openUniverse": m["runtime"] == DYNAMIC,
+        "horizon": m["horizon_seconds"],
         "first": first,
         "until": until,
         "frozen": frozen,
@@ -276,7 +306,7 @@ def deployment(raw, offer):
     }
 
 
-def issue(docs, request, digest, *, preview=False):
+def issue(docs, request, digest, *, preview=False, prefix_state=None, catalog=None):
     import time
 
     from .historical import Replay
@@ -286,7 +316,7 @@ def issue(docs, request, digest, *, preview=False):
     started = time.time_ns() // 1000000
     begin = time.monotonic_ns()
     require(
-        m.get("runtime") == "provmo.bcd.demo.v1"
+        m.get("runtime") in READERS
         and type(t) is int
         and m["frozen_ms"] < started < t < m["valid_until_ms"]
         and request["continuation"] is False,
@@ -299,13 +329,23 @@ def issue(docs, request, digest, *, preview=False):
         )
     else:
         require(t >= m["valid_from_ms"] and t - 5000 <= started, MODE)
-    result = Replay(docs).predict(request, preview=preview)
+    if m["runtime"] == DYNAMIC and not preview:
+        require(catalog and prefix_state is not None, "动态部署缺少宿主核实的行情快照")
+        require(
+            started - 900000 <= catalog["received"] <= t - 10000
+            and re.fullmatch("[a-f0-9]{64}", catalog["digest"]),
+            "合约快照过期或迟到",
+        )
+    result = Replay(docs).predict(request, preview=preview, prefix_state=prefix_state)
     finish = time.time_ns() // 1000000
     require(
         started <= finish < t and abs(finish - started - (time.monotonic_ns() - begin) / 1e6) < 250,
         MODE,
     )
     result.update(simulated_clock=False, issued_at_ms=finish, zip_sha256=digest)
+    if catalog is not None:
+        require(finish - 900000 <= catalog["received"], "合约快照过期")
+        result["catalog_sha256"] = catalog["digest"]
     if preview:
         result.update(scope="public-preview-only")
     else:

@@ -14,7 +14,7 @@ RISK = "isolated-net-no-add-reduce-only.v1"
 DAY = 86_400_000
 NATIVE = "native"
 TRANSFER = "extrapolated"
-OPEN = "okx-demo-linear-usdt"
+OPEN = "okx-demo-linear-usdt-swaps"
 LIST = "declared-symbols"
 
 
@@ -22,7 +22,7 @@ def symbols(items, *, required=True):
     require(
         type(items) in (list, tuple)
         and (1 if required else 0) <= len(items) <= 1024
-        and all(type(x) is str and re.fullmatch("[A-Z0-9]{2,16}-USDT-SWAP", x) for x in items)
+        and all(type(x) is str and re.fullmatch("[A-Z0-9]{1,32}-USDT-SWAP", x) for x in items)
         and len(set(items)) == len(items),
         "目标币列表为空、重复、超限或并非 USDT 永续合约",
     )

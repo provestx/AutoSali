@@ -62,8 +62,14 @@ def _catalog(rows, at):
     return result, unsupported
 
 
-def discover(reader):
+def discover(reader, *, features=None):
     public = reader.get(Endpoint.PUBLIC, instType="SWAP")
+    if features is not None:
+        features.demo_catalog = {
+            "received_ms": features.account_clock(),
+            "code": "0",
+            "data": public,
+        }
     private = reader.get(Endpoint.PRODUCTS, instType="SWAP")
     at = reader.server_ms()
     left, a = _catalog(public, at)

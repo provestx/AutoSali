@@ -138,10 +138,11 @@ class Policy:
             # 同一格只续持或退出。反向信号不能反手，无同向加仓。
             action = "hold" if held * wanted > 0 else "exit"
             wanted = held if action == "hold" else 0
-        elif len(portfolio.positions) >= portfolio.slots:
-            wanted, action, reason = 0, "skip", "seats"
         else:
             action = "enter" if wanted else "skip"
+            if wanted and len(portfolio.positions) >= portfolio.slots:
+                # 候补意图不占席。宿主必须先核实原仓退出和回执，过期自动作废。
+                reason = "requires_vacancy"
         review = p.target
         for _ in range(self.rebalanceEvery):
             review = capability.grid.next(review)
@@ -156,7 +157,12 @@ class Policy:
             p.mode,
             action,
             wanted,
-            min(review, self.validUntilMs, capability.until),
+            min(
+                review,
+                p.target + self.rebalanceEvery * capability.grid.step,
+                self.validUntilMs,
+                capability.until,
+            ),
             self.stopLossBps,
             self.takeProfitBps,
             self.risk,

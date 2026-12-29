@@ -265,6 +265,8 @@ class DemoController:
             ):
                 _refuse()
             required.add("strategyLimit")
+        if op == "demoFifteen" and not self.snapshot().get("resumeExits"):
+            required |= {"strategySha256", "strategyLimit"}
         if catalog:
             required |= identity
         if op != "demoPause":
@@ -341,7 +343,16 @@ class DemoController:
         ):
             _refuse()
         if op == "demoFifteen" and (
-            req["model"] != demo_fifteen.MODEL
+            (
+                not view.get("resumeExits")
+                and (
+                    not isinstance(req.get("strategySha256"), str)
+                    or not re.fullmatch("[a-f0-9]{64}", req["strategySha256"])
+                    or type(req.get("strategyLimit")) is not int
+                    or not 1 <= req["strategyLimit"] <= 5
+                )
+            )
+            or req["model"] != demo_fifteen.MODEL
             or req["contract"] != demo_fifteen.CONTRACT
             or not isinstance(req["modelDigest"], str)
             or not re.fullmatch("[a-f0-9]{64}", req["modelDigest"])
@@ -437,7 +448,13 @@ class DemoController:
         if immediate:
             payload = True
         if op == "demoFifteen":
-            payload = (req["modelDigest"], immediate, bool(view.get("resumeExits")))
+            payload = (
+                req["modelDigest"],
+                immediate,
+                bool(view.get("resumeExits")),
+                req.get("strategySha256"),
+                req.get("strategyLimit"),
+            )
         self.pending = (
             op,
             (payload, target, req.get("reviewSha256"), public_input)
@@ -474,10 +491,12 @@ class DemoController:
             self._marker(False)
             return _resting(self.conn)
         if op == "demoFifteen":
-            digest, immediate, resume = keys
+            digest, immediate, resume, policy, seats = keys
             if bool(self.session.snapshot().get("resumeExits")) != resume:
                 _refuse()
-            return self.session.fifteen_minute(self.cancelled, digest, fast_finish=immediate)
+            return self.session.fifteen_minute(
+                self.cancelled, digest, fast_finish=immediate, policy_digest=policy, seats=seats
+            )
         if op in ("demoThree", "resumeThreeExits"):
             if self.session.snapshot()["resumeExits"] != (op == "resumeThreeExits"):
                 _refuse()
@@ -565,8 +584,8 @@ class DemoController:
                             remaining = self.view["nextFifteenAt"] - self.session.timeline_ms()
                             if -1000 <= remaining < 15000:
                                 delay = min(delay, max(0.2, (remaining - 4900) / 1000))
-                            elif self.view.get("warmingFifteen"):
-                                delay = min(delay, 0.3)
+                            elif self.view.get("fifteenQueue") and not self.view.get("pending"):
+                                delay = min(delay, 0.55)
                         point = self.view.get("assessment")
                         if (
                             delay

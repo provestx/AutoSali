@@ -85,6 +85,7 @@ class Features:
         self.specs.clear()
         self.excluded.clear()
         raw = self._get(wire.Endpoint.PUBLIC, {"instType": "SWAP"})
+        self.public_catalog = {"received_ms": self.account_clock(), "code": "0", "data": raw}
         try:
             public = catalog(raw, at).products
         except wire.Rejected:

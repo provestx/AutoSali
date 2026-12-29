@@ -53,6 +53,7 @@ from .okx.demo import DemoAPI, DemoError, EntryCheck, sample_retry
 from .okx.wire import DemoKeys, Rejected, check_environment, check_symbol, now_ms, number, timestamp
 from .risk.portfolio import Denied
 from .settings import data_home
+from .strategies.contract import encode, sha
 from .updates.payload import PIN
 
 INVALID_DATA = (Rejected, ValueError, TypeError, KeyError, AttributeError, ArithmeticError, OSError)
@@ -340,8 +341,16 @@ class DemoSession:
                 item.update(
                     horizon_seconds=900,
                     modelDigest=self._state["fifteen"],
-                    experimentSha256=fifteen.CONTRACT,
+                    experimentSha256=fifteen.CONTRACT
+                    if self._state.get("intentRecord")
+                    else fifteen.LEGACY,
                 )
+                if snapshot := self._state.get("intentRecord"):
+                    item.update(
+                        intentDigest=snapshot["entry"]["digest"],
+                        intentLimit=snapshot["limit"],
+                        intentRecordDigest=sha(encode(snapshot)),
+                    )
             elif self._view.get("threeMinute"):
                 if self._state.get("featureSha256") == three.PUBLIC:
                     item["featureSha256"] = three.PUBLIC
@@ -441,7 +450,11 @@ class DemoSession:
             )
         if self._state.get("fifteen"):
             event.update(
-                horizon_seconds=900, experimentSha256=fifteen.CONTRACT, ruleVersion="900.v1"
+                horizon_seconds=900,
+                ruleVersion=self._state.get("intentRecord", {})
+                .get("entry", {})
+                .get("rule", {})
+                .get("version", "900.v1"),
             )
         elif self._view.get("threeMinute"):
             event.update(**three.IDENTITY, experimentSha256=exploration.CONTRACT, ruleVersion="3.0")
@@ -759,7 +772,7 @@ class DemoSession:
     @property
     def _capacity(self):
         if self._state.get("fifteen"):
-            return 1
+            return self._state.get("intentRecord", {}).get("limit", 1)
         return self._strategy.positions if self._strategy else portfolio.MAX_COINS
 
     def _freeze(self, identity):
@@ -780,7 +793,10 @@ class DemoSession:
             resume_record=previous,
         )
 
-    def fifteen_minute(self, cancelled, digest, *, fast_finish=False):
+    def fifteen_minute(
+        self, cancelled, digest, *, policy_digest=None, seats=None, fast_finish=False
+    ):
+        from .strategies.library import StrategyLibrary
         from .updates.deployment import load
 
         with self._lock:
@@ -796,11 +812,38 @@ class DemoSession:
                 proof = binding.api.start()
                 run = None
             else:
-                now = self.timeline_ms()
-                deployment = load(self._home or data_home(), digest, now)
-                run = fifteen.Run(deployment, now)
-                if not deployment.valid(run.next):
+                if not policy_digest or type(seats) is not int:
                     raise Rejected(fifteen.INVALID)
+                home = self._home or data_home()
+                prior = self._state.get("intentRecord")
+                policy = StrategyLibrary(home).policy(
+                    policy_digest, resume=bool(status["startedAt"])
+                )
+                if status["startedAt"] and (
+                    not prior
+                    or prior
+                    != {
+                        "entry": policy.entry(),
+                        "limit": seats,
+                        "model": digest,
+                        "startedAt": status["startedAt"],
+                    }
+                ):
+                    raise Rejected("原场次不得切换策略或席位")
+                if (
+                    not self._flat_before()
+                    or not Account.read(binding.api, self._now, binding.source).flat()
+                ):
+                    raise Rejected(portfolio.UNVERIFIED)
+                now = self.timeline_ms()
+                deployment = load(home, digest, now)
+                run = fifteen.Run(deployment, policy, seats, now)
+                if not run.snapshot.valid(run.next):
+                    raise Rejected("模型或策略不覆盖下一目标，不能启动")
+                if run.snapshot.capability.universe != "okx-demo-linear-usdt-swaps" and seats > len(
+                    run.snapshot.capability.native + run.snapshot.capability.extrapolated
+                ):
+                    raise Rejected("席位超过签名模型声明的范围")
                 proof = binding.api.start(fifteen=run, public_input=True)
             binding.validate(proof)
             self._binding = replace(binding, executor=binding.api, experiment=True)
@@ -811,17 +854,24 @@ class DemoSession:
                 return self.finish(immediate=fast_finish)
             if not status["startedAt"]:
                 self._view.update(startedAt=self.timeline_ms(), series=[], decisions=[])
+            self._state["intentRecord"] = {
+                "entry": policy.entry(),
+                "limit": seats,
+                "model": digest,
+                "startedAt": self._view["startedAt"],
+            }
             self._state["fifteen"] = digest
             self._fifteen = run
             self._view.update(
                 threeMinute=True,
                 horizonSeconds=900,
                 fifteenDigest=digest,
+                intentPolicy={**policy.entry(), "limit": seats},
                 model=fifteen.MODEL,
                 verifiedAt=proof["at_ms"],
                 experimentStatus=fifteen.WAIT,
             )
-            self._status("running", "15 分钟 BTC 官方模拟探索，未验证扣费后优势。")
+            self._status("running", "15 分钟官方模拟探索，外推未经原生训练，未验证扣费后优势。")
             return self.tick()
 
     def three_minute(
@@ -1417,7 +1467,7 @@ class DemoSession:
         pending = intent(
             order, entry["decisionId"], order.signal.terms.mark, self._journal.session_id
         )
-        pending.update(exitAt=entry["targetEnd"], entryUntil=t + three.BAR)
+        pending.update(exitAt=entry.get("reviewAt", entry["targetEnd"]), entryUntil=t + three.BAR)
         skipped = self._submit(
             pending,
             **self._binding.api.sizing,
@@ -1441,6 +1491,8 @@ class DemoSession:
 
     def request_finish(self):
         self._closing.set()
+        if self._fifteen:
+            self._fifteen.close()
         binding = self._binding
         if binding and binding.experiment:
             binding.api.finish()
@@ -1723,14 +1775,31 @@ class DemoSession:
                         or previous.get("featureSha256")
                         or previous.get("notionalPercent")
                         or previous.get("fullBudget")
-                        or set(previous.get("book", {})) - {fifteen.BTC}
+                        or (
+                            not previous.get("intentRecord")
+                            and set(previous.get("book", {})) - {"BTC-USDT-SWAP"}
+                        )
+                        or len(previous.get("book", {}))
+                        > previous.get("intentRecord", {}).get("limit", 1)
                     ):
                         raise Rejected(portfolio.UNVERIFIED)
                     restored = self._journal.resume_flat(
-                        (fifteen.CONTRACT,), fifteen.MODEL, self.timeline_ms(), portfolio=True
+                        (fifteen.CONTRACT if previous.get("intentRecord") else fifteen.LEGACY,),
+                        fifteen.MODEL,
+                        self.timeline_ms(),
+                        portfolio=True,
                     )
                     if not restored or restored.pop("fifteenDigest", None) != previous["fifteen"]:
                         raise Rejected(portfolio.UNVERIFIED)
+                    record = previous.get("intentRecord")
+                    if record:
+                        if (
+                            restored.pop("intentRecordDigest", None) != sha(encode(record))
+                            or record["startedAt"] != restored["startedAt"]
+                        ):
+                            raise Rejected(portfolio.UNVERIFIED)
+                        policy = fifteen.restore_policy(record, previous["fifteen"])
+                        restored["intentPolicy"] = {**policy.entry(), "limit": record["limit"]}
                     restored.update(
                         experiment=False,
                         threeMinute=True,
@@ -1846,7 +1915,7 @@ class DemoSession:
                     elif record or digest:
                         raise Rejected("原策略契约冲突")
                 else:
-                    for key in ("fifteen", "fifteenLast", "fifteenDue"):
+                    for key in ("fifteen", "fifteenLast", "fifteenDue", "intentRecord"):
                         self._state.pop(key, None)
                     self._state.pop("strategyRecord", None)
                     self._state.pop("fullBudget", None)
@@ -3184,8 +3253,7 @@ class DemoSession:
                 held = leg["holding"]
                 scope = portfolio.scoped(account, symbol)
                 now = self._now()
-                row = self._fifteen.registered if self._fifteen else None
-                renewed = False
+                row = None
                 if (
                     not (
                         problem
@@ -3194,27 +3262,23 @@ class DemoSession:
                         or self._binding.api._unknown
                         or self._closing.is_set()
                     )
-                    and row
-                    and row["targetStart"] == held["exitAt"]
-                    and row["side"] != "flat"
+                    and self._fifteen
                     and scope.covered(held, now)
                     and self._active.is_set()
                 ):
                     current = "long" if scope.positions[symbol].net > 0 else "short"
-                    renewed = fifteen.authorize(self._fifteen.deployment, row, now) == current
-                if self._fifteen:
-                    self._fifteen.registered = None
-                if renewed:
+                    row = self._fifteen.renew(symbol, held, now, book, current)
+                if row:
                     self._save(
                         {
                             "kind": "risk",
                             "instId": symbol,
                             "decisionId": held["decisionId"],
-                            "nextReviewAt": row["targetEnd"],
+                            "nextReviewAt": row["reviewAt"],
                             "reason": "十五分钟同向复核通过，保留原保护，不加仓。",
                         },
                         leg=symbol,
-                        holding={**held, "exitAt": row["targetEnd"]},
+                        holding={**held, "exitAt": row["reviewAt"]},
                         extensions=leg.get("extensions", 0) + 1,
                         reviewedAt=now,
                     )
@@ -3423,7 +3487,9 @@ class DemoSession:
             self._leg_issue(symbol, "原仓保护归属未核实，只观察，须人工核对。")
             return
         stopped = pos.net * (pos.mark - number(holding["normal"], positive=True)) <= 0
-        signal = exploration.exit_signal(self._strategy, pos.net, pos.average, pos.mark)
+        signal = exploration.exit_signal(
+            self._fifteen or self._strategy, pos.net, pos.average, pos.mark
+        )
         if covered and not stopped and signal:
             if not self._active.is_set() or not self._binding.executor:
                 self._leg_issue(symbol, "本币触及策略退出线，须确认恢复收尾或自行核实。")
@@ -3700,6 +3766,8 @@ class DemoSession:
     def request_pause(self):
         """不等待行情或提交前的远端核验，在暂停按钮回调中立即调用。"""
         self._active.clear()
+        if self._fifteen:
+            self._fifteen.close()
         self._plan = None
         binding = self._binding
         if binding:

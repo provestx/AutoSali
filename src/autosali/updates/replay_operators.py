@@ -67,8 +67,11 @@ def _sigmoid(logit):
     return 1 / (1 + math.exp(-logit))
 
 
-def direction(spec, x, rows):
-    features = x[:12] + _technical(rows, 1) + _technical(rows, 3)
+def direction(spec, x, rows, *, technical=None):
+    if technical is None:
+        technical = _technical(rows, 1) + _technical(rows, 3)
+    require(len(technical) == 20 and all(finite(v) for v in technical), BAD)
+    features = x[:12] + technical
     center, sd = (_vector(spec["scaler"], name, 32) for name in ("mean", "std"))
     require(min(sd) > 0 and spec["scaler"]["clip"] == 5, BAD)
     z = [max(-5, min(5, (v - u) / s)) for v, u, s in zip(features, center, sd, strict=True)]

@@ -139,13 +139,17 @@ def compose(row):
     )
 
 
-def _series(group, symbol, start, now):
+def _series(group, symbol, start, now, *, count=None):
     fields(group, "symbol", "bars")
     rows = group["bars"]
     require(
         group["symbol"] == symbol
         and type(rows) is list
-        and (len(rows) == 31 or (symbol == BTC and len(rows) == 61)),
+        and (
+            len(rows) == count
+            if count is not None
+            else (len(rows) == 31 or (symbol == BTC and len(rows) == 61))
+        ),
         BAD,
     )
     close, volume = [], []

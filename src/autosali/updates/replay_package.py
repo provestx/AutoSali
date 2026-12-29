@@ -15,7 +15,7 @@ from .model_source import API, JSON, SOURCE, ModelSource
 from .payload import decode, fields, read, require, trusted, version
 from .replay_contract import LIMIT, MAX_ROW, MODE
 
-DEPLOYMENT_INDEXES = frozenset({"provmo.simulation.bcd.index.v2"})
+DEPLOYMENT_INDEXES = frozenset(f"provmo.simulation.bcd.index.v{i}" for i in (2, 3, 4))
 INCOMPATIBLE = "当前部署需要新的模型运行时，未找到签名指定且可用的兼容版本"
 OPS = {"checkReplay", "importReplay", "runReplay", "revertReplay"}
 ERROR = "历史包复算失败。请核对权重、历史月份、连续分钟线和就绪时间"
@@ -152,6 +152,7 @@ def _release(source, release, deployment, download, options, *, pin=None):
     )
     if deployment:
         offer.update(
+            schema=index["schema"],
             first=index["valid_from_ms"],
             until=index["valid_until_ms"],
             build=index["build"],
@@ -185,13 +186,14 @@ def isolated(raw, offer, row=b"", *, mode="historical"):
             stderr=subprocess.DEVNULL,
             cwd="/",
             env={},
-            timeout=10,
+            timeout=4.8 if mode == "batch" else 10,
             check=False,
         )
     except subprocess.TimeoutExpired:
         raise Rejected("历史包复算超时，已停止本次试算") from None
     require(
-        result.returncode == 0 and 0 < len(result.stdout) <= 8192,
+        result.returncode == 0
+        and 0 < len(result.stdout) <= (1024 * 1024 if mode == "batch" else 16384),
         ERROR if mode == "historical" else "部署包、有效期、实际时钟或输入未通过核验",
     )
     return decode(result.stdout)
