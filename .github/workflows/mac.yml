@@ -1,27 +1,28 @@
-name: AutoSali 0.6.2 macOS check
+name: AutoSali 0.6.4 · 发布构建与窗口核验
 on:
   push:
-    branches: [ "build/handoff-launch-062-check-de3a3347d" ]
+    branches: [ "build/release-064-35e764c15" ]
 permissions:
   contents: read
 jobs:
   mac:
+    if: github.repository == 'provestx/AutoSali' && github.actor == 'provestx'
     runs-on: macos-26-intel
     timeout-minutes: 22
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          ref: de3a3347deeecdc9d91f3e2f654af341ca2d8f1e
+          ref: 35e764c157d2c4b6ba79eb28bd662e0c31679205
           persist-credentials: false
       - name: 核对目标版本
-        run: test "$(git rev-parse HEAD)" = "de3a3347deeecdc9d91f3e2f654af341ca2d8f1e"
+        run: test "$(git rev-parse HEAD)" = "35e764c157d2c4b6ba79eb28bd662e0c31679205"
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
         with:
           python-version: '3.12'
-      - name: 使用 0.6.1 的原构建工具验证更新
+      - name: 使用 0.6.3 的原构建工具验证更新
         run: |
-          git fetch --no-tags --depth=1 https://github.com/provestx/AutoSali.git 86d543369823ec13e2a3d780346b15671b3e8b3e
-          git worktree add --detach "$RUNNER_TEMP/old" 86d543369823ec13e2a3d780346b15671b3e8b3e
+          git fetch --no-tags --depth=1 https://github.com/provestx/AutoSali.git 62a92feebe0e3672de6ebe413de348242513bc12
+          git worktree add --detach "$RUNNER_TEMP/old" 62a92feebe0e3672de6ebe413de348242513bc12
           export OLD_APP="$RUNNER_TEMP/old"
           PYTHONPATH="$OLD_APP/src" python3 - <<'PY'
           import os
@@ -29,7 +30,7 @@ jobs:
           from autosali.updates.runtime import verify_build_inputs
           old = Path(os.environ['OLD_APP'])
           verify_build_inputs(old,Path.cwd())
-          print('0.6.1 原构建条件核对成功')
+          print('0.6.3 原构建条件核对成功')
           PY
           cd macos
           /bin/bash "$OLD_APP/macos/Scripts/build-mac.sh" --prepare
@@ -41,7 +42,7 @@ jobs:
           mkdir -m 700 "$RUNNER_TEMP/isolated"
           mkdir -m 700 "$RUNNER_TEMP/isolated/run"
           app=(macos/.build/pack.*/AutoSali.app)
-          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")" = 0.6.2
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")" = 0.6.4
           token="$(uuidgen | tr '[:upper:]' '[:lower:]')"
           ready="$RUNNER_TEMP/isolated/run/window-$token"
           AUTOSALI_HOME="$RUNNER_TEMP/isolated" /usr/bin/open -n -W "$app" --env "AUTOSALI_HOME=$RUNNER_TEMP/isolated" --args "--autosali-window=$token" &
@@ -62,3 +63,22 @@ jobs:
           xcrun swift "$RUNNER_TEMP/close.swift" "$PWD/$app"
           wait "$waiting"
 
+      - name: 核对发布构建与图标标记
+        run: |
+          set -euo pipefail
+          app=(macos/.build/pack.*/AutoSali.app)
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app/Contents/Info.plist")" = 40
+          test -s "$app/Contents/Resources/AppIcon.icns"
+          codesign --verify --strict --verbose "$app"
+      - name: 在提供 Metal 的构建机上复核发布版浅深色窗口
+        run: |
+          set -euo pipefail
+          if ! xcrun swift -e 'import Metal; import Foundation; exit(MTLCreateSystemDefaultDevice() == nil ? 1 : 0)'; then
+            echo '::warning::此构建机未提供 Metal 设备，无法核验 60 张页面截图'
+            exit 0
+          fi
+          export TMPDIR=/tmp/
+          if ! bash macos/verify.command; then
+            unzip -p macos/AutoSali-report-*.zip '*window.txt' '*build.txt' | tail -60
+            exit 1
+          fi
