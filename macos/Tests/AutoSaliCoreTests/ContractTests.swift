@@ -3,6 +3,13 @@ import AutoSaliCore
 import XCTest
 
 final class ContractTests: XCTestCase {
+  func testPackagedBrandIsAvailable() throws {
+    let url = try XCTUnwrap(Brand.logoURL)
+    let bytes = try Data(contentsOf: url)
+    XCTAssertEqual(url.lastPathComponent, "AutoSali.png")
+    XCTAssertEqual(Array(bytes.prefix(8)), [137, 80, 78, 71, 13, 10, 26, 10])
+  }
+
   func testArchivedReview() async throws {
     try await ContractCheck.archivedReview.run()
   }

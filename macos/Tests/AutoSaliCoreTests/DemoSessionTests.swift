@@ -774,6 +774,16 @@ extension DemoSessionTests {
       "newerAvailable": false, "bytes": 252
     ]
     let entry = try JSONDecoder().decode(StrategyEntry.self, from: JSONSerialization.data(withJSONObject: row))
+    XCTAssertFalse(entry.selectable, "无来源时只能回查")
+    if edition != nil {
+      var sourced = row
+      sourced["sourceDigest"] = exits ? RunStrategy.exitPreset(name)?.digest : RunStrategy.fivePreset(name)?.digest
+      let matched = try JSONDecoder().decode(StrategyEntry.self, from: JSONSerialization.data(withJSONObject: sourced))
+      XCTAssertTrue(matched.selectable)
+      sourced["sourceDigest"] = digest
+      let wrong = try JSONDecoder().decode(StrategyEntry.self, from: JSONSerialization.data(withJSONObject: sourced))
+      XCTAssertFalse(wrong.selectable)
+    }
     let plan = RunStrategy(entry)
     XCTAssertTrue(plan.valid)
     XCTAssertFalse(plan.selecting(maximum+1).valid)
