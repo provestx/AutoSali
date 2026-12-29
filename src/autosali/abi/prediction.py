@@ -181,7 +181,12 @@ class Predictor:
 
 def load(entry, spec, obj):
     model = data_model.load(
-        entry["digest"], entry["manifest"]["version"], spec.heads, obj["weights"], obj["vectors"]
+        entry["digest"],
+        entry["manifest"]["version"],
+        spec.heads,
+        obj["weights"],
+        obj["vectors"],
+        spec.preferred,
     )
     for vector in obj["vectors"].values():
         out = vector["expected"]

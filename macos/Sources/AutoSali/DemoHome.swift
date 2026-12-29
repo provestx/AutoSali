@@ -21,6 +21,20 @@
           } else {
             DemoHoldings(status: status, account: account)
           }
+          if status.horizonSeconds == 900 {
+            Panel("BTC · 15 分钟预测") {
+              Text(status.experimentMessage ?? "正在核对行情")
+              if let point = status.fifteenPoint {
+                Text(DemoSessionStatus.beijingTime(point.targetStart) + (point.decisionUp ? " · 判涨" : " · 判跌")
+                  + String(format: " · 上涨概率 %.2f%% · 预测收益 %+.3f bp", (Double(point.probabilityUp) ?? 0) * 100, Double(point.expectedReturnBps) ?? 0))
+                Text(String(format: "5%% / 50%% / 95%% 分位  %.3f / %.3f / %.3f bp", point.q05Bps, point.q50Bps, point.q95Bps))
+                Text("区间来源 " + point.quantileSources.joined(separator: "、")).foregroundStyle(.secondary)
+              }
+              if let label = status.fifteenLabel {
+                Text(DemoSessionStatus.beijingTime(label.targetStart) + String(format: " · 已到期标的收益 %+.3f bp", label.actualBps))
+              }
+            }
+          } else {
           ViewThatFits(in: .horizontal) {
             HStack(alignment: .top, spacing: 14) {
               ScanSummary(status: status).frame(minWidth: 350, idealWidth: 390, maxWidth: 480)
@@ -30,6 +44,7 @@
               ScanSummary(status: status)
               CandidatePanel(status: status)
             }
+          }
           }
         } else if status.startedAt != nil {
           Panel("研究信号") {

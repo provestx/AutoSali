@@ -31,6 +31,10 @@ def require(ok, msg="文件损坏或字段格式不兼容"):
         raise Rejected(msg)
 
 
+def fields(obj, *keys):
+    require(type(obj) is dict and obj.keys() == set(keys), "组件字段缺失或包含未知字段")
+
+
 def sha(data):
     return hashlib.sha256(data).hexdigest()
 

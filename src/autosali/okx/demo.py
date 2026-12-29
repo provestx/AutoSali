@@ -425,6 +425,7 @@ class DemoAPI:
         self.features = None
         self.sizing = {}
         self._strategy = None
+        self._fifteen = None
         self._write_hold = False
         self._approved_entry = None
 
@@ -550,9 +551,19 @@ class DemoAPI:
         }
 
     @_operation
-    def start(self, *, strategy=None, target_percent=0, public_input=False) -> dict:
+    def start(self, *, strategy=None, target_percent=0, public_input=False, fifteen=None) -> dict:
         from .features import Features
 
+        if fifteen is not None:
+            from ..demo_fifteen import Run
+
+            if (
+                type(fifteen) is not Run
+                or not public_input
+                or strategy is not None
+                or target_percent
+            ):
+                raise Rejected("15 分钟独立模拟授权不符")
         if type(public_input) is not bool:
             raise Rejected("行情来源异常")
         from ..demo_experiment_risk import FULL, TARGETS
@@ -575,6 +586,7 @@ class DemoAPI:
             )
             self._target_percent = target_percent
             self._strategy = strategy
+            self._fifteen = fifteen
             self._write_hold = False
             self._running = True
             self._exits_only = False
@@ -1483,12 +1495,9 @@ class DemoAPI:
 
     @_operation
     def short_horizon_order(self, account, forecast, book):
-        from copy import deepcopy
 
         from .. import demo_portfolio as portfolio
-        from ..demo_experiment_risk import proposal
         from ..demo_scan import domain
-        from ..demo_session_orders import QUOTE_MS
         from ..demo_three import BAR, COST, IDENTITY, PUBLIC, PUBLIC_SOURCE, STEP
         from ..demo_three_strategy import CONTRACT, FULL, sizing_fields
         from ..demo_three_strategy import direction as classify
@@ -1496,6 +1505,23 @@ class DemoAPI:
         self._ready()
         self._approved_entry = None
         symbol = check_symbol(forecast["instId"])
+        if self._fifteen is not None:
+            if (
+                not self._running
+                or self._exits_only
+                or self._write_hold
+                or self._unknown
+                or book
+                or not account.flat()
+                or not self.features
+                or symbol not in self._scan_products
+                or symbol not in self.features.specs
+                or self.features.specs[symbol][1] != self._scan_products[symbol]
+            ):
+                raise Rejected("15 分钟行情、专户或持仓状态未核实")
+            at = self._reader.server_ms()
+            direction = self._fifteen.consume(forecast, at)
+            return self._priced_entry(account, forecast, book, symbol, direction, 1, at)
         if forecast.get("featureSha256") != (PUBLIC if self.features else None):
             raise Rejected("行情来源与授权不符")
         if self.features and (
@@ -1555,6 +1581,17 @@ class DemoAPI:
             raise Rejected("三分钟实验信号、费用或时效不符")
         if symbol in book or len(book) >= limit or self._unknown:
             raise Rejected(portfolio.UNVERIFIED)
+        return self._priced_entry(account, forecast, book, symbol, direction, limit, at)
+
+    def _priced_entry(self, account, forecast, book, symbol, direction, limit, at):
+        from copy import deepcopy
+
+        from .. import demo_portfolio as portfolio
+        from ..demo_experiment_risk import proposal
+        from ..demo_session_orders import QUOTE_MS
+        from ..demo_three_strategy import FULL
+
+        t = forecast["targetStart"]
         self.sizing = {}
         funds = account.balance
         other = portfolio.validate(account, book, at, limit=limit, strategy=self._strategy)
@@ -1590,7 +1627,7 @@ class DemoAPI:
             order.signal.instrument,
             order.leverage,
             funds,
-            min(quote + QUOTE_MS, t + BAR),
+            min(quote + QUOTE_MS, t + 60_000),
             deepcopy(book),
             order.reservation,
         )
