@@ -42,6 +42,16 @@ def negotiate(manifest):
 
 
 def validate(kind, manifest):
+    from autosali.abi.contracts import INTENT, PREDICTION
+
+    if kind == "strategy" and manifest.get("schema") == INTENT:
+        from autosali.strategies.intent import Policy
+
+        return Policy.parse(manifest)
+    if kind == "model" and manifest.get("schema") == PREDICTION:
+        from autosali.abi.prediction import Specification
+
+        return Specification.parse(manifest)
     negotiate(manifest)
     if kind == "model":
         from .data_model import validate_heads
@@ -122,4 +132,8 @@ def verify(raw, entry, kind):
 
     fields(obj, "manifest", "weights", "vectors")
     require(encode(manifest) == encode(obj["manifest"]), CHANGED)
+    from autosali.abi import prediction
+
+    if isinstance(spec, prediction.Specification):
+        return prediction.load(entry, spec, obj)
     return load(entry["digest"], manifest["version"], spec, obj["weights"], obj["vectors"])

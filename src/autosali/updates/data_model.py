@@ -33,6 +33,7 @@ class Head:
     inputs: tuple
     outputs: tuple
     standardized: bool
+    capacity: int = 0
 
     @property
     def needs_eth(self):
@@ -122,13 +123,14 @@ class Snapshot:
     layers: tuple
 
     def head(self, horizon):
-        require(type(horizon) is int and horizon in WINDOWS)
+        require(type(horizon) is int and any(h.horizon == horizon for h, _, _ in self.layers))
         return next(item for item in self.layers if item[0].horizon == horizon)
 
     def score(self, horizon, closes, volumes, *, eth_closes=()):
         spec, layer, normalization = self.head(horizon)
         require(
-            len(closes) == len(volumes) and spec.lookback <= len(closes) <= WINDOWS[horizon][1],
+            len(closes) == len(volumes)
+            and spec.lookback <= len(closes) <= (spec.capacity or WINDOWS[horizon][1]),
             "输入历史不足或不对齐",
         )
         c, v = ([float(x) for x in series[-spec.lookback :]] for series in (closes, volumes))

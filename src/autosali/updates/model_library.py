@@ -63,7 +63,7 @@ def _cached(home, entry):
     return components.verify(read(path, entry["bytes"]), entry, "model")
 
 
-def active(home):
+def active(home, *, planning=False):
     """在采集开始时固定整份双时效快照。进程内推理不再读目录或网络。"""
     marker = home / "updates" / "state.json"
     if not os.path.lexists(marker):
@@ -80,7 +80,13 @@ def active(home):
     matches(packages[key], "[0-9a-f]{40}")
     entries = _entries(home, state)
     require(key in entries, DAMAGED)
-    return _cached(home, entries[key])
+    from autosali.abi.prediction import Predictor
+
+    selected = _cached(home, entries[key])
+    if planning:
+        require(isinstance(selected, Predictor), "所选模型不支持完整预测接口")
+        return selected
+    return None if isinstance(selected, Predictor) else selected
 
 
 def _publish(home, name, raw):
