@@ -1,0 +1,59 @@
+name: AutoSali 0.6.2 Mac 切换与模型专项
+on:
+  push:
+    branches: [ "build/handoff-062-de3a3347d" ]
+permissions:
+  contents: read
+jobs:
+  views:
+    runs-on: macos-26-intel
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: de3a3347deeecdc9d91f3e2f654af341ca2d8f1e
+          persist-credentials: false
+      - name: 仅测试更新中心、模型页以及两种预测时效，各两种外观及尺寸
+        run: |
+          test "$(git rev-parse HEAD)" = "de3a3347deeecdc9d91f3e2f654af341ca2d8f1e"
+          cat > "$RUNNER_TEMP/display.swift" <<'SWIFT'
+          import AppKit
+          import CoreGraphics
+          let display = CGMainDisplayID()
+          let options = [kCGDisplayShowDuplicateLowResolutionModes as String: true] as CFDictionary
+          let modes = (CGDisplayCopyAllDisplayModes(display, options) as? [CGDisplayMode]) ?? []
+          print("可用显示模式", modes.map { [$0.width, $0.height] })
+          for mode in modes.sorted(by: { $0.height < $1.height }) where mode.height >= 900 && mode.width >= 1320 {
+            if CGDisplaySetDisplayMode(display, mode, nil) == .success {
+              print("本次使用", mode.width, mode.height)
+              break
+            }
+          }
+          SWIFT
+          xcrun swift "$RUNNER_TEMP/display.swift"
+          sleep 2
+          test "$(git rev-parse HEAD)" = "de3a3347deeecdc9d91f3e2f654af341ca2d8f1e"
+          python3 - <<'PYFOCUS'
+          from pathlib import Path
+          check = Path("macos/Sources/AutoSali/MacCheck.swift")
+          s = check.read_text().replace("Page.allCases", "focus")
+          s = s.replace("var captured = 0", "let focus: [Page] = [.demoSession, .provmo, .demoSession, .updates]\n      var captured = 0")
+          s = s.replace("model.page = next", "if next == .demoSession { model.demo.mode = index == 0 ? .experiment : .three }\n          model.page = next")
+          check.write_text(s)
+          shell = Path("macos/Scripts/verify.sh")
+          shell.write_text(shell.read_text().replace("{1..15}", "{1..4}").replace("15 页", "4 个专项场景"))
+          PYFOCUS
+          TMPDIR=/tmp /bin/bash macos/verify.command
+      - name: 收集本次构建的只读离线样本检查结果
+        if: always()
+        run: |
+          mkdir -p report
+          unzip -oq macos/AutoSali-report-*.zip 'views/*.png' 'result.txt' 'window.txt' -d report
+          test "$(find report -name '*.png' | wc -l)" -eq 16
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: AutoSali-0.6.2-views-focus
+          path: report/
+          if-no-files-found: error
+          retention-days: 2
