@@ -1,0 +1,40 @@
+name: AutoSali 0.6.1 macOS check
+on:
+  push:
+    branches: [ "build/autosali-061-check-7d68bcca1" ]
+permissions:
+  contents: read
+jobs:
+  mac:
+    runs-on: macos-15
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 7d68bcca15ac479458f79abc1028cb34fef26145
+          persist-credentials: false
+      - name: 核对目标版本
+        run: test "$(git rev-parse HEAD)" = "7d68bcca15ac479458f79abc1028cb34fef26145"
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+      - name: 编译原生应用并检查临时签名
+        run: bash macos/Scripts/build-mac.sh
+      - name: 构建并核验双架构启动器及映像内的完整安装包
+        run: |
+          PYTHONPATH=src python3 scripts/package_release.py
+          PYTHONPATH=src python3 scripts/package_dmg.py
+          mkdir -p verify-mount
+          hdiutil attach -readonly -nobrowse -mountpoint "$PWD/verify-mount" dist/AutoSali-0.6.1.dmg
+          cmp dist/AutoSali-0.6.1.zip verify-mount/AutoSali.app/Contents/Resources/AutoSali.zip
+          codesign --verify --strict verify-mount/AutoSali.app
+          lipo -verify_arch x86_64 arm64 verify-mount/AutoSali.app/Contents/MacOS/AutoSali
+          hdiutil detach "$PWD/verify-mount"
+          cd dist
+          shasum -a 256 AutoSali-0.6.1.dmg > AutoSali-0.6.1.dmg.sha256
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: AutoSali-0.6.1-check
+          path: dist/AutoSali-0.6.1.*
+          if-no-files-found: error
+          retention-days: 2
