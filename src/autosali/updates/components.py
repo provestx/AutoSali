@@ -9,6 +9,7 @@ from .payload import decode, require, sha, trusted
 
 INDEX = "autosali.components.v1"
 PROTOCOL = "1.0.0"
+OBSERVATION_PROTOCOL = "1.1.0"
 LIMIT = 128 * 1024
 MAX_PACKAGE = {"model": 2 * 1024 * 1024, "strategy": 4096}
 ROOT = {"model": "releases/components-v1", "strategy": "strategies/components-v1"}
@@ -35,17 +36,23 @@ def pin(message, kind):
     return lines[0]
 
 
-def negotiate(manifest):
+def negotiate(manifest, *, reader=PROTOCOL):
     lo, hi = semver(manifest.get("minProtocol")), semver(manifest.get("beforeProtocol"))
     require(lo < hi, "组件协议范围无效")
-    require(lo <= semver(PROTOCOL) < hi, "当前组件协议不在适用范围内")
+    require(lo <= semver(reader) < hi, "当前组件协议不在适用范围内")
 
 
 def validate(kind, manifest):
-    negotiate(manifest)
     if kind == "model":
-        from .data_model import validate_heads
+        from .data_model import FLEXIBLE, validate_heads
 
+        flexible = manifest.get("schema") == FLEXIBLE
+        negotiate(manifest, reader=OBSERVATION_PROTOCOL if flexible else PROTOCOL)
+        if flexible:
+            require(
+                semver(manifest["minProtocol"]) >= semver(OBSERVATION_PROTOCOL),
+                "多周期模型须声明最低协议 1.1.0",
+            )
         return validate_heads(manifest)
     from autosali.strategies.parameters import Parameters
 
@@ -122,4 +129,11 @@ def verify(raw, entry, kind):
 
     fields(obj, "manifest", "weights", "vectors")
     require(encode(manifest) == encode(obj["manifest"]), CHANGED)
-    return load(entry["digest"], manifest["version"], spec, obj["weights"], obj["vectors"])
+    return load(
+        entry["digest"],
+        manifest["version"],
+        spec,
+        obj["weights"],
+        obj["vectors"],
+        manifest.get("defaultHorizonSeconds", 180),
+    )
