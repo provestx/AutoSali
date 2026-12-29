@@ -5,7 +5,7 @@ import re
 from autosali.settings import Rejected
 from autosali.strategies.contract import encode, matches, semver
 
-from .payload import decode, require, sha, trusted
+from .payload import decode, fields, require, sha, trusted
 
 INDEX = "autosali.components.v1"
 PROTOCOL = "1.0.0"
@@ -16,10 +16,6 @@ ROOT = {"model": "releases/components-v1", "strategy": "strategies/components-v1
 LABEL = {"model": "ProvMO-Models-SHA256", "strategy": "AutoSali-Parameters-SHA256"}
 CHANGED = "组件目录回退、版本被替换或确认已过期，请重新检查"
 BAD = "组件目录或包格式不符"
-
-
-def fields(obj, *keys):
-    require(type(obj) is dict and obj.keys() == set(keys), "组件字段缺失或包含未知字段")
 
 
 def number(value, minimum, maximum):

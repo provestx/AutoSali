@@ -384,6 +384,8 @@
         }
         Text("新版输出仅用于研究对照。模拟策略仍使用单独核准的 0.1 权重，安装不会启动会话或处理持仓。")
           .foregroundStyle(.secondary).font(.callout)
+        Divider()
+        replayPanel
         DisclosureGroup("旧版恢复与授权") {
           VStack(alignment: .leading, spacing: 8) {
             Text("通过本机只读授权核对 ProvMO 签名来源。0.2 增加 BTC 180 秒对照，完整保留 0.1。")
@@ -400,6 +402,60 @@
           }.font(.callout).padding(.top, 6)
         }
       }
+    }
+
+    private var replayPanel: some View {
+      let study = desk.info?.historical
+      return VStack(alignment: .leading, spacing: 8) {
+        HStack {
+          Text("15 分钟历史复算").font(.headline)
+          Spacer()
+          Button("检查历史包") {
+            desk.send(UpdateRequest(op: "checkReplay", channel: .model))
+          }.accessibilityIdentifier("model.replay.check")
+          if let request = study?.download, let offer = study?.available {
+            Button("下载 " + offer.version + " 历史包…") {
+              desk.approval = Approval(title: "下载离线历史包？",
+                detail: "仅缓存签名发行中的历史数据并复算样例，不用于当前行情或委托。\nSHA-256 " + (offer.digest ?? ""),
+                request: request)
+            }.accessibilityIdentifier("model.replay.import")
+          }
+        }
+        Text("只读历史资料。不会切换模型、策略或会话。").foregroundStyle(.secondary)
+        if let study, let offer = study.offer {
+          if study.damaged == true {
+            Label("历史包校验失败，请重新下载。", systemImage: "exclamationmark.triangle")
+          } else {
+            Text("ProvMO " + offer.version + " · " + (study.first ?? "") + " 至 " + (study.last ?? "")
+              + " UTC · 已通过 " + String(study.verified ?? 0) + " 组样例")
+            if let x = study.example {
+              Text("离线复算 · " + Date(timeIntervalSince1970: Double(x.targetStartMs) / 1000).formatted()
+                + " · " + (x.decisionUp ? "判涨" : "判跌"))
+              Text(String(format: "上涨概率 %.2f%% · 预测收益 %.3f bp · 5%% / 50%% / 95%% 分位 %.3f / %.3f / %.3f bp",
+                x.probabilityUp * 100, x.returnBps, x.q05Bps, x.q50Bps, x.q95Bps))
+                .monospacedDigit().textSelection(.enabled)
+            }
+          }
+          HStack {
+            if let request = study.replay() {
+              Button("复算内置样例") { desk.send(request) }
+              Button("选择历史输入 JSON…") {
+                let panel = NSOpenPanel()
+                panel.allowedContentTypes = [.json]
+                panel.allowsMultipleSelection = false
+                if panel.runModal() == .OK, let file = panel.url?.path,
+                  let action = study.replay(file: file) { desk.send(action) }
+              }
+            }
+            if let request = study.revert {
+              Button("回退历史包…") {
+                desk.approval = Approval(title: "回退历史包？",
+                  detail: "恢复前一份历史资料。首次下载后回退会退出复算，不影响原模型。", request: request)
+              }
+            }
+          }
+        }
+      }.font(.callout)
     }
 
     private func observationPicker(

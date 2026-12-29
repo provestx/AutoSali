@@ -47,6 +47,30 @@ import Foundation
       print("原双周期 0.1 → 签名主线无新目录 → 固定 0.2 已通过")
     }
 
+    if FileManager.default.fileExists(atPath: root.appendingPathComponent("historical").path) {
+      let marker = root.appendingPathComponent("revision")
+      try Data("replay".utf8).write(to: marker)
+      let before = try await send(status).state?.installedModel
+      let listing = try await send(UpdateRequest(op: "checkReplay", channel: .model))
+      guard var install = listing.state?.historical?.download, !install.confirmed
+      else { throw ClientError.mismatch }
+      install.confirmed = true
+      let cached = try await send(install)
+      guard let study = cached.state?.historical, study.verified == 8,
+        study.first == "2026-05", study.last == "2026-07", let request = study.replay(),
+        var back = study.revert, cached.state?.installedModel == before
+      else { throw ClientError.mismatch }
+      try Data("offline".utf8).write(to: marker)
+      guard try await send(request).state?.historical?.example?.decisionSource == "H-B-LGB-cost-W24"
+      else { throw ClientError.mismatch }
+      back.confirmed = true
+      let restored = try await send(back)
+      guard restored.state?.historical?.offer == nil, restored.state?.installedModel == before
+      else { throw ClientError.mismatch }
+      try Data("legacy".utf8).write(to: marker)
+      print("历史发布源 → 0.2.1 独立下载 → 8/8 → 断网复算与回退，原模型未变")
+    }
+
     var profiles = try await strategies.run(.check)
     for edition in [StrategyEdition.previous, .current] {
       guard let row = profiles.options(edition).first(where: { $0.rule.id == "balanced" })

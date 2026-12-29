@@ -62,6 +62,7 @@ public struct UpdateStatus: Decodable, Sendable {
   public let installed, installedPath, previousSoftware, modelPath: String?
   public let softwareSummary: String?
   public let components: ModelCatalog?
+  public let historical: HistoricalPackage?
   public let simulationBuild: String?
   public let simulationDamaged: Bool?
   public var simulationReady: Bool {
@@ -186,5 +187,45 @@ public struct UpdateClient: Sendable {
       _ = try reply.state?.previousModel?.checked()
       return reply
     }.value
+  }
+}
+
+/// 独立历史资料，无活动模型选择权或会话权限。
+public struct HistoricalPackage: Decodable, Sendable {
+  public struct Prediction: Decodable, Sendable {
+    public let probabilityUp, returnBps, q05Bps, q50Bps, q95Bps: Double
+    public let decisionUp: Bool
+    public let targetStartMs: Int64
+    public let decisionSource, meanSource: String
+  }
+  public let available, offer: Offer?
+  public let first, last: String?
+  public let verified: Int?
+  public let damaged: Bool?
+  public let example: Prediction?
+
+  public var download: UpdateRequest? {
+    guard let available, let digest = available.digest, digest.count == 64,
+      available.commit.count == 40, offer?.digest != digest || damaged == true
+    else { return nil }
+    var action = UpdateRequest(op: "importReplay", channel: .model)
+    action.digest = digest
+    action.target = available.commit
+    return action
+  }
+
+  public func replay(file: String? = nil) -> UpdateRequest? {
+    guard let digest = offer?.digest, damaged != true else { return nil }
+    var action = UpdateRequest(op: "runReplay", channel: .model)
+    action.digest = digest
+    action.file = file
+    return action
+  }
+
+  public var revert: UpdateRequest? {
+    guard let digest = offer?.digest else { return nil }
+    var action = UpdateRequest(op: "revertReplay", channel: .model)
+    action.digest = digest
+    return action
   }
 }

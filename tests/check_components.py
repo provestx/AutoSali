@@ -42,7 +42,18 @@ def fixture(channel):
         raise AssertionError("离线阶段禁止访问发布源")
 
     with pytest.MonkeyPatch.context() as patch:
-        if rev == "offline":
+        if rev == "replay":
+            folder = Path((root / "historical").read_text()) / "mirror"
+
+            def replay_read(host, path, accept, limit, **kwargs):
+                assert host == "api.github.com"
+                raw = (folder / (path.split("/")[-1] or "ProvMO")).read_bytes()
+                assert len(raw) <= limit
+                return raw
+
+            patch.setattr(ModelSource, "__init__", lambda self: None)
+            patch.setattr(ModelSource, "_read", staticmethod(replay_read))
+        elif rev == "offline":
             patch.setattr(ModelSource, "_read", offline)
             patch.setattr("autosali.strategies.source._get", offline)
         elif rev == "legacy" and channel == "strategies":
@@ -134,6 +145,8 @@ def run():
             unified.BUILD: os.getenv("TEST_PROVMO_UNIFIED"),
         }
         legacy = all(folders.values())
+        if path := os.getenv("AUTOSALI_TEST_HISTORICAL"):
+            (root / "historical").write_text(path)
         if legacy:
             (root / "legacy.json").write_text(json.dumps(folders))
         subprocess.run(

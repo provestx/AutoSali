@@ -3,8 +3,7 @@
 import math
 from datetime import UTC, datetime
 
-from .components import fields
-from .payload import decode, require, trusted
+from .payload import decode, fields, require, trusted
 
 MINUTE = 60_000
 DAY = 86_400_000
