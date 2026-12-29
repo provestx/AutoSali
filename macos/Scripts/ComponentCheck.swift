@@ -105,18 +105,27 @@ import Foundation
     if FileManager.default.fileExists(atPath: root.appendingPathComponent("official").path) {
       let marker = root.appendingPathComponent("revision")
       try Data("official".utf8).write(to: marker)
-      let profiles = try await strategies.run(.check)
-      guard let row = profiles.rows.first(where: { $0.rule.intent }),
-        row.digest == "05d793443616577d7d34144a8c62e2d6e1428869923fefd914d701b5bb0bda73",
-        row.rule.maxPositions == 5, row.rule.horizons == [900] else { throw ClientError.mismatch }
-      let saved = try await strategies.run(profiles.confirmation(.install, row: row))
-      guard let plan = saved.rows.first(where: { $0.digest == row.digest && $0.installed }),
-        saved.selected == profiles.selected else { throw ClientError.mismatch }
-      let chosen = try await strategies.run(saved.confirmation(.select, row: plan))
+      var profiles = try await strategies.run(.check)
+      let rows = profiles.rows.filter { $0.rule.intent && $0.rule.horizons == [900] }
+      guard rows.contains(where: { $0.digest == "05d793443616577d7d34144a8c62e2d6e1428869923fefd914d701b5bb0bda73" }) else { throw ClientError.mismatch }
+      for row in rows {
+        let previous = profiles.selected
+        let saved = try await strategies.run(profiles.confirmation(.install, row: row))
+        guard let plan = saved.rows.first(where: { $0.digest == row.digest && $0.installed }),
+          plan.rule.maxPositions == 5, saved.selected == previous else { throw ClientError.mismatch }
+        profiles = try await strategies.run(saved.confirmation(.select, row: plan))
+        guard profiles.choice?.digest == row.digest, profiles.previous == previous,
+          profiles.choice?.rule.title == row.rule.title else { throw ClientError.mismatch }
+        print("逐项安装并选择 \(plan.rule.title) · \(plan.rule.version) · \(plan.digest.prefix(12))")
+      }
       try Data("offline".utf8).write(to: marker)
-      guard chosen.choice?.digest == row.digest,
-        try await strategies.run(.status).choice?.digest == row.digest else { throw ClientError.mismatch }
-      print("签名目录 → 独立安装和选择 0.5.0 → 断网读取 900 秒策略与五席上限")
+      let local = try await strategies.run(.status)
+      guard local.choice?.digest == profiles.selected, local.choice != nil else { throw ClientError.mismatch }
+      if let prior = local.rows.first(where: { $0.digest == local.previous }) {
+        let restored = try await strategies.run(local.confirmation(.rollback, row: prior))
+        guard restored.choice?.digest == prior.digest else { throw ClientError.mismatch }
+      } else if rows.count > 1 { throw ClientError.mismatch }
+      print("900 秒策略 \(rows.count) 项 · 断网读取选择及可用回退")
       return
     }
 

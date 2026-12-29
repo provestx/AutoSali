@@ -42,12 +42,20 @@
           break
         }
         if let digest = proposal.fifteenDigest {
-          title = "启动 15 分钟官方模拟探索？"
+          let full = proposal.notionalPercent == DemoSessionStatus.fullBudgetChoice
           let plan = proposal.strategy
           let summary = plan.map { $0.allocation + " · " + $0.fingerprint + "\n" + $0.rule.thresholds } ?? ""
-          detail = summary + "\n只用 OKX 模拟资金，按本场上限选择符合签名模型与策略的合约。BTC 原生，其他目标逐币使用自身行情，外推未经原生训练。按最小张数、逐仓净仓执行，保护与预算须通过。不得加仓，反向、过期或复核失败时只减仓。费用可能超过收益。\n模型摘要 " + digest
-          button = "确认启动模拟探索"
-          break
+          let limits = full ? DemoSessionStatus.fullLimits : "名义总额与保证金预占分别不超过权益的 25%，多空不抵扣"
+          let review = proposal.fifteenReview?.terms ?? "沿用原场同向续持条件与最小张数。"
+          let sections = [
+            ("策略与席位", summary),
+            ("资金预算", "\(proposal.budget)。\(limits)。策略上限与风险保护仍生效，可少持或空仓。"),
+            ("行情与时效", "启动立即扫描。按 900 秒目标逐币核验已确认行情，迟到不补。仅 BTC 原生，其他币使用自身行情作实验外推。"),
+            ("持仓与退出", "\(review) 逐仓净仓，不加仓。保护失效、过期或复核失败只减仓。"),
+            ("本次授权", "只用 OKX 官方模拟资金。扣费后可能亏损。暂停或断网须自行核对余仓。\n模型摘要 " + digest),
+          ]
+          return Summary(title: full ? "确认启动 15 分钟满仓探索？" : "启动 15 分钟官方模拟探索？",
+                         detail: "", button: full ? "确认满仓探索" : "确认启动模拟探索", sections: sections)
         }
         let rule: String
         if let strategy = proposal.strategy {

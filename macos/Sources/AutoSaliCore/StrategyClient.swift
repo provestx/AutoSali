@@ -244,7 +244,9 @@ public struct StrategyRule: Codable, Sendable, Equatable {
     return parameters ? "组合 · 最多 \(maxPositions) 币" : five ? "五币组合 · 可选 1–5 币" : multi ? "组合 · 可选 1–3 币" : "旧版 · 限 1 币" }
 
   public var title: String {
-    if intent { return "意图策略 · " + id }
+    if intent && !["conservative", "balanced", "explore", "aggressive"].contains(id) {
+      return id == "direction-mean" ? "方向与收益对照" : "意图策略 · " + id
+    }
     if parameters { return "参数策略 · " + id }
     let parts = id.split(separator: "-")
     let name: String
@@ -273,7 +275,8 @@ public struct StrategyRule: Codable, Sendable, Equatable {
     var signal = "多头 \(longSignal)\n空头 \(shortSignal)"
     if intent {
       signal += "\n不利尾部上限 \(tailBps ?? 0) bp · 每 \(rebalanceEvery ?? 1) 格复核"
-      signal += coverCosts == true ? " · 要求覆盖成本" : " · 成本仅作对照"
+      signal += coverCosts == true ? " · 要求覆盖成本" : " · 成本对照"
+      signal += "\n策略单币名义上限 " + percent(targetBps, nil) + "%"
       signal += allowExtrapolation == true ? " · 允许未验证外推" : " · 仅原生"
     }
     return exitSummary.map { signal + "\n" + $0 } ?? signal
@@ -316,7 +319,9 @@ public struct StrategyState: Decodable, Sendable {
     }
   }
   public func options(version: String) -> [StrategyEntry] {
-    rows.filter { $0.rule.version == version && $0.selectable }
+    let choices = rows.filter { $0.rule.version == version && $0.selectable }
+    return choices.filter { $0.rule.engine != "direction-mean.v1" }
+      + choices.filter { $0.rule.engine == "direction-mean.v1" }
   }
   public let selected, previous: String?
   public let rows: [StrategyEntry]

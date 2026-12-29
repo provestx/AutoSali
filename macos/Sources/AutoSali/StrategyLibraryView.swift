@@ -177,7 +177,7 @@
             PairedColumns(minimum: 345, spacing: 12) {
               ForEach(items) { row in card(row, state: state) }
             }
-            if exits {
+            if exits || items.first?.rule.intent == true {
               Label("标记价触线后尝试只减仓退出。原保护与硬风控优先，离线或暂停期间请自行核对。", systemImage: "info.circle")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
@@ -258,7 +258,11 @@
       return VStack(alignment: .leading, spacing: 16) {
         Text(approval.verb + " · " + row.label).font(.title2.bold())
         Text(row.source).foregroundStyle(.secondary)
-        StrategyConditions(rule: row.rule).quietGroup()
+        if row.rule.intent {
+          Text(row.rule.thresholds).font(.callout).fixedSize(horizontal: false, vertical: true).quietGroup()
+        } else {
+          StrategyConditions(rule: row.rule).quietGroup()
+        }
         Text(row.rule.scope + " · 仅限虚拟实验，未证明优势。")
         Text("SHA-256 " + row.digest).font(.system(.caption, design: .monospaced))
           .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)

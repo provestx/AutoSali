@@ -6,6 +6,7 @@
   @MainActor struct ScannerPage: View {
     private final class Filters: ObservableObject {
       @Published var kind = DemoSessionStatus.SignalFilter.all
+      @Published var fifteenKind = DemoSessionStatus.SignalFilter.all
       @Published var search = ""
     }
 
@@ -14,20 +15,25 @@
 
     var body: some View {
       VStack(alignment: .leading, spacing: 14) {
-        Heading(title: "信号筛选", detail: "180 秒预测 · 北京时间 · 方向是模型目标，成交以模拟回执为准")
+        Heading(title: "信号筛选", detail: "北京时间 · 展示本场模拟信号，成交以模拟回执为准")
         if let status = model.demoStatus, status.source == .official, status.threeMinute == true {
-          ScanSummary(status: status)
-          if let scan = status.threeScan {
-            if !status.verified || status.state != .running {
-              Label("上次记录 · 当前没有已核实的运行中扫描", systemImage: "clock").foregroundStyle(Style.amber)
+          if !status.verified || status.state != .running {
+            Label("上次记录 · 当前没有已核实的运行中扫描", systemImage: "clock").foregroundStyle(Style.amber)
+          }
+          if status.horizonSeconds == 900 {
+            FifteenScanSummary(status: status)
+            if status.fifteenPreview != true { fifteenResults(status) }
+          } else {
+            ScanSummary(status: status)
+            if let scan = status.threeScan {
+              results(status, scan)
+            } else if let message = status.experimentMessage {
+              Text(message).foregroundStyle(.secondary)
             }
-            results(status, scan)
-          } else if let message = status.experimentMessage {
-            Text(message).foregroundStyle(.secondary)
           }
         } else {
-          Panel("还没有可核实的 180 秒扫描") {
-            Text("在模拟盘会话选择 180 秒并启动。历史判断可在模拟盘观察中按场次查看。")
+          Panel("还没有可核实的扫描") {
+            Text("在模拟盘会话选择 180 秒或 900 秒并启动。历史判断可在模拟盘观察中按场次查看。")
             HStack {
               Button("模拟盘会话") { model.page = .demoSession }
               Button("查看历史判断") { model.page = .demoObserve }
@@ -35,6 +41,37 @@
           }
         }
       }.accessibilityIdentifier("demo.screener")
+    }
+
+    private func fifteenResults(_ status: DemoSessionStatus) -> some View {
+      let rows = status.filteredFifteen(filters.fifteenKind, search: filters.search)
+      let count = status.fifteenRows?.count ?? 0
+      let kinds: [DemoSessionStatus.SignalFilter] = [.all, .long, .short, .flat, .gap]
+      return Panel("本轮合约", "900 秒 · 逐币核验") {
+        if let plan = status.intentPolicy { Text(plan.rule.thresholds).font(.callout) }
+        Picker("信号", selection: $filters.fifteenKind) {
+          ForEach(kinds, id: \.self) { item in
+            Text(item.rawValue + " " + String(status.filteredFifteen(item).count)).tag(item)
+          }
+        }.pickerStyle(.segmented).labelsHidden().accessibilityIdentifier("demo.fifteen.filter")
+        HStack {
+          TextField("搜索合约，如 ETH", text: $filters.search).textFieldStyle(.roundedBorder)
+          Text("显示 \(rows.count) / \(count)").monospacedDigit().foregroundStyle(.secondary)
+          Button("委托与成交") { model.page = .executions }
+        }
+        if count < (status.fifteenEligible ?? 0) {
+          Text("仅展示前 \(count) 个合约，筛选统计限于已展示的合约。").font(.caption)
+        }
+        if rows.isEmpty {
+          Text(count == 0 ? "本轮尚无候选合约。" : "没有匹配的合约。").foregroundStyle(.secondary)
+        }
+        LazyVStack(alignment: .leading, spacing: 10) {
+          ForEach(rows) { row in
+            Divider()
+            FifteenSignalRow(row: row)
+          }
+        }
+      }
     }
 
     private func results(_ status: DemoSessionStatus, _ scan: DemoSessionStatus.MarketScan) -> some View {
@@ -75,6 +112,31 @@
             SignalRow(point: point, waiting: waiting.contains(point.instId))
           }
         }
+      }
+    }
+  }
+
+  private struct FifteenSignalRow: View {
+    let row: DemoSessionStatus.FifteenRow
+
+    var body: some View {
+      ViewThatFits(in: .horizontal) {
+        HStack(spacing: 14) { identity; Spacer(minLength: 0); forecast }.fixedSize(horizontal: true, vertical: false)
+        VStack(alignment: .leading, spacing: 4) { identity; forecast }
+      }.monospacedDigit()
+    }
+
+    private var identity: some View {
+      HStack(spacing: 12) {
+        Text(row.instId).bold().textSelection(.enabled)
+        Tag(name: row.label, tint: row.phase == "gap" ? Style.amber : Color.accentColor)
+      }
+    }
+
+    @ViewBuilder private var forecast: some View {
+      if let up = row.probabilityUp.flatMap({ Double($0) }),
+         let mean = row.expectedReturnBps.flatMap({ Double($0) }) {
+        Text("上涨 " + Style.percent(up) + String(format: " · 预期 %+.3f bp", mean))
       }
     }
   }
