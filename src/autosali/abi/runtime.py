@@ -78,7 +78,7 @@ class Round:
         ]
         return [p.symbol for p, _ in self.snapshot.policy.rank(rows)]
 
-    def consume(self, symbol, intent, now, occupied, *, verified, scope):
+    def validate(self, symbol, intent, now, occupied, *, verified, scope):
         require(symbol in self.decisions and symbol not in self.consumed, "无对应预测或已消费")
         decision = self.decisions[symbol]
         require(decision.intent == intent and intent.symbol == symbol, "意图与原始记录不符")
@@ -96,5 +96,9 @@ class Round:
             require(symbol not in occupied and len(occupied) < s.seats, "原仓未清或席位不足")
         else:
             require(symbol in occupied and intent.action in ("exit", "hold"), "没有可管理的原仓")
+        return intent
+
+    def consume(self, symbol, intent, now, occupied, *, verified, scope):
+        self.validate(symbol, intent, now, occupied, verified=verified, scope=scope)
         self.consumed.add(symbol)
         return intent

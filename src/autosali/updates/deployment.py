@@ -13,7 +13,17 @@ from .payload import decode, fields, read, require, trusted, version
 from .replay_contract import LIMIT
 from .replay_package import discover, isolated
 
-OPS = {"checkDeployment", "installDeployment", "revertDeployment", "rollbackDeployment"}
+OPS = {
+    "checkDeployment",
+    "installDeployment",
+    "revertDeployment",
+    "rollbackDeployment",
+    "storeDeployment",
+    "selectDeployment",
+    "followDeployment",
+    "pinDeployment",
+    "checkModels",
+}
 EXPIRED = "模拟部署权重尚未冻结或已过期，请在更新中心核对。原仓保护与退出保持有效。"
 
 
@@ -84,7 +94,20 @@ def load(home, digest, at):
 
 def report(manager):
     selected = manager.state.get("deployment")
-    out = {"available": manager.state.get("deploymentOffer"), "installed": selected}
+    out = {
+        "available": manager.state.get("deploymentOffer"),
+        "installed": selected,
+        "following": manager.state.get("followDeployment") is True,
+        "renewalStatus": manager.state.get("renewalStatus"),
+    }
+    for field, key in (("saved", "savedDeployment"), ("staged", "nextDeployment")):
+        item = manager.state.get(key)
+        if item and item != selected:
+            try:
+                trusted(read(_file(manager.home, item["digest"]), LIMIT), item["digest"])
+                out[field] = item
+            except (ValueError, OSError):
+                out["renewalStatus"] = "候选副本损坏，请重新核验或安装"
     previous = manager.state.get("priorDeployment")
     if previous and previous["until"] > time.time_ns() // 1000000:
         out["previous"] = previous
@@ -102,6 +125,29 @@ def execute(manager, request):
 
     selected = manager.state.get("deployment")
     op = request["op"]
+    if op == "checkModels":
+        from ..settings import Rejected
+        from . import model_library
+
+        require(set(request) <= {"op", "channel", "confirmed"})
+        notes, offer, succeeded = [], None, False
+        for operation, run, title in (
+            ("checkDeployment", execute, "15 分钟"),
+            ("checkComponents", model_library.execute, "通用目录"),
+        ):
+            try:
+                message, found = run(manager, {"op": operation, "channel": "model"})
+                notes.append(message)
+                succeeded = True
+                offer = found or offer
+            except (ValueError, TypeError, ArithmeticError, KeyError, OSError) as exc:
+                notes.append(
+                    title
+                    + "检查失败 · "
+                    + (str(exc) if isinstance(exc, Rejected) else "来源或格式未核实")
+                )
+        require(succeeded, "。".join(notes))
+        return "。".join(notes), offer
     if op == "checkDeployment":
         require(set(request) <= {"op", "channel", "confirmed"})
         manager.progress("核对官方模拟部署的签名提交、模型摘要及有效期")
@@ -124,7 +170,42 @@ def execute(manager, request):
         return message, None
     require(request.get("confirmed") is True, "需确认模拟部署操作")
     keys = ("op", "channel", "confirmed", "digest")
-    if op == "installDeployment":
+    if op in ("followDeployment", "pinDeployment"):
+        from .targets import DYNAMIC
+
+        fields(request, *keys)
+        require(selected and selected["digest"] == request["digest"], CHANGED)
+        follow = op == "followDeployment"
+        if follow:
+            raw = read(_file(manager.home, selected["digest"]), LIMIT)
+            info = isolated(raw, selected, mode="deployment")
+            require(info["runtime"] == DYNAMIC, "请先选择开放候选模型")
+        message = "已开启 15 分钟签名权重接续" if follow else "已固定当前权重，过期后停止新增"
+        manager.commit(
+            "model", message, followDeployment=follow, nextDeployment=None, renewalStatus=None
+        )
+        return message, None
+    if op == "selectDeployment":
+        fields(request, *keys, "target")
+        saved = manager.state.get("savedDeployment")
+        require(
+            saved and saved["digest"] == request["digest"] and saved["commit"] == request["target"],
+            CHANGED,
+        )
+        verify(read(_file(manager.home, saved["digest"]), LIMIT), saved, time.time_ns() // 1000000)
+        message = "已选择 15 分钟模型。运行场次及其他周期保持不变。"
+        manager.commit(
+            "model",
+            message,
+            deployment=saved,
+            priorDeployment=selected,
+            savedDeployment=None,
+            nextDeployment=None,
+            followDeployment=False,
+            renewalStatus=None,
+        )
+        return message, None
+    if op in ("installDeployment", "storeDeployment"):
         fields(request, *keys, "target")
         pending = manager.state.get("deploymentOffer")
         require(
@@ -139,6 +220,10 @@ def execute(manager, request):
         path = _file(manager.home, offer["digest"])
         atomic(path, raw)
         trusted(read(path, LIMIT), offer["digest"])
+        if op == "storeDeployment":
+            message = f"已通过 {result['verified']} 组复算。选择后启用 15 分钟观察。"
+            manager.commit("model", message, savedDeployment=offer)
+            return message, None
         message = f"15 分钟部署包已安装并通过 {result['verified']} 组复算。新会话仍须单独确认。"
         previous = (
             selected
@@ -147,7 +232,16 @@ def execute(manager, request):
         )
         if previous and previous["digest"] == offer["digest"]:
             previous = None
-        manager.commit("model", message, deployment=offer, priorDeployment=previous)
+        manager.commit(
+            "model",
+            message,
+            deployment=offer,
+            priorDeployment=previous,
+            savedDeployment=None,
+            nextDeployment=None,
+            followDeployment=False,
+            renewalStatus=None,
+        )
         return message, None
     if op == "rollbackDeployment":
         fields(request, *keys, "target")
@@ -159,12 +253,28 @@ def execute(manager, request):
         raw = read(_file(manager.home, prior["digest"]), LIMIT)
         verify(raw, prior, time.time_ns() // 1000000)
         message = "已恢复上一份有效部署。当前会话与策略选择保持不变。"
-        manager.commit("model", message, deployment=prior, priorDeployment=None)
+        manager.commit(
+            "model",
+            message,
+            deployment=prior,
+            priorDeployment=None,
+            nextDeployment=None,
+            followDeployment=False,
+            renewalStatus=None,
+        )
         return message, None
     fields(request, *keys)
     require(
         op == "revertDeployment" and selected and request["digest"] == selected["digest"], CHANGED
     )
     message = "已停用新场次的 15 分钟部署，原有模型、历史资料和在运行场次保持不变"
-    manager.commit("model", message, deployment=None, priorDeployment=selected)
+    manager.commit(
+        "model",
+        message,
+        deployment=None,
+        priorDeployment=selected,
+        nextDeployment=None,
+        followDeployment=False,
+        renewalStatus=None,
+    )
     return message, None

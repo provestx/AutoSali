@@ -59,6 +59,16 @@ class Results:
     def record(self, row):
         kind = row["kind"]
         symbol = row.get("instId")
+        if kind == "forecast" and row.get("predictionKind") == "fifteen_minute":
+            key = (symbol, row.get("targetStart"))
+            if (
+                symbol
+                and type(key[1]) is int
+                and type(row.get("decisionUp")) is bool
+                and key not in self.signals
+            ):
+                self.counts["predictedLong" if row["decisionUp"] else "predictedShort"] += 1
+                self.signals.add(key)
         if kind == "risk" and row.get("predictionKind") == "three_minute":
             key = (symbol, row.get("targetStart"))
             if (

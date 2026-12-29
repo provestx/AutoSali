@@ -17,6 +17,43 @@
     }
   ],
   "$defs": {
+    "weightRenewal": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema",
+        "channel",
+        "activation",
+        "scope",
+        "running_session"
+      ],
+      "properties": {
+        "schema": {
+          "const": "provmo.weight-renewal.v1"
+        },
+        "channel": {
+          "const": "okx-demo-900"
+        },
+        "activation": {
+          "const": "next-uncovered-target"
+        },
+        "scope": {
+          "const": "observation-and-new-sessions"
+        },
+        "running_session": {
+          "const": false
+        }
+      },
+      "examples": [
+        {
+          "schema": "provmo.weight-renewal.v1",
+          "channel": "okx-demo-900",
+          "activation": "next-uncovered-target",
+          "scope": "observation-and-new-sessions",
+          "running_session": false
+        }
+      ]
+    },
     "model": {
       "type": "object",
       "additionalProperties": false,

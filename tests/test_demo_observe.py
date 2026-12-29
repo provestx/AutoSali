@@ -304,3 +304,32 @@ def test_trade_timeline_unlinked_fill_and_pagination(pg_db):
     for override in ({"timeline": "true"}, {"kind": "order"}, {"export": {}}):
         with pytest.raises(Rejected):
             observe(db, q | override)
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"mode": "extrapolated"},
+        {"horizon_seconds": 180},
+        {"source": "okx_demo"},
+        {"environment": "live"},
+        {"mode": "live"},
+        {"modelDigest": None},
+    ],
+)
+def test_forecast_must_be_local_and_match_symbol(pg_db, bad):
+    db = pg_db[0]
+    row = {
+        "kind": "forecast",
+        "predictionKind": "fifteen_minute",
+        "mode": "native",
+        "instId": SYMBOL,
+        "modelDigest": "a" * 64,
+        "horizon_seconds": 900,
+    }
+    insert(db, SESSION, row, source="local")
+    assert observe(db, REQ)["sessions"]
+    insert(db, row | bad, source="local")
+    with pytest.raises(Rejected):
+        observe(db, REQ)

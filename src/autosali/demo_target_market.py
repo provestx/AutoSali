@@ -226,7 +226,7 @@ class Market:
         self.warm = set()
         self.reused = set()
 
-    def begin(self, features, prices, total, target, held, snapshot):
+    def begin(self, features, prices, total, target, held, snapshot, *, observation=None):
         if self.thread and self.thread.is_alive():
             return
         specs, proof = catalog(features, target)
@@ -241,7 +241,12 @@ class Market:
         for name in prices:
             try:
                 require(name in specs, BAD)
-                snapshot.policy.accepts(snapshot.capability, name, target)
+                if snapshot is None:
+                    require(observation is not None and observation.scope == "okx-demo", BAD)
+                    observation.route(name, target)
+                else:
+                    require(observation is None, BAD)
+                    snapshot.policy.accepts(snapshot.capability, name, target)
                 eligible[name] = prices[name]
             except Rejected as exc:
                 self.failed[name] = str(exc)

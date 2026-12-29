@@ -135,8 +135,11 @@ class DemoController:
 
     def __init__(self, conn, home):
         self.conn = conn
+        from ..resident import Resident
+
         self.session = DemoSession(conn, home=home)
         self.view = _resting(conn)
+        self.resident = Resident(home)
         self.revision = uuid4().hex
         self.pending = None
         self.busy = None
@@ -165,6 +168,8 @@ class DemoController:
 
     def snapshot(self):
         view = dict(self.view, revision=self.revision, environment="demo", orderAccess=False)
+        if getattr(self, "resident", None) and self.resident.status:
+            view["resident"] = self.resident.status
         # 首页只需最近的状态和信号。完整记录由 demoObserve 游标逐页返回。
         for key in ("decisions", "orders", "fills"):
             if view.get(key):
@@ -659,7 +664,18 @@ class DemoController:
                 self.wake.clear()
                 op, keys = self.pending or ("tick", None)
                 self.pending = None
-                result = await asyncio.to_thread(self._work, op, keys)
+                if op in ("demoFifteen", "demoThree") and not self.session.snapshot().get(
+                    "resumeExits"
+                ):
+                    seed = await asyncio.to_thread(self.resident.yield_market)
+                    self.session.public_history = seed if op == "demoFifteen" else None
+                try:
+                    result = await asyncio.to_thread(self._work, op, keys)
+                finally:
+                    self.session.public_history = None
+                self.resident.busy = bool(
+                    result.get("threeMinute") and result.get("state") == "running"
+                )
                 keys = None
                 if op == "tick" and any(
                     self.view.get(k) != result.get(k)
@@ -685,6 +701,7 @@ class DemoController:
                     self.busy = None
         finally:
             self.pending = None
+            self.resident.close()
             await asyncio.to_thread(self.session.close)
 
     async def close(self):

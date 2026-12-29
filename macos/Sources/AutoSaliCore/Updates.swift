@@ -237,7 +237,7 @@ public struct DemoDeployment: Decodable, Sendable {
     public let schema: String?
     public var coverage: String {
       switch schema {
-      case "provmo.simulation.bcd.index.v4": return "开放候选 · BTC 原生，其他合约仅限实验外推"
+      case "provmo.simulation.bcd.index.v4", "provmo.simulation.bcd.index.v5": return "开放候选 · BTC 原生，其他合约仅限实验外推"
       case "provmo.simulation.bcd.index.v3": return "仅限签名名单，非 BTC 为实验外推"
       default: return "仅 BTC 原生"
       }
@@ -250,8 +250,31 @@ public struct DemoDeployment: Decodable, Sendable {
         && commit.range(of: #"\A[a-f0-9]{40}\z"#, options: .regularExpression) != nil
     }
   }
-  public let available, installed, previous: Package?
-  public let expired, damaged: Bool?
+  public let available, installed, previous, staged, saved: Package?
+  public let expired, damaged, following: Bool?
+  public let renewalStatus: String?
+  public var storage: UpdateRequest? {
+    guard let available, available.valid, available.digest != saved?.digest,
+      available.digest != staged?.digest, available.digest != installed?.digest || damaged == true else { return nil }
+    var request = UpdateRequest(op: "storeDeployment", channel: .model)
+    request.digest = available.digest
+    request.target = available.commit
+    return request
+  }
+  public var selection: UpdateRequest? {
+    guard let saved, saved.valid, saved.digest != installed?.digest else { return nil }
+    var request = UpdateRequest(op: "selectDeployment", channel: .model)
+    request.digest = saved.digest
+    request.target = saved.commit
+    return request
+  }
+  public var subscription: UpdateRequest? {
+    guard let installed, installed.valid, damaged != true,
+      ["provmo.simulation.bcd.index.v4","provmo.simulation.bcd.index.v5"].contains(installed.schema ?? "") else { return nil }
+    var request = UpdateRequest(op: following == true ? "pinDeployment" : "followDeployment", channel: .model)
+    request.digest = installed.digest
+    return request
+  }
   public func usable(at now: Int) -> Package? {
     guard let installed, installed.valid, expired != true, damaged != true,
       now > 0, now < installed.until - 900_000 else { return nil }

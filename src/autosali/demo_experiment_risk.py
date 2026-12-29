@@ -188,6 +188,10 @@ def _quote(reader, product, direction, *, daily=False, depths=None):
     return mark, edge, first, depth, (ask - bid) * 10000 / mark
 
 
+class PriceDrift(Rejected):
+    """交易所价格暂时偏离。此时尚未生成或批准任何委托。"""
+
+
 def proposal(
     reader,
     funds,
@@ -234,7 +238,7 @@ def proposal(
     if reference is not None and fee > D(".0005"):
         raise Rejected("单侧费率超过五基点，未提交。")
     if reference is not None and abs(mark - reference) > reference * D(".002"):
-        raise Rejected("标记价格偏离预测基准超过二十基点。")
+        raise PriceDrift("标记价格偏离预测基准超过二十基点。")
     normal = rounded(mark * (1 - direction * D(".01")), direction == Side.LONG)
     backup = rounded(mark * (1 - direction * D(".02")), direction == Side.LONG)
     # 首档逐仓 USDT 线性合约估算，开仓及强平成本均向不利方向留出余量。

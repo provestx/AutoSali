@@ -36,7 +36,7 @@
     func currentVersion(_ channel: Channel) -> String {
       channel == .software
         ? (info?.software ?? Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString")
-          as? String ?? "0.6.7") : (current?.manifest.version ?? "未安装")
+          as? String ?? "0.6.8") : (current?.manifest.version ?? "未安装")
     }
     func refresh() {
       #if !AUTOSALI_MAC_CHECK
@@ -139,7 +139,7 @@
       lastChannel = action.channel
       outcome = nil
       progress = "正在核对本机状态"
-      if ["checkSimulation", "checkComponents"].contains(action.op) {
+      if ["checkSimulation", "checkComponents", "checkModels"].contains(action.op) {
         simulationOffer = nil
         offers[.model] = nil
       }
@@ -177,7 +177,7 @@
               OperationsLog.note(.model, .verification, .failed)
             }
           }
-          if ["checkSimulation", "checkComponents"].contains(action.op) {
+          if ["checkSimulation", "checkComponents", "checkModels"].contains(action.op) {
             if reply.ok == true, let state = reply.state, let offer = reply.offer,
               offer.canInstallSimulation(on: state)
             {
@@ -340,18 +340,19 @@
 
     private var modelPanel: some View {
       let active = console.demoStatus?.startedAt != nil && console.demoStatus?.state != .ended
-      let installed = desk.info?.installedModel ?? "正在核对"
-      return Panel("ProvMO  " + installed, "按模型声明核对各个时效。安装和选择分开确认。") {
+      return Panel("ProvMO 模型", "按周期选择。安装和选择分开确认。") {
         HStack(spacing: 12) {
-          if let row = desk.info?.components?.current {
-            Text(row.periodSummary).font(.callout).foregroundStyle(.secondary)
-          }
+          Text("3 分钟  ·  15 分钟  ·  24 小时").font(.callout).foregroundStyle(.secondary)
           Spacer()
           Button("检查版本") {
-            desk.send(UpdateRequest(op: "checkComponents", channel: .model), allowPrompt: !active)
+            desk.send(UpdateRequest(op: "checkModels", channel: .model), allowPrompt: false)
           }.buttonStyle(.borderedProminent).controlSize(.large)
             .accessibilityIdentifier("model.check")
         }
+        deploymentRow(active: active)
+          .onChange(of: console.demoStatus?.resident?.digest) { _, digest in
+            if digest != desk.info?.deployment?.installed?.digest { desk.refresh() }
+          }
         if let catalog = desk.info?.components {
           if let revision = catalog.revision {
             Text("模型目录第 \(revision) 版 · 组件协议 " + catalog.protocol)
@@ -380,17 +381,18 @@
             .disabled(active)
         }
         if active {
-          Text("会话期间只检查版本，当前模型保持不变。").foregroundStyle(.secondary)
+          Text("正在运行的会话使用启动时的权重和策略。").foregroundStyle(.secondary)
         }
-        Text("上方模型用于研究对照。15 分钟模拟部署单独安装，须另选兼容策略并确认场次。")
+        Text("不同周期可同时选择。只读观察不启用交易，模拟场次单独确认。")
           .foregroundStyle(.secondary).font(.callout)
-        Divider()
-        deploymentPanel
         Divider()
         replayPanel
         DisclosureGroup("旧版恢复与授权") {
           VStack(alignment: .leading, spacing: 8) {
             Text("通过本机只读授权核对 ProvMO 签名来源。0.2 增加 BTC 180 秒对照，完整保留 0.1。")
+            Button("仅检查通用目录") {
+              desk.send(UpdateRequest(op: "checkComponents", channel: .model), allowPrompt: !active)
+            }
             Button("核对原版 0.2") {
               desk.send(UpdateRequest(op: "checkSimulation", channel: .model), allowPrompt: !active)
             }
@@ -408,68 +410,93 @@
 
     private func deploymentWindow(_ item: DemoDeployment.Package) -> String {
       let start = DemoSessionStatus.beijingTime(item.first)
-      let end = DemoSessionStatus.beijingTime(item.until - 1_800_000)
+      let last = item.until - (item.until % 86_400_000 == 0 ? 1_800_000 : 900_000)
+      let end = DemoSessionStatus.beijingTime(last)
       let prefix = item.prerelease ? "预发布 · " : ""
       return "\(prefix)\(item.build) · 北京 \(start) 至 \(end)（最后起点）"
     }
 
-    private func installDeployment(_ item: DemoDeployment.Package, _ request: UpdateRequest) {
-      let prefix = item.prerelease ? "预发布版本。" : ""
-      let note = "\(prefix)\(item.coverage)。安装不会启动策略或切换运行会话。\nSHA-256 \(item.digest)"
-      desk.approval = Approval(title: "安装官方模拟预测包？", detail: note, request: request)
-    }
-
-    private var deploymentActions: some View {
-      HStack {
-        Text("15 分钟官方模拟预测").font(.headline)
-        Spacer()
-        Button("检查模拟部署") {
-          desk.send(UpdateRequest(op: "checkDeployment", channel: .model))
-        }.accessibilityIdentifier("model.deployment.check")
-        if let catalog = desk.info?.deployment, let request = catalog.installation,
-           let item = catalog.available {
-          Button("安装 " + item.build + "…") { installDeployment(item, request) }
-            .accessibilityIdentifier("model.deployment.install")
-        }
-      }
-    }
-
-    @ViewBuilder private func installedDeployment(_ catalog: DemoDeployment) -> some View {
-      if let previous = catalog.previous, let back = catalog.rollback {
-        Button("回退到 " + previous.build + "…") {
-          desk.approval = Approval(title: "恢复上一份有效部署？",
-            detail: previous.coverage + "。将离线重验原包与有效期，运行会话保持不变。", request: back)
-        }
-      }
-      if let item = catalog.installed, let removal = catalog.removal {
+    private func deploymentRow(active: Bool) -> some View {
+      let catalog = desk.info?.deployment
+      let current = catalog?.installed
+      let item = current ?? catalog?.saved ?? catalog?.available ?? catalog?.previous
+      return VStack(alignment: .leading, spacing: 7) {
+        Divider()
         HStack {
-          Text(item.coverage)
-          if catalog.damaged == true {
-            Text("部署包损坏")
-          } else if catalog.expired == true {
-            Text("已过期")
-          } else {
-            Text("已安装 " + item.build)
+          Text("ProvMO " + (item?.version ?? "15M")).fontWeight(.medium)
+          if catalog?.damaged == true { Tag(name: "需修复", tint: Style.amber) }
+          else if catalog?.expired == true { Tag(name: "等待新权重", tint: Style.amber) }
+          else if current != nil { Tag(name: "已选择") }
+          else if catalog?.saved != nil || catalog?.previous != nil { Tag(name: "已核验") }
+          if catalog?.following == true { Tag(name: "自动接续", tint: Style.violet) }
+          Spacer()
+          if let catalog {
+            if let saved = catalog.saved, let select = catalog.selection {
+              Button("选择 " + saved.build + "…") {
+                desk.approval = Approval(title: "选择 15 分钟模型？",
+                  detail: deploymentWindow(saved) + "。启动匿名预热与观察。保留 3 分钟和 24 小时选择，不开启交易。", request: select)
+              }.disabled(active).accessibilityIdentifier("model.deployment.select")
+            }
+            if let action = catalog.storage, let next = catalog.available {
+              Button(current == nil ? "安装…" : "安装 " + next.build + "…") {
+                desk.approval = Approval(title: "安装 15 分钟预测包？",
+                  detail: deploymentWindow(next) + "\n校验签名和内置样例。安装后另行选择。\nSHA-256 " + next.digest, request: action)
+              }.disabled(active).accessibilityIdentifier("model.deployment.install")
+            }
+            if current == nil, let back = catalog.rollback {
+              Button("选择…") {
+                desk.approval = Approval(title: "恢复 15 分钟预测？", detail: "离线复核已保存权重和有效期。", request: back)
+              }.disabled(active)
+            }
+            if let action = catalog.subscription {
+              Button(catalog.following == true ? "固定版本…" : "开启自动接续…") {
+                desk.approval = Approval(title: catalog.following == true ? "固定当前权重？" : "到期自动接续签名权重？",
+                  detail: catalog.following == true ? "停止自动检查和衔接。到期后不再发布新预测。" :
+                    "使用已授权的 ProvMO 仓库只读访问，提前验证允许接续的新权重。仅用于后台观察和新场次。运行中会话不会自动更换权重，过期不再开仓。", request: action)
+              }.accessibilityIdentifier("model.deployment.follow")
+            }
           }
-          Button("停用部署…") {
-            desk.approval = Approval(title: "停用新场次的 15 分钟预测？",
-              detail: "保留原 180 秒、24 小时及历史包。当前会话继续使用冻结版本。", request: removal)
+        }
+        HStack {
+          Text("15 分钟").foregroundStyle(.secondary)
+          if let data = console.demoStatus?.resident, data.digest == current?.digest, current != nil {
+            Text(data.message).foregroundStyle(Style.teal)
+            if let count = data.eligible { Text("历史 \(data.warm ?? 0)/\(count)").monospacedDigit() }
           }
+          if let current { Text("有效至 " + DemoSessionStatus.beijingTime(current.until) + " 北京").foregroundStyle(.secondary) }
+        }.font(.callout)
+        if let next = catalog?.staged {
+          Text("已核验下一份权重 · " + deploymentWindow(next)).font(.callout)
+        }
+        if let text = catalog?.renewalStatus, catalog?.following == true {
+          Text(text).font(.caption).foregroundStyle(.secondary)
+        }
+        if let item {
+          DisclosureGroup("来源与兼容性") {
+            VStack(alignment: .leading, spacing: 6) {
+              Text(deploymentWindow(item))
+              Text(item.coverage + " · 仅限 OKX 官方模拟盘")
+              Text("私有仓库 provestx/ProvMO · " + String(item.commit.prefix(12)))
+              Text("SHA-256 " + item.digest)
+              HStack {
+                if current != nil, let back = catalog?.rollback, let previous = catalog?.previous {
+                  Button("回退到 " + previous.build + "…") {
+                    desk.approval = Approval(title: "回退上一份权重？", detail: "复核原包，关闭自动接续。", request: back)
+                  }.disabled(active)
+                }
+                if let action = catalog?.removal {
+                  Button("停用此周期…") {
+                    desk.approval = Approval(title: "停用 15 分钟模型？",
+                      detail: "停止常驻观察和权重接续，保留历史及其他周期。", request: action)
+                  }.disabled(active)
+                }
+              }
+            }.textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+          }.font(.caption).foregroundStyle(.secondary)
+        } else {
+          Text("检查版本后可安装签名权重").font(.caption).foregroundStyle(.secondary)
         }
       }
-    }
-
-    private var deploymentPanel: some View {
-      VStack(alignment: .leading, spacing: 8) {
-        deploymentActions
-        if let catalog = desk.info?.deployment {
-          if let item = catalog.available ?? catalog.installed {
-            Text(deploymentWindow(item))
-          }
-          installedDeployment(catalog)
-        }
-        Text("仅限 OKX 官方模拟盘。模拟实验需另行确认，未验证扣费后盈利。").foregroundStyle(.secondary)
-      }.font(.callout)
     }
 
     private func replayControls(_ study: HistoricalPackage) -> some View {

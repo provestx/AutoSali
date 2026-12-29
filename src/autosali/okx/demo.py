@@ -1546,10 +1546,24 @@ class DemoAPI:
             ):
                 raise Rejected("15 分钟行情、专户或持仓状态未核实")
             at = self._reader.server_ms()
-            direction = self._fifteen.consume(forecast, at, book)
-            return self._priced_entry(
-                account, forecast, book, symbol, direction, self._fifteen.seats, at
-            )
+            from ..demo_experiment_risk import PriceDrift
+
+            direction = self._fifteen.preflight(forecast, at, book)
+            try:
+                priced = self._priced_entry(
+                    account, forecast, book, symbol, direction, self._fifteen.seats, at
+                )
+            except PriceDrift as exc:
+                self._approved_entry = None
+                error = DemoError("validation", str(exc))
+                error.price_drift = True
+                raise error from None
+            try:
+                self._fifteen.consume(forecast, self._reader.server_ms(), book)
+            except Exception:
+                self._approved_entry = None
+                raise
+            return priced
         if forecast.get("featureSha256") != (PUBLIC if self.features else None):
             raise Rejected("行情来源与授权不符")
         if self.features and (

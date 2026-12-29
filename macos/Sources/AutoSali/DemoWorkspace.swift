@@ -16,6 +16,29 @@
     var body: some View {
       VStack(alignment: .leading, spacing: 14) {
         Heading(title: "信号筛选", detail: "北京时间 · 展示本场模拟信号，成交以模拟回执为准")
+        if let data = model.demoStatus?.resident, data.phase != "session" {
+          Panel("15 分钟 · 后台观察", "匿名公开行情 · 不启用策略或下单") {
+            HStack {
+              Tag(name: data.message, tint: data.phase == "invalid" || data.phase == "expired" ? Style.amber : Style.teal)
+              if let eligible = data.eligible { Text("历史已齐 \(data.warm ?? 0) / \(eligible)").monospacedDigit() }
+              Spacer()
+              if let target = data.target { Text("下一目标 " + DemoSessionStatus.beijingTime(target)) }
+            }
+            if let last = data.latest {
+              DisclosureGroup("最近一次 · " + DemoSessionStatus.beijingTime(last.target) + " · \(last.count) 个预测") {
+                ForEach(last.rows) { row in
+                  HStack {
+                    Text(row.instId)
+                    Text(row.mode == "native" ? "原生" : "实验外推").foregroundStyle(.secondary)
+                    Spacer()
+                    Text(row.up ? "判涨" : "判跌")
+                    Text(String(format: "上涨概率 %.2f%%   预期 %+.3f bp", (Double(row.probability) ?? 0) * 100, Double(row.mean) ?? 0)).monospacedDigit()
+                  }
+                }
+              }
+            }
+          }
+        }
         if let status = model.demoStatus, status.source == .official, status.threeMinute == true {
           if !status.verified || status.state != .running {
             Label("上次记录 · 当前没有已核实的运行中扫描", systemImage: "clock").foregroundStyle(Style.amber)
@@ -31,7 +54,7 @@
               Text(message).foregroundStyle(.secondary)
             }
           }
-        } else {
+        } else if model.demoStatus?.resident == nil {
           Panel("还没有可核实的扫描") {
             Text("在模拟盘会话选择 180 秒或 900 秒并启动。历史判断可在模拟盘观察中按场次查看。")
             HStack {
