@@ -1,6 +1,10 @@
-// 由 AppKit 直接绘制本机应用图标，无外部图像依赖。
+// 启动器、原生应用与窗口共用 AutoSali 标志。
 import AppKit
 import Foundation
+
+guard CommandLine.arguments.count == 3,
+  let logo = NSImage(contentsOfFile: CommandLine.arguments[2]), logo.isValid
+else { fatalError("缺少 AutoSali 图标资源") }
 
 let folder = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
 for side in [16, 32, 128, 256, 512] {
@@ -17,22 +21,21 @@ for side in [16, 32, 128, 256, 512] {
     context.cgContext.scaleBy(x: CGFloat(px) / 1024, y: CGFloat(px) / 1024)
     let background = NSBezierPath(
       roundedRect: NSRect(x: 78, y: 78, width: 868, height: 868), xRadius: 196, yRadius: 196)
-    let dark = NSColor(srgbRed: 0.028, green: 0.094, blue: 0.145, alpha: 1)
-    let light = NSColor(srgbRed: 0.07, green: 0.32, blue: 0.36, alpha: 1)
-    NSGradient(starting: light, ending: dark)!.draw(in: background, angle: -65)
-    let mint = NSColor(srgbRed: 0.36, green: 0.95, blue: 0.78, alpha: 1)
-    let line = NSBezierPath()
-    line.lineJoinStyle = .round
-    line.lineCapStyle = .round
-    line.lineWidth = 72
-    line.move(to: NSPoint(x: 220, y: 435))
-    for (x, y) in [(350, 435), (465, 715), (605, 317), (693, 505), (804, 505)] {
-      line.line(to: NSPoint(x: CGFloat(x), y: CGFloat(y)))
+    NSColor(srgbRed: 0.995, green: 0.989, blue: 0.98, alpha: 1).setFill()
+    background.fill()
+    context.imageInterpolation = .high
+    logo.draw(in: background.bounds, from: .zero, operation: .sourceOver, fraction: 1)
+    if px <= 64 {
+      // 小图标补足不到一个像素的细线，保留图形的内外轮廓。
+      for x in [-0.28, 0.28] {
+        let shift = CGFloat(x) * 1024 / CGFloat(px)
+        logo.draw(in: background.bounds.offsetBy(dx: shift, dy: 0),
+          from: .zero, operation: .sourceOver, fraction: 0.85)
+      }
     }
-    mint.setStroke()
-    line.stroke()
-    NSColor.white.setFill()
-    NSBezierPath(ovalIn: NSRect(x: 752, y: 453, width: 104, height: 104)).fill()
+    NSColor(srgbRed: 0.27, green: 0.16, blue: 0.08, alpha: 0.12).setStroke()
+    background.lineWidth = 1.5
+    background.stroke()
     NSGraphicsContext.restoreGraphicsState()
     let name = "icon_\(side)x\(side)" + (scale == 2 ? "@2x" : "") + ".png"
     try bitmap.representation(using: .png, properties: [:])!.write(

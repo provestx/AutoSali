@@ -404,7 +404,8 @@ def test_model_trust_compatibility_and_independent_revert(tmp_path):
 
 
 def test_release_has_no_embedded_model():
-    assert sorted(p.name for p in RES.iterdir() if p.is_file()) == ["review.json"]
+    assert sorted(p.name for p in RES.iterdir() if p.is_file()) == ["AutoSali.png", "review.json"]
+    assert (RES / "AutoSali.png").read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
     assert not (ROOT / "research").exists()
     assert delivery.REMOTE == {
         "software": "https://github.com/provestx/AutoSali.git",

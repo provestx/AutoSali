@@ -13,6 +13,7 @@ RESOURCE = "Sources/AutoSaliCore/Resources/review.json"
 def package(mac: Path, destination: Path) -> str:
     names = ["Package.swift", "README.md", "verify.command"]
     include = {"Scripts/build-mac.sh", "Scripts/verify.sh", "Scripts/Info.plist", RESOURCE}
+    include.update({"Sources/AutoSaliCore/Resources/AutoSali.png", "Scripts/AutoSali.svg"})
     for folder in ("Scripts", "Sources", "Tests"):
         for path in (mac / folder).rglob("*.swift"):
             include.add(path.relative_to(mac).as_posix())

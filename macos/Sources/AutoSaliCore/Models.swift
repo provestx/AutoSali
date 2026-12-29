@@ -209,3 +209,11 @@ public struct Reply: Decodable, Sendable {
   public let data: Snapshot?
   public let message, token, detail: String?
 }
+
+/// 独立应用随包复制品牌资源，SwiftPM 调试构建使用模块资源。
+public enum Brand {
+  public static var logoURL: URL? {
+    Bundle.main.url(forResource: "AutoSali", withExtension: "png")
+      ?? Bundle.module.url(forResource: "AutoSali", withExtension: "png")
+  }
+}

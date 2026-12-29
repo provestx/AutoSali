@@ -27,7 +27,8 @@ if [[ "${1:-}" == "--verify" ]]; then
     plutil -replace CFBundleIdentifier -string local.autosali.verify "$app/Contents/Info.plist"
 fi
 install -m 644 Sources/AutoSaliCore/Resources/review.json "$app/Contents/Resources/review.json"
-xcrun swift Scripts/make-icon.swift "$out/AppIcon.iconset"
+install -m 644 Sources/AutoSaliCore/Resources/AutoSali.png "$app/Contents/Resources/AutoSali.png"
+xcrun swift Scripts/make-icon.swift "$out/AppIcon.iconset" "$app/Contents/Resources/AutoSali.png"
 iconutil --convert icns --output "$app/Contents/Resources/AppIcon.icns" "$out/AppIcon.iconset"
 plutil -lint "$app/Contents/Info.plist"
 codesign --force --sign - --timestamp=none "$app"
