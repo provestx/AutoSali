@@ -31,7 +31,8 @@ public struct Offer: Codable, Sendable {
 public struct UpdateRequest: Encodable, Sendable {
   public let op: String
   public let channel: Channel
-  public var file, digest, sample: String?
+  public var file, digest, sample, target: String?
+  public var restart: Bool?
   public var offer: Offer?
   public var confirmed = false
   public init(op: String, channel: Channel) {
@@ -55,7 +56,7 @@ public struct UpdateStatus: Decodable, Sendable {
   public let model, previousModel: ProvMO?
   public let events: [Entry]
   public let running, canRevertModel: Bool
-  public let damaged, legacy, desktop: Bool?
+  public let damaged, legacy, desktop, canActivate: Bool?
   public var pendingSoftware: Bool {
     guard let installed else { return false }
     return Offer.numbers(software).lexicographicallyPrecedes(Offer.numbers(installed))
@@ -68,6 +69,18 @@ public struct UpdateReply: Decodable, Sendable {
   public let step, message: String?
   public let state: UpdateStatus?
   public let offer: Offer?
+
+  public func nextStep(after request: UpdateRequest) -> UpdateRequest? {
+    guard ok == true, request.op == "install", request.channel == .software,
+      request.confirmed, request.restart == true,
+      let state, state.pendingSoftware, state.canActivate == true, let version = state.installed,
+      request.offer == nil || request.offer?.version == version
+    else { return nil }
+    var next = UpdateRequest(op: "activate", channel: .software)
+    next.target = version
+    next.confirmed = true
+    return next
+  }
 
   public func canRetryDownload(_ request: UpdateRequest) -> Bool {
     guard ok == false, retryable == true, request.channel == .software,

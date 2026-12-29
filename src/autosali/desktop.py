@@ -6,27 +6,85 @@ import platform
 import socket
 import subprocess
 import time
+from contextlib import ExitStack, contextmanager
 from uuid import uuid4
 
-from autosali.local import VERSION, managed
+from autosali.local import VERSION, Busy, exclusive, managed, versions
 from autosali.settings import Rejected
 from autosali.updates.manager import Manager, atomic, inventory
 from autosali.updates.payload import decode, read, require, sha, version
 from autosali.updates.runtime import INSTALLED, run_step
 
 
-def next_release(home, root):
+def service_request(home, request):
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+        client.settimeout(3)
+        client.connect(str(home / "control.sock"))
+        client.sendall(json.dumps(request).encode() + b"\n")
+        with client.makefile("rb") as stream:
+            reply = decode(stream.readline(4096))
+        require(isinstance(reply, dict) and reply.get("ok") is True, "无法确认原后台状态")
+        return reply
+
+
+@contextmanager
+def launch_slot(home, mode, *, timeout=25):
+    """保留服务锁的唯一所有者。重开同版常驻窗口，短暂退出中只等待。"""
+    interactive = mode in ("desktop", "public")
+    deadline = time.monotonic() + timeout
+    waiting = False
+    with ExitStack() as stack:
+        while True:
+            try:
+                stack.enter_context(exclusive(home, "service.lock"))
+            except Busy:
+                if not interactive:
+                    raise
+            else:
+                yield False
+                return
+            try:
+                info = service_request(home, {"op": "updateStatus"})
+            except (OSError, ValueError):
+                info = {}
+            if (
+                info.get("version") == VERSION
+                and info.get("reopenable") is True
+                and info.get("stopping") is False
+            ):
+                yield True
+                return
+            if time.monotonic() >= deadline:
+                raise Rejected("原后台仍在运行或维护中。请回到原窗口完成任务，或稍后重试。")
+            if not waiting:
+                print("启动阶段：等待原后台完成退出", flush=True)
+                waiting = True
+            time.sleep(0.4)
+
+
+def verified_target(item):
+    number = item["version"]
+    version(number)
+    folder = versions()
+    dest = folder / ("AutoSali-" + number)
+    require(
+        str(dest) == item["path"] and dest.resolve() == dest and not dest.is_symlink(),
+        "启动入口与安装记录不一致，请在原窗口的更新中心继续切换",
+    )
+    require(inventory(dest) == item["hash"], "新版文件校验失败，保留原版和备份")
+    return dest
+
+
+def next_release(home, root, *, source=False):
     """不扫描目录挑选最新版。只信任已确认、在应用私有目录中安装并通过复验的目标。"""
-    require(managed(root), "请从已安装的 AutoSali 打开")
+    if not source:
+        require(managed(root), "请从已安装的 AutoSali 打开")
     item = Manager(home, root).state.get("installed")
+    if source and (not item or item.get("managed") is not True):
+        return None
     if not item or version(item["version"]) <= version(VERSION):
         return None
-    dest = root.parent / ("AutoSali-" + item["version"])
-    require(
-        str(dest) == item["path"] and not dest.is_symlink() and inventory(dest) == item["hash"],
-        "新版本目录与已核实的安装记录不同，已停止启动",
-    )
-    return dest
+    return verified_target(item)
 
 
 def app_hash(app):
