@@ -299,7 +299,11 @@
       }.monospacedDigit().textSelection(.enabled)
     }
     private func compact(_ item: Leg) -> some View {
-      VStack(alignment: .leading, spacing: 5) {
+      let notional = item.notional ?? "未知"
+      let margin = item.margin ?? "未知"
+      let deadline = status.rolling ? "复评" : "到期"
+      let time = DemoSessionStatus.beijingTime(item.exitAt)
+      return VStack(alignment: .leading, spacing: 5) {
         HStack {
           Text(item.instId).bold()
           direction(item)
@@ -307,11 +311,11 @@
           Spacer()
           pnl(item)
         }
-        Text("名义 " + (item.notional ?? "未知") + " · 占用 " + (item.margin ?? "未知") + " USDT")
+        Text(verbatim: "名义 \(notional) · 占用 \(margin) USDT")
         HStack {
           protection(item)
           Spacer()
-          Text((status.rolling ? "复评 " : "到期 ") + DemoSessionStatus.beijingTime(item.exitAt) + " 北京时间")
+          Text(verbatim: "\(deadline) \(time) 北京时间")
         }
         Text(item.receipt ?? "回执待核实").fontWeight(.medium)
         Divider()
