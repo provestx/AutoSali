@@ -1,0 +1,56 @@
+name: AutoSali 0.6.1 macOS check
+on:
+  push:
+    branches: [ "build/upgrade-060-to-061-check-cefa6c320" ]
+permissions:
+  contents: read
+jobs:
+  mac:
+    runs-on: macos-latest
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: cefa6c3206bd65a7b84368a5aea350c9c86c4fc3
+          persist-credentials: false
+      - name: 核对目标版本
+        run: test "$(git rev-parse HEAD)" = "cefa6c3206bd65a7b84368a5aea350c9c86c4fc3"
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+      - name: 使用 0.6.0 的原构建工具验证更新
+        run: |
+          git fetch --no-tags --depth=1 https://github.com/provestx/AutoSali.git 35d92285a6c1aee1ae383cf97c487c258f152282
+          git worktree add --detach "$RUNNER_TEMP/old" 35d92285a6c1aee1ae383cf97c487c258f152282
+          export OLD_APP="$RUNNER_TEMP/old"
+          PYTHONPATH="$OLD_APP/src" python3 - <<'PY'
+          import os
+          from pathlib import Path
+          from autosali.updates.runtime import verify_build_inputs
+          old = Path(os.environ['OLD_APP'])
+          verify_build_inputs(old,Path.cwd())
+          print('0.6.0 原构建条件核对成功')
+          PY
+          cd macos
+          /bin/bash "$OLD_APP/macos/Scripts/build-mac.sh" --prepare
+          codesign --verify --strict .build/pack.*/AutoSali.app
+          test -s .build/pack.*/AutoSali.app/Contents/Resources/AutoSali.png
+          swift build -c debug --product AutoSali -Xswiftc -DAUTOSALI_MAC_CHECK
+      - name: 构建并核验双架构启动器及映像内的完整安装包
+        run: |
+          PYTHONPATH=src python3 scripts/package_release.py
+          PYTHONPATH=src python3 scripts/package_dmg.py
+          mkdir -p verify-mount
+          hdiutil attach -readonly -nobrowse -mountpoint "$PWD/verify-mount" dist/AutoSali-0.6.1.dmg
+          cmp dist/AutoSali-0.6.1.zip verify-mount/AutoSali.app/Contents/Resources/AutoSali.zip
+          codesign --verify --strict verify-mount/AutoSali.app
+          lipo -verify_arch x86_64 arm64 verify-mount/AutoSali.app/Contents/MacOS/AutoSali
+          hdiutil detach "$PWD/verify-mount"
+          cd dist
+          shasum -a 256 AutoSali-0.6.1.dmg > AutoSali-0.6.1.dmg.sha256
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: AutoSali-0.6.1-check
+          path: dist/AutoSali-0.6.1.*
+          if-no-files-found: error
+          retention-days: 2
