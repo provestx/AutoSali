@@ -1,10 +1,10 @@
-# AutoSali 0.6.4 候选
+# AutoSali 0.6.4
 
 **Powered by ProvMO 0.x**
 
 AutoSali 是面向 OKX 官方模拟盘的 Mac 研究工具，仅使用虚拟资金。默认仅观察专户。
 
-**发布状态**　此分支为构建 40 的预发布候选。没有创建正式应用、模型或策略版本。已有客户端需要一次协议升级，之后在已支持的能力内可独立更新模型和策略。查看[组件协议和兼容矩阵](docs/组件协议.md)、[机器可读定义](docs/components-v1/component.schema.json)和[策略发布指南](docs/策略发布.md)。
+**[下载 AutoSali 0.6.4 完整安装包与校验清单](https://github.com/provestx/AutoSali/releases/tag/v0.6.4)**　构建 40 支持模型和策略独立更新，并提供分时权益图和可折叠的组合明细。本次只发行软件，保留原模型与策略。已有客户端需要一次协议升级，之后在已支持的能力内可独立更新模型和策略。查看[组件协议和兼容矩阵](docs/组件协议.md)、[机器可读定义](docs/components-v1/component.schema.json)和[策略发布指南](docs/策略发布.md)。
 
 - [安装与升级](docs/Mac使用与更新.md)　0.6.0 和 0.6.1 在更新中心升级。0.6.2 起，确认安装后自动切换窗口。
 - [更新 ProvMO](docs/ProvMO.md)　进入「更新中心 → ProvMO → 检查版本」。一个模型包含两个时效。研究对照独立于 0.1 模拟执行，保留 0.2 和 0.1 离线恢复。
@@ -88,11 +88,11 @@ AutoSali 是面向 OKX 官方模拟盘的 Mac 研究工具，仅使用虚拟资�
 
 **从 0.5.x 升级**　先在原版完成收尾，确认无持仓、挂单、保护单及未决回执，导出需要的记录，备份并停止原服务。图标构建脚本有变化，旧版更新器会拒绝切换。请核实完整包来源与摘要，解压到新目录，保留原版。不要覆盖旧目录或同时启动两套服务。
 
-**首次启动**　需要 macOS 14 及以上、Swift 5.10 以上的 Apple 命令行开发工具和网络。用[正式完整包 `AutoSali-0.6.1.zip`](https://github.com/provestx/AutoSali/releases/download/v0.6.1/AutoSali-0.6.1.zip) 解压后双击 `start.command`。启动脚本核对清单，并在本机编译。
+**首次启动**　需要 macOS 14 及以上、Swift 5.10 以上的 Apple 命令行开发工具和网络。用[发布页的完整包 `AutoSali-0.6.4.zip`](https://github.com/provestx/AutoSali/releases/tag/v0.6.4) 解压后双击 `start.command`。启动脚本核对清单，并在本机编译。
 
 从 0.6.0 起，兼容的后续版本可在更新中心安装。界面、图标和工具脚本可以分别演进，具体见[更新兼容性说明](docs/更新与迁移.md)。
 
-请从[发布页](https://github.com/provestx/AutoSali/releases/tag/v0.6.1)核对完整包和 SHA-256。应用未经 Apple 公证。手动解压的版本请从新目录启动。
+请从[发布页](https://github.com/provestx/AutoSali/releases/tag/v0.6.4)核对完整包和 SHA-256。应用未经 Apple 公证。手动解压的版本请从新目录启动。
 
 - 无密钥即可使用“总览 → 发单准备”“币池评分 → 本轮观察”“风险与演练 → 运行双向检查”。在交易所执行的订单数为零。
 - 官方模拟实验请在首页「设置模拟盘 API」填写本人的三项模拟凭据。普通模拟账户 UID 可留空自动核对，无需创建子账户。另保留旧版只读入口。停掉原后台，用 `api.command` 在本机配置，再用 `account.command` 启动。禁止使用实盘 API，切勿分享凭证。

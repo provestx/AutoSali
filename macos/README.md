@@ -1,4 +1,4 @@
-# 0.6.4 构建 40 · 候选验收
+# 0.6.4 构建 40 · 发布验收
 
 1. 在隔离、无账户目录执行 `.venv/bin/python -IB tests/check_components.py`，用同一份 Swift 客户端验证两轮发布和断网恢复。设置仓外 `TEST_PROVMO_UNIFIED` 与 `TEST_PROVMO_SIMULATION` 后重复，包含两个正式旧包。
 2. 在真正的 macOS 按下方 `verify.command` 流程核对原生构建、签名、图标、窗口大小与两种外观。打开「更新中心」和「ProvMO」，检查模型目录、时效、运行时、摘要、取消、损坏修复、离线回退及每次只出现一个确认框。验证空闲时软件重开和占用时保留窗口。
