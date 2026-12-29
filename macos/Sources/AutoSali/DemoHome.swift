@@ -334,7 +334,7 @@
     }
   }
 
-  @MainActor private struct ScanSummary: View {
+  @MainActor struct ScanSummary: View {
     let status: DemoSessionStatus
     var body: some View {
       Panel("市场扫描") {
@@ -378,6 +378,7 @@
   }
 
   @MainActor private struct CandidatePanel: View {
+    @EnvironmentObject var model: ConsoleModel
     let status: DemoSessionStatus
     var body: some View {
       Panel("主要候选", status.strategy?.rule.thresholds ?? "多 ≥ 55%   ·   空 ≤ 45%   ·   预期收益须同向") {
@@ -410,12 +411,13 @@
         } else {
           Text("本轮尚无可展示的候选").foregroundStyle(.secondary)
         }
+        Button("查看本轮筛选与落选原因") { model.page = .scanner }.buttonStyle(.link)
       }.accessibilityIdentifier("demo.candidates")
     }
   }
 
   extension DemoSessionStatus.ThreePoint {
-    fileprivate var targetName: String {
+    var targetName: String {
       switch side {
       case "long": return "做多"
       case "short": return "做空"
@@ -423,10 +425,10 @@
       default: return "跳过"
       }
     }
-    fileprivate var targetTint: Color {
+    var targetTint: Color {
       side == "long" ? Style.teal : side == "short" ? Style.loss : .secondary
     }
-    fileprivate var shortReason: String {
+    var shortReason: String {
       if reused == true { return "已有预测，不重发" }
       if let reason, explanation != nil { return reason }
       return probabilityUp == nil ? "输入待核实" : "等待复核"

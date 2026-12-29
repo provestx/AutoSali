@@ -248,7 +248,8 @@ class DemoSession:
                 if not view["verified"]
                 else "checking"
             )
-        view["reviewRequired"] = self._review
+        # 历史故障留在账本。已结案时不再把上一次复核要求显示为当前锁。
+        view["reviewRequired"] = self._review and view["state"] != "ended"
         if view.get("portfolio"):
             for item in view["portfolio"]["items"]:
                 p = self._state.get("book", {}).get(item["instId"], {}).get("pending")
@@ -867,6 +868,9 @@ class DemoSession:
             self._view.update(
                 threeMinute=True,
                 threePoints=[],
+                scanRows=[],
+                scanQueued=[],
+                scanWaiting=[],
                 threeScan=None,
                 model=three.MODEL,
                 verifiedAt=proof["at_ms"],
@@ -920,7 +924,13 @@ class DemoSession:
             self._scan = None
             self._assess_at = at + three.STEP
             self._view.update(
-                threePoints=[], nextThreeAt=self._assess_at, threeScan=None, publicFilters={}
+                threePoints=[],
+                nextThreeAt=self._assess_at,
+                threeScan=None,
+                scanRows=[],
+                scanQueued=[],
+                scanWaiting=[],
+                publicFilters={},
             )
         try:
             model = three.load(self._home or data_home())
@@ -972,7 +982,7 @@ class DemoSession:
             and started - scan.at < market.WINDOW_MS
             and started - anchor >= three.BAR - 2200
         ):
-            self._view.update(threeScan=scan.counts())
+            self._view.update(scan.panel())
             return
         if api.features and scanning:
             from itertools import islice
@@ -1214,7 +1224,7 @@ class DemoSession:
             self._save(scan.event("progress"))
         scan.points = sorted(scan.points + rows, key=market.rank)[: max(3, self._capacity)]
         self._view.update(
-            threeScan=scan.counts(), threePoints=[market.point(r) for r in scan.points]
+            **scan.panel([*rows, *candidates]), threePoints=[market.point(r) for r in scan.points]
         )
         if not self._view["pending"] and not self._view["hasPosition"] and not scan.entered:
             self._view["experimentStatus"] = (
@@ -1245,7 +1255,14 @@ class DemoSession:
                     for row in self._scan.waiting
                 )
             )
-            self._scan.waiting.clear()
+            for row in self._scan.waiting:
+                row["reason"] = "本轮已中断或结束，不再提交。"
+            stopped = self._scan.waiting
+            self._scan.waiting = []
+            self._view.update(
+                **self._scan.panel(stopped),
+                threePoints=[market.point(r) for r in self._scan.points],
+            )
         if self._scan and not self._scan.done and self._scan.queue:
             self._save(*self._scan.groups("pending", self._scan.queue))
             self._scan = None
@@ -1540,8 +1557,16 @@ class DemoSession:
                 and self._binding.experiment
                 and self._active.is_set()
             )
-            self._state.setdefault("finishStartedAt", self.timeline_ms())
-            self._state.setdefault("finishCount", len(self._state.get("book", {})))
+            # 旧版在结案后可能带有上场的起点和币数。同场断线恢复才沿用本场起点。
+            now = self.timeline_ms()
+            start = self._state.get("finishStartedAt")
+            if (
+                not self._state.get("finishing")
+                or type(start) is not int
+                or not (self._view.get("startedAt") or 1) <= start <= now
+            ):
+                self._state["finishStartedAt"] = now
+                self._state["finishCount"] = len(self._state.get("book", {}))
             self._state["finishing"] = True
             if self._recovery and not self._state.get("book"):
                 self.request_pause()
@@ -1819,6 +1844,10 @@ class DemoSession:
             return
         if stamp < self._bill_retry:
             return
+        if self._fast_finish and self._state.get("book"):
+            # 未核清原仓前把网络时隙留给原单和保护，费用不沿用旧值；清账后再查询。
+            view["bills"] = None
+            return
         self._stage = "bills"
         try:
             bills = self._binding.api.session_bills(baseline["serverAt"], self._now())
@@ -1893,6 +1922,8 @@ class DemoSession:
                 "restUntil",
                 "cooldowns",
                 "threeCooldown",
+                "finishStartedAt",
+                "finishCount",
                 "retiredSession",
             ):
                 self._state.pop(name, None)
@@ -2501,6 +2532,7 @@ class DemoSession:
         self._active.clear()
         self._binding.api.pause()
         retry.update(generation=retry["generation"] + 1, manual=True, checks=0)
+        self._interrupt_scan()
         self._status(
             "blocked",
             "保护单读取未通过，已暂停。请确认复核原会话，核清前禁止提交。"
@@ -2613,9 +2645,29 @@ class DemoSession:
                 "failures": 0,
                 "checks": 0,
             }
-            self._interrupt_scan()
-            self._scan = None
-            self._view.update(threeScan=None, threePoints=[], publicFilters={})
+            # 账户只读短断发生在本轮下一笔意图登记之前。仅保留同进程、同一轮、
+            # 尚未提交的候选及未扫队列。复核两次后，下一次 tick 仍须重新走原时限、
+            # 盘口、合约、预算和发送前专户复核。已登记的原单绝不会进入等待队列。
+            retain = (
+                self._stage == "account"
+                and not self._closing.is_set()
+                and exc.kind in fault.TRANSIENT
+                and not self._receipt_faults
+                and self._scan is not None
+                and 0 <= self.timeline_ms() - self._scan.at < market.WINDOW_MS
+                and bool(self._scan.waiting or (self._scan.queue and not self._scan.done))
+            )
+            if not retain:
+                self._interrupt_scan()
+                self._scan = None
+                self._view.update(
+                    threeScan=None,
+                    threePoints=[],
+                    scanRows=[],
+                    scanQueued=[],
+                    scanWaiting=[],
+                    publicFilters={},
+                )
         retry = self._recovery
         retry["checks"] = 0
         retry["failures"] += 1
@@ -3547,8 +3599,17 @@ class DemoSession:
                 message = "模拟会话已结束"
                 if self._fast_finish:
                     elapsed = max(0, self.timeline_ms() - self._state["finishStartedAt"])
-                    message += f" · 收尾用时 {elapsed} 毫秒，空仓与委托已核清。"
+                    message += f" · 收尾用时 {elapsed / 1000:.2f} 秒，空仓与委托已核清。"
                 self._status("ended", message)
+                if self._fast_finish:
+                    # 只在安全结案写入成功后冻结最终用时。后续刷新不再累计。
+                    self._view.update(
+                        finishElapsedMs=elapsed,
+                        finishCount=self._state["finishCount"],
+                        finishRemaining=[],
+                        finishIsolated=[],
+                        finishStep="completed",
+                    )
                 self._release()
                 self._view["verified"] = False
             return self.snapshot()

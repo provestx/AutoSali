@@ -2531,6 +2531,7 @@ def test_confirmed_end_new_session(
             return
         assert ready["sessionId"] != initial["sessionId"] and ready["canThree"]
         assert not ready.get("strategy") and not ready.get("reviewSha256")
+        assert "finishStartedAt" not in new._state and "finishCount" not in new._state
         live = new.three_minute(Event(), identity=multi_catalog(2, n), target_percent=5, **options)
         for _ in range(n + 1):
             live = new.tick()
@@ -2554,6 +2555,10 @@ def test_confirmed_end_new_session(
             )
             assert predictions[0]["decisionId"] != predictions[1]["decisionId"]
             assert predictions[0]["generatedAt"] < predictions[1]["generatedAt"]
+        again = new.finish(immediate=True)
+        assert again["finishElapsedMs"] == 0 and again["finishCount"] == n
+        assert again["scanWaiting"] == []
+        assert new._state["finishStartedAt"] == clock[0]
 
 
 @pytest.mark.postgres
@@ -3255,6 +3260,11 @@ def test_finish_wave(pg_db, venues, clock, tmp_path, multi_catalog, monkeypatch,
             seen,
         )
         assert len(set(seen)) == len(seen) == 4
+        if case == "speed":
+            assert done["finishCount"] == 4 and done["finishRemaining"] == []
+            measured = done["finishElapsedMs"]
+            clock[0] += 100000
+            assert s.snapshot()["finishElapsedMs"] == measured
         assert not s._receipt_faults
         assert len([e for e in records(pg_db[0]) if e["kind"] == "fill"]) == 8
 
@@ -3827,7 +3837,14 @@ async def test_finder_algo_sample_explore(
             )
         )
         assert live["strategy"]["rule"]["id"] == "explore" and live["strategy"]["limit"] == 5
+        detail = {r["instId"]: r for r in live["scanRows"]}
+        assert set(detail) == {r["instId"] for r in venues.products}
+        assert not live["scanWaiting"] and not live["scanQueued"]
+        assert all(
+            not {"decisionId", "features", "clOrdId", "ordId"} & r.keys() for r in detail.values()
+        )
         if skip_third:
+            assert detail[SOL]["entryCheck"] == "entry_spec"
             assert live["verified"] and not live["reviewRequired"] and leverage_reads == 2
             assert set(venues.positions) == {BTC, ETH, "XRP-USDT-SWAP"}
             assert len(venues.posts) == len(venues.protection) == 3
@@ -4124,3 +4141,79 @@ def test_three_preflight_scope(
             v = s.tick()
             assert all(x["extensions"] == i + 1 for x in v["portfolio"]["items"])
             assert len(venues.posts) == 3 and v["state"] == "running"
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize(
+    "case", ["fresh", "expired", "pause", "finish", "conflict", "recheck_block", "long"]
+)
+def test_inflight_scan_survives_only_verified_short_reads(pg_db, venues, clock, tmp_path, case):
+    """首笔被受理后遇到账户只读超时。复核不发单，也不重复打分或补发首笔。"""
+    venues.products = venues.products[:2]
+    clock[0] = clock[0] // three.BAR * three.BAR + 1000
+    send = venues.transport.handler
+
+    def fail(req):
+        if req.url.path.endswith("/account/positions"):
+            raise httpx.ReadTimeout("fixture")
+        return send(req)
+
+    with closing(DemoSession(pg_db[0], KEYS, home=tmp_path)) as s:
+        s.connect()
+        start = s.three_minute(Event())
+        assert len(venues.posts) == 1 and len(start["scanWaiting"]) == 1
+        symbol = start["scanWaiting"][0]
+        first = venues.posts[0][1]
+        assert symbol != first["instId"]
+        venues.transport.handler = fail
+        retry = s.tick()
+        assert retry["recoveryChecks"] == 0 and retry["scanWaiting"] == [symbol]
+        venues.transport.handler = send
+        clock[0] += 91000 if case == "long" else 61000 if case == "expired" else 1000
+        if case == "pause":
+            assert not s.pause()["scanWaiting"]
+            s.tick()
+            assert len(venues.posts) == 1
+            return
+        if case == "long":
+            view = s.tick()
+            assert not view["scanWaiting"] and view["canRecover"]
+            assert len(venues.posts) == 1
+            return
+        once = s.finish(immediate=True) if case == "finish" else s.tick()
+        assert once["recoveryChecks"] == 1 and len(venues.posts) == 1
+        if case == "conflict":
+            venues.protection.clear()
+        twice = s.tick()
+        if case == "finish":
+            assert not twice["scanWaiting"]
+            for _ in range(3):
+                if twice["state"] == "ended":
+                    break
+                twice = s.tick()
+            assert twice["state"] == "ended" and len(venues.posts) == 2
+            assert (
+                venues.posts[-1][1]["reduceOnly"]
+                and venues.posts[-1][1]["instId"] == first["instId"]
+            )
+            return
+        if case == "conflict":
+            assert not s._active.is_set() and not twice["verified"] and len(venues.posts) == 1
+            return
+        assert twice["verified"] and twice["state"] == "running" and len(venues.posts) == 1
+        if case == "recheck_block":
+            venues.protection.clear()
+        new = s.tick()
+        if case == "fresh":
+            assert len(venues.posts) == 2 and venues.posts[-1][1]["instId"] == symbol
+            assert venues.posts[-1][1]["clOrdId"] != first["clOrdId"]
+            settled_view = s.tick()
+            assert not settled_view["pending"] and len(venues.posts) == 2
+            assert settled_view["threeScan"]["scanPredicted"] == 2
+        elif case == "expired":
+            assert not new["scanWaiting"] and len(venues.posts) == 1
+            assert "入场时间窗已过" in next(
+                r["reason"] for r in new["scanRows"] if r["instId"] == symbol
+            )
+        else:
+            assert not any(r["instId"] == symbol for _, r in venues.posts)

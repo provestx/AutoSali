@@ -191,7 +191,7 @@ set +eu
             bad=1
         fi
         for size in 920x640 1240x800; do
-            for page in {1..11}; do
+            for page in {1..15}; do
                 file="$theme-$size-$page.png"
                 if ! png_complete "$dir/views/$file"; then
                     printf '未通过 · 图像缺失或不完整 %s\n' "$file" >> "$log"
@@ -203,7 +203,7 @@ set +eu
             log_status "${2}外观检查未完成，详见 window.txt。"
             return 1
         fi
-        log_status "已核对 · ${2}窗口、断线保护及 11 页 × 2 种目标尺寸。"
+        log_status "已核对 · ${2}窗口、断线保护及 15 页 × 2 种目标尺寸。"
     }
     check_theme light 浅色 || failed=1
     check_theme dark 深色 || failed=1
@@ -221,7 +221,7 @@ for theme in light dark; do
         printf '\n--- %s ---\n' "$theme" >> "$report/window.txt"
         save_log "$theme" >> "$report/window.txt" || code=1
     fi
-    for shot in "$work/$theme/views/$theme"-{920x640,1240x800}-{1..11}.png; do
+    for shot in "$work/$theme/views/$theme"-{920x640,1240x800}-{1..15}.png; do
         if [[ -f "$shot" && ! -L "$shot" ]]; then
             if ! mkdir -p "$report/views" || ! cp "$shot" "$report/views/"; then code=1; fi
         fi

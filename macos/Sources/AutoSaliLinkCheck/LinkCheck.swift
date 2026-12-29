@@ -17,10 +17,26 @@ struct LinkCheck {
       guard let session = observation.session, session.source == .fixture,
         observation.curve.last?.available == "8500", observation.positions?.isEmpty == true
       else { throw ClientError.mismatch }
+      for kind in [DemoObservation.Kind.order, .fill, .risk] {
+        let page = try await client.demoObserve(DemoObserveQuery(sessionId: session.id, kind: kind))
+        guard page.events.count == (kind == .risk ? 1 : 2),
+          page.events.allSatisfy({ $0.kind == kind && $0.source == .fixture })
+        else { throw ClientError.mismatch }
+        if kind == .fill {
+          guard let event = page.events.first, let decision = event.decisionId,
+            let stamp = event.originAt, stamp < event.at, event.quantity == "1"
+          else { throw ClientError.mismatch }
+          let trace = try await client.demoObserve(DemoObserveQuery(sessionId: session.id, decisionId: decision))
+          guard trace.events.count == 4, trace.events.allSatisfy({ $0.decisionId == decision }) else {
+            throw ClientError.mismatch
+          }
+        }
+      }
+      print("已核对委托、逐笔成交与风控筛选，关联追踪区分成交和记录时间")
       let summary = try await DemoResearch.save(
         session: session, to: directory.appendingPathComponent("fixture.jsonl")
       ) { try await client.demoObserve($0) }
-      guard summary.fills == 0, summary.labels == 0, summary.count == observation.events.count
+      guard summary.fills == 2, summary.labels == 0, summary.count == observation.events.count
       else { throw ClientError.mismatch }
       print("已核对模拟盘观察、账户夹具及本机脱敏导出")
       return

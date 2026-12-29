@@ -89,6 +89,12 @@
 
   /// 本页只依赖一个读函数。切换会话、筛选或翻页时，过期请求不能覆盖新选择。
   @MainActor struct DemoObservePage: View {
+    enum Focus: String {
+      case review = "模拟盘观察"
+      case executions = "委托与成交"
+      case funds = "资金复盘"
+    }
+    private let focus: Focus
     private struct RequestKey: Hashable {
       let query: DemoObserveQuery
       let revision: Int
@@ -107,18 +113,30 @@
       @Published var loaded: DemoObserveQuery?
       @Published var revision = 0
       @Published var section = 0
+      let focus: Focus
+
+      init(focus: Focus) {
+        self.focus = focus
+        switch focus {
+        case .review: break
+        case .executions:
+          section = 1
+          kind = .order
+        case .funds: section = 2
+        }
+      }
 
       var request: RequestKey {
         RequestKey(
           query: DemoObserveQuery(
-            sessionId: selected.isEmpty ? nil : selected, kind: section == 0 ? nil : kind, before: cursors.last,
+            sessionId: selected.isEmpty ? nil : selected, kind: section == 0 || trace != nil ? nil : kind, before: cursors.last,
             decisionId: trace, timeline: section == 0),
           revision: revision)
       }
 
       func select(_ id: String) {
         selected = id
-        kind = nil
+        if focus != .executions { kind = nil }
         search = ""
         trace = nil
         exportNotice = nil
@@ -126,10 +144,12 @@
       }
     }
 
-    @StateObject private var replay = Replay()
+    @StateObject private var replay: Replay
     let load: @Sendable (DemoObserveQuery) async throws -> DemoObservation
 
-    init(load: @escaping @Sendable (DemoObserveQuery) async throws -> DemoObservation) {
+    init(focus: Focus = .review, load: @escaping @Sendable (DemoObserveQuery) async throws -> DemoObservation) {
+      self.focus = focus
+      _replay = StateObject(wrappedValue: Replay(focus: focus))
       self.load = load
     }
 
@@ -163,7 +183,7 @@
             replay.failed = true
           }
           guard request.query.sessionId == nil else { return }
-          do { try await Task.sleep(for: .seconds(10)) } catch { return }
+          do { try await Task.sleep(for: .seconds(focus == .executions ? 3 : 10)) } catch { return }
         } while !Task.isCancelled
       #endif
     }
@@ -172,7 +192,7 @@
       let key = replay.request
       VStack(alignment: .leading, spacing: 16) {
         HStack(alignment: .top) {
-          Heading(title: "模拟盘观察", detail: "只读 · 虚拟资金 · 全部为北京时间")
+          Heading(title: focus.rawValue, detail: "只读 · 虚拟资金 · 全部为北京时间")
           DemoDayExport(load: load)
           if replay.loaded == key.query, let session = replay.data?.session {
             Button {
@@ -201,18 +221,22 @@
         } else if replay.loaded == key.query, let data = replay.data {
           if let session = data.session {
             sessionBar(data, session)
-            metrics(data)
-            Picker("观察内容", selection: Binding(
-              get: { replay.section },
-              set: { choice in
-                replay.select(replay.selected)
-                replay.section = choice
-              })
-            ) {
-              Text("交易决策时间线").tag(0)
-              Text("全部事件").tag(1)
-              Text("持仓与虚拟资金").tag(2)
-            }.pickerStyle(.segmented).labelsHidden().frame(maxWidth: 520)
+            if focus != .executions { metrics(data) }
+            if focus == .review {
+              Picker("观察内容", selection: Binding(
+                get: { replay.section },
+                set: { choice in
+                  replay.select(replay.selected)
+                  replay.section = choice
+                })
+              ) {
+                Text("交易决策时间线").tag(0)
+                Text("全部事件").tag(1)
+                Text("持仓与虚拟资金").tag(2)
+              }.pickerStyle(.segmented).labelsHidden().frame(maxWidth: 520)
+            } else if focus == .executions && replay.trace == nil {
+              executionPicker
+            }
             if replay.section == 0 {
               Text(data.capacityText + "  ·  最新快照，空槽不保证开仓")
                 .font(.callout.monospacedDigit()).foregroundStyle(.secondary)
@@ -221,14 +245,14 @@
               DemoFundsChart(data: data).id(session.id)
               holdings(data)
             } else {
-              if let decision = data.decision, replay.trace == nil {
+              if focus == .review, let decision = data.decision, replay.trace == nil {
                 Panel("最近一次判断", "模型研究输出不代表委托。执行结果以单独的模拟盘回执为准。") {
                   DemoEventRow(event: decision, featured: true)
                   if let id = decision.decisionId {
                     Button("追踪此决策的委托与成交") { trace(session.id, id) }
                   }
                 }
-              } else if replay.trace == nil {
+              } else if focus == .review && replay.trace == nil {
                 Panel("尚无决策记录") {
                   Text("本会话没有可核对的信号、模型输出或未执行原因。").foregroundStyle(.secondary)
                 }
@@ -245,6 +269,21 @@
         }
       }
       .task(id: key) { await refresh(key) }
+    }
+
+    private var executionPicker: some View {
+      Picker("交易记录", selection: Binding<DemoObservation.Kind>(
+        get: { replay.kind ?? .order },
+        set: { choice in
+          replay.select(replay.selected)
+          replay.kind = choice
+        })
+      ) {
+        Text("委托状态").tag(DemoObservation.Kind.order)
+        Text("逐笔成交").tag(DemoObservation.Kind.fill)
+        Text("风控与未执行").tag(DemoObservation.Kind.risk)
+      }.pickerStyle(.segmented).labelsHidden().frame(maxWidth: 480)
+        .accessibilityIdentifier("demo.execution.kind")
     }
 
     private func trace(_ session: String, _ decision: String) {
@@ -316,6 +355,32 @@
         .padding(16).frame(maxWidth: .infinity, alignment: .leading).panelSurface()
     }
 
+    private func results(_ totals: [DemoObservation.CoinResult]) -> some View {
+      VStack(alignment: .leading, spacing: 10) {
+        Text("逐币净盈亏 · 含当前毛浮动，按本场成交与账单核对").fontWeight(.medium)
+        Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 9) {
+          GridRow {
+            Text("合约")
+            Text("本场净额")
+            Text("已实现毛额")
+            Text("交易费")
+            Text("资金费")
+            Text("已实现净额")
+          }.foregroundStyle(.secondary)
+          ForEach(totals) { coin in
+            GridRow {
+              Text(coin.symbol.replacingOccurrences(of: "-USDT-SWAP", with: "")).help(coin.symbol)
+              Text(Style.pnl(coin.sessionNet)).fontWeight(.semibold)
+              Text(Style.pnl(coin.grossRealized))
+              Text(Style.pnl(coin.actualFees))
+              Text(Style.pnl(coin.actualFunding))
+              Text(Style.pnl(coin.netRealized))
+            }
+          }
+        }.font(.callout.monospacedDigit()).textSelection(.enabled)
+      }
+    }
+
     private func holdings(_ data: DemoObservation) -> some View {
       Panel("持仓快照", "仅显示已核实的净持仓，价格和浮动盈亏单位为 USDT。") {
         if let current = data.curve.last {
@@ -325,13 +390,17 @@
           .font(.callout).foregroundStyle(.secondary)
         }
         if let totals = data.symbolTotals, !totals.isEmpty {
-          DisclosureGroup("本场逐币累计 · 含当前毛浮动，按成交与账单核对") {
-            ForEach(totals) { coin in
-              VStack(alignment: .leading) {
-                Text(coin.symbol + "  本场净盈亏 " + Style.pnl(coin.sessionNet) + " USDT").fontWeight(.medium)
-                Text("已实现毛额 \(Style.pnl(coin.grossRealized))   交易费 \(Style.pnl(coin.actualFees))   资金费 \(Style.pnl(coin.actualFunding))   已实现净额 \(Style.pnl(coin.netRealized))")
-                  .foregroundStyle(.secondary)
-              }.frame(maxWidth: .infinity, alignment: .leading)
+          if focus == .funds {
+            results(totals)
+          } else {
+            DisclosureGroup("本场逐币累计 · 含当前毛浮动，按成交与账单核对") {
+              ForEach(totals) { coin in
+                VStack(alignment: .leading) {
+                  Text(coin.symbol + "  本场净盈亏 " + Style.pnl(coin.sessionNet) + " USDT").fontWeight(.medium)
+                  Text("已实现毛额 \(Style.pnl(coin.grossRealized))   交易费 \(Style.pnl(coin.actualFees))   资金费 \(Style.pnl(coin.actualFunding))   已实现净额 \(Style.pnl(coin.netRealized))")
+                    .foregroundStyle(.secondary)
+                }.frame(maxWidth: .infinity, alignment: .leading)
+              }
             }
           }
         }
@@ -373,7 +442,8 @@
     {
       let events = data.events.filter { $0.matches(replay.search) }
       let trading = replay.section == 0
-      let title = trading ? "交易决策时间线" : "会话时间线"
+      let selectedTitle = replay.trace == nil ? (replay.kind?.title ?? "会话时间线") : "关联决策与回执"
+      let title = trading ? "交易决策时间线" : selectedTitle
       let caption = trading ? "按北京时间落账从新到旧。模型目标、委托状态与逐笔成交分别显示。展开扫描可核对落选币种。" : "按落账顺序从新到旧。展开记录可核对编号、时间及费用。"
       return Panel(title, caption) {
         if let id = replay.trace {
@@ -384,7 +454,7 @@
           }
         }
         HStack {
-          if !trading {
+          if !trading && focus != .executions && replay.trace == nil {
             Menu(replay.kind?.title ?? "全部事件") {
               Button("全部事件") {
                 replay.kind = nil
