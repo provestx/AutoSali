@@ -225,13 +225,14 @@
               .accessibilityHint(row.label)
           }
         }.frame(minHeight: 26)
-        StrategyConditions(rule: row.rule)
         if row.rule.intent {
           Text(row.rule.thresholds).font(.callout)
           if let first = row.rule.validFromMs, let until = row.rule.validUntilMs {
             Text("北京 " + DemoSessionStatus.beijingTime(first) + " 至 " + DemoSessionStatus.beijingTime(until))
               .font(.caption).foregroundStyle(.secondary)
           }
+        } else {
+          StrategyConditions(rule: row.rule)
         }
         Text(row.rule.scope).font(.caption).foregroundStyle(.secondary)
         DisclosureGroup("来源与校验") {

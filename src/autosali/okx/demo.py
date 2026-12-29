@@ -986,9 +986,9 @@ class DemoAPI:
         return sorted(found.values(), key=lambda r: (int(r["ts"]), r["fundingId"]))
 
     def _risk_slots(self):
-        if self._fifteen:
-            return self._fifteen.seats
-        return self._strategy.risk_slots if self._strategy else 1
+        if self._strategy:
+            return self._strategy.risk_slots
+        return self._fifteen.seats if self._fifteen else 1
 
     def _check_entry(self, body: dict, *, deadline=None):
         """发出新增委托前复核当前合约和账户，不改动任何交易所设置。"""

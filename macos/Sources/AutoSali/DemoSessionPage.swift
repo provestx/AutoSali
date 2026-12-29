@@ -508,7 +508,8 @@
         HStack(spacing: 10) {
           Text(status?.title ?? "等待后台核实").font(.title2.weight(.semibold))
           if status?.horizonSeconds == 900 {
-            Tag(name: "BTC 原生 · 15 分钟", tint: Style.violet)
+            Tag(name: "ProvMO · 15 分钟", tint: Style.violet)
+            if let plan = status?.intentPolicy { Tag(name: plan.allocation) }
           } else if status?.threeMinute == true {
             Tag(name: "ProvMO 0.1 · 180 秒", tint: Style.violet)
             Tag(name: status?.strategy?.allocation ?? "内置组合 · 55/45")
