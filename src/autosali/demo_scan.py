@@ -266,6 +266,7 @@ def point(row):
         "lastZeroAt",
         "sizeReason",
         "plannedQty",
+        "entryCheck",
         "shadowLongBps",
         "shadowShortBps",
         "shadowFlatBps",

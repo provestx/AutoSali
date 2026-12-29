@@ -360,7 +360,7 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
   }
   private let orders: [Report]?
   private struct Report: Decodable, Equatable, Sendable {
-    let instId, state, side, sz, accFillSz: String?
+    let instId, state, side, sz, accFillSz, entryCheck: String?
     let reduceOnly: Bool?
     let at: Int?
   }
@@ -374,6 +374,10 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
     let states = ["intent": "已登记", "accepted": "已受理", "filled": "已成交", "live": "挂单中",
                   "canceled": "已撤余单", "mmp_canceled": "保护撤单", "partially_filled": "部分成交",
                   "unknown": "结果未知", "rejected": "已拒绝"]
+    if order.state == "rejected", let code = order.entryCheck,
+      let message = RunDiagnostic.entryChecks[code] {
+      return "最近意图 " + Self.beijingTime(stamp) + " · " + symbol + " · 未发送 · " + message
+    }
     let result = states[order.state ?? ""] ?? "待核实"
     let filled = ["filled","partially_filled","canceled","mmp_canceled"].contains(order.state ?? "")
       ? " · 累计成交 \(qty)/\(size) 张" : " · 委托 \(size) 张"
@@ -390,10 +394,13 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
     public let side, probabilityUp, expectedReturnBps: String?
     public let reused: Bool?
     public let featureSha256: String?
-    public let gapReason, sizeReason, plannedQty: String?
+    public let gapReason, sizeReason, plannedQty, entryCheck: String?
     public let zeroMinutes, lastZeroAt: Int?
     public let modelDomain, reason: String?
     public var explanation: String? {
+      if let entryCheck, let message = RunDiagnostic.entryChecks[entryCheck] {
+        return "未发送 · " + message
+      }
       if gapReason == "zero_volume", let zeroMinutes, (1...31).contains(zeroMinutes),
         let lastZeroAt, lastZeroAt > 0, lastZeroAt <= assessedAt {
         let source = featureSha256 == nil ? "模拟行情" : "匿名公开行情"

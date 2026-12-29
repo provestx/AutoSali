@@ -10,6 +10,7 @@ from .demo_session_receipts import RECEIPT_CHECKS
 from .okx.account import ACCOUNT_CHECKS
 from .okx.bills import BILL_CHECKS, SUBTYPES, TYPES
 from .okx.demo import DemoError
+from .okx.entry_checks import CHECKS as ENTRY_CHECKS
 from .okx.wire import Endpoint, Rejected
 
 CLOCK_FIELDS = ("faultRttMs", "faultOffsetMs", "faultSampleAgeMs")
@@ -26,6 +27,7 @@ CHECKS = (
         "clock_jump": "本机时钟发生跳变",
         "clock_auth": "交易所拒绝请求时间戳",
     }
+    | ENTRY_CHECKS
     | ACCOUNT_CHECKS
     | BILL_CHECKS
     | RECEIPT_CHECKS

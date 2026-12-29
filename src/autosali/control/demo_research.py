@@ -10,6 +10,7 @@ from autosali import demo_scan as market
 from autosali import demo_three as three
 from autosali import demo_three_strategy as exploration
 from autosali.market import DAY, HOUR
+from autosali.okx.entry_checks import unsent
 from autosali.okx.wire import Rejected, check_symbol, number, objects
 from autosali.updates import unified
 
@@ -447,6 +448,8 @@ def record(conn, key, at, row, cutoff, through=None):
         event["tradeAction"] = action(row)[0]
         if kind == "order":
             event["submittedAt"] = time_ms(row.get("submittedAt"))
+            if check := unsent(row):
+                event["entryCheck"] = check
         elif type(row.get("reduceOnly")) is bool:
             event["reduceOnly"] = row["reduceOnly"]
     if row.get("unifiedBuild") == unified.BUILD and row.get("unifiedSha256") == unified.PACKAGE:

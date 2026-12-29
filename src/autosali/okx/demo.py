@@ -18,7 +18,7 @@ from uuid import uuid4
 import httpx
 
 from . import demo_fields as fields
-from . import protection_history
+from . import entry_checks, protection_history
 from .account import ALGO_TYPES, AccountCheck, funds, overview, usdt_detail, verify_config
 from .bills import BillCheck, breakdown
 from .contracts import identifier, order_shape
@@ -58,6 +58,16 @@ class DemoError(Rejected):
         self.code = code
         self.unknown = unknown
         self.evidence: Evidence | None = None
+
+
+class EntryCheck(DemoError):
+    """仅在传输前由本机明确判定，不能用错误正文或 HTTP 200 判断。"""
+
+    def __init__(self, check):
+        super().__init__("validation", entry_checks.CHECKS[check])
+        self.diagnostic = check
+        # 预算/截止时刻等本地判定不能借用最后一个成功读取的保护单请求。
+        self.demo_trace = ("LOCAL", uuid4().hex, None)
 
 
 @dataclass(repr=False)
@@ -964,7 +974,7 @@ class DemoAPI:
         approval, self._approved_entry = self._approved_entry, None
         if deadline is not None:
             if not approval or approval[0] != body or deadline != approval[4]:
-                raise Rejected("实验报文与已核验风险意图不一致")
+                raise EntryCheck("entry_intent")
             self._identity()
             balance = funds(self.balance(), self._reader.server_ms())
             if len(approval) == 5 and (
@@ -983,7 +993,7 @@ class DemoAPI:
         result = intersection(public, account, set(banned_at(at) | quarantined(at)))
         product = result.products.get(symbol)
         if product is None:
-            raise Rejected("模拟专户和公开合约资格不符或存在下架风险")
+            raise EntryCheck("entry_catalog")
         leverage = single(self._reader.get(Endpoint.LEVERAGE, instId=symbol, mgnMode="isolated"))
         if (
             leverage.get("instId") != symbol
@@ -991,7 +1001,7 @@ class DemoAPI:
             or leverage.get("mgnMode") != "isolated"
             or not 1 <= number(leverage.get("lever"), positive=True) <= product.max_leverage
         ):
-            raise Rejected("无法核实模拟专户逐仓净持仓杠杆")
+            raise EntryCheck("entry_leverage")
         size = Decimal(body["sz"])
         stop = Decimal(body["attachAlgoOrds"][0]["slTriggerPx"])
         if (
@@ -1000,45 +1010,63 @@ class DemoAPI:
             or stop % product.tick
             or Decimal(body["px"]) % product.tick
         ):
-            raise Rejected("模拟委托或止损与合约规格不符")
+            raise EntryCheck("entry_lot")
         if deadline is not None:
             if product != approval[1] or number(leverage["lever"], positive=True) != approval[2]:
-                raise Rejected("合约规格或逐仓杠杆已变化")
+                raise EntryCheck("entry_spec")
             if len(approval) == 7:
                 from .. import demo_portfolio as portfolio
                 from ..demo_session_orders import Account
 
                 # 临近提交重取全账户。原仓数量、身份、保护、可用和组合预算必须同时成立。
                 held, extra = approval[5:]
-                fresh = Account.read(self, self._reader.server_ms, self._source)
+                try:
+                    fresh = Account.read(self, self._reader.server_ms, self._source)
+                except (DemoError, AccountCheck):
+                    raise
+                except Rejected:
+                    raise EntryCheck("held_snapshot") from None
                 limit = self._strategy.positions if self._strategy else portfolio.MAX_COINS
-                other = portfolio.validate(
-                    fresh, held, self._reader.server_ms(), limit=limit, strategy=self._strategy
-                )
+                try:
+                    other = portfolio.validate(
+                        fresh, held, self._reader.server_ms(), limit=limit, strategy=self._strategy
+                    )
+                except portfolio.PortfolioCheck as exc:
+                    code = "held_" + exc.code
+                    raise EntryCheck(
+                        code if code in entry_checks.CHECKS else "held_inventory"
+                    ) from None
+                except (DemoError, AccountCheck):
+                    raise
+                except Rejected:
+                    raise EntryCheck("held_inventory") from None
                 if symbol in held or len(held) >= limit:
-                    raise Rejected(portfolio.NO_CAPACITY)
+                    raise EntryCheck("held_seat_cap")
                 from ..demo_experiment_risk import FULL, max_size
 
                 cash = self._target_percent == FULL
-                if cash:
-                    if size > max_size(single(raw_public), single(raw_account)):
-                        raise Rejected(portfolio.NO_CAPACITY)
-                elif self._target_percent:
+                if self._target_percent and size > max_size(
+                    single(raw_public), single(raw_account)
+                ):
+                    raise EntryCheck("entry_exchange")
+                if not cash and self._target_percent:
                     target = fresh.balance.equity * self._target_percent / 100
-                    if (
-                        size > max_size(single(raw_public), single(raw_account))
-                        or extra.notional * limit > target
-                        or other.notional + extra.notional > target
-                    ):
-                        raise Rejected(portfolio.NO_CAPACITY)
-                portfolio.budget(
-                    fresh.balance,
-                    other,
-                    extra,
-                    slots=limit if cash else self._risk_slots(),
-                    cash=cash,
-                    settled=portfolio.settled_margin(fresh, held) if cash else Decimal(0),
-                )
+                    if extra.notional * limit > target or other.notional + extra.notional > target:
+                        raise EntryCheck("entry_target")
+                try:
+                    portfolio.budget(
+                        fresh.balance,
+                        other,
+                        extra,
+                        slots=limit if cash else self._risk_slots(),
+                        cash=cash,
+                        settled=portfolio.settled_margin(fresh, held) if cash else Decimal(0),
+                    )
+                except portfolio.PortfolioCheck as exc:
+                    code = "entry_" + (exc.constraint or exc.code)
+                    raise EntryCheck(
+                        code if code in entry_checks.SKIP else "held_inventory"
+                    ) from None
                 return
             symbol = None  # Daily 仍只允许全账户空仓。
         if net_positions(self.positions(symbol)) or self.open_orders(symbol) or self.stops(symbol):
@@ -1230,7 +1258,7 @@ class DemoAPI:
                 raise DemoError("paused", "正在收尾，禁止新增或撤单")
             sent_at = self._reader.server_ms()
             if deadline is not None and sent_at >= deadline:
-                raise DemoError("validation", "报价或确认已过期，未发送委托")
+                raise EntryCheck("entry_expired")
             if not self._running or not self._verified or self._write_hold:
                 raise DemoError("paused", "请先手动启动已验证的模拟会话")
             if cancel:
