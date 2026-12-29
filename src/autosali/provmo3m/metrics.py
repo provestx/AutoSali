@@ -215,6 +215,8 @@ def count_grids(grids):
         if status == "mature":
             counts["completePairs"] += 1
             complete.add(t)
+            if pred.get("shadow02"):
+                counts["challengerPairs"] += 1
         if (
             candidate
             and candidate["status"] == "ready"
@@ -238,7 +240,7 @@ def count_grids(grids):
         "completeTargets": len(complete),
         "pairedInputs": counts["pairedInputs"],
         "pairedMature": counts["pairedMature"],
-        "challengerPairs": 0,
+        "challengerPairs": counts["challengerPairs"],
         "reasons": dict(reasons),
         "latencyMs": {
             k: quantiles(delays[k])
@@ -367,8 +369,11 @@ def summary(rows, start, cutoff):
         state = states.get(sid, "outside_grid")
         group = strict if state == "on_time" and spec == GRID else diagnostics
         group.append((samples[sid], pred, label, state))
+    shadow_pairs = [(p, y) for _, p, y, _ in strict if p.get("shadow02")]
+    covered = coverage(samples, labels, start, cutoff)
+    covered[SWAPS[0]]["challengerPairs"] = len(shadow_pairs)
     return {
-        "coverage": coverage(samples, labels, start, cutoff),
+        "coverage": covered,
         "clockAudit": audit,
         "pendingLabels": sum(
             l["status"] == "pending" and sid in samples for (sid, _), l in labels.items()
@@ -376,6 +381,8 @@ def summary(rows, start, cutoff):
         "metrics": grouped(strict),
         "diagnosticMetrics": grouped(diagnostics),
         "comparison": "55/45 + same-direction >10bp, flat otherwise, 10bp once per round trip, no compounding; shadow only",
-        "pairing": "same sampleId, input, source and labelSpec; A only",
+        "pairing": "same BTC target and cutoff; A with nested 0.2 shadow"
+        if shadow_pairs
+        else "same sampleId, input, source and labelSpec; A only",
         "eligibility": "not_assessed",
     }

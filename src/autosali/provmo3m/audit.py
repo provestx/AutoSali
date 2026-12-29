@@ -71,7 +71,7 @@ def validate_candidate(market, s, row):
     check(
         row["modelId"] == "F15"
         and row["inputVersion"] == CANDIDATE
-        and row["inferencePerformed"] is False
+        and type(row["inferencePerformed"]) is bool
         and set(row["legs"]) == set(SWAPS)
     )
     if row["status"] == "ready":
@@ -208,6 +208,54 @@ def validate(market, s, events, labels, *, partial):
         )
         return
     validate_prediction(s, plan, pred, events.get("seal"))
+    if "shadow02" in pred:
+        from ..updates.simulation import PACKAGE, WEIGHTS
+
+        shadow = pred["shadow02"]
+        full = shadow["modelId"] == "F15-C4"
+        candidate = events.get("candidate_input")
+        check(
+            s["instId"] == SWAPS[0]
+            and pred["trigger"] == "grid"
+            and shadow["modelId"] in ("F15-R", "F15-C4")
+            and shadow["modelVersion"] == "0.2"
+            and shadow["weightsSha256"] == WEIGHTS
+            and shadow["packageSha256"] == PACKAGE
+            and shadow["executionEnabled"] is shadow["signalQualified"] is False
+            and shadow["horizonSec"] == 180
+            and s["cutoffMs"]
+            <= pred["generatedAtMs"]
+            <= shadow["generatedAtMs"]
+            <= pred["writtenAtMs"]
+            and shadow["generatedAtMs"] < s["scheduledAtMs"]
+            and shadow["referencePUp"] == pred["pUp"]
+            and 0 <= shadow["pUp"] <= 1
+            and shadow["rawUp"] is (shadow["pUp"] >= 0.5)
+            and type(shadow["independentUp"]) is bool
+            and all(
+                type(shadow[k]) is int and abs(shadow[k]) <= 10
+                for k in ("balanceBefore", "balanceAfter")
+            )
+            and shadow["balanceAfter"] - shadow["balanceBefore"]
+            == int(shadow["independentUp"]) - int(pred["pUp"] >= 0.5)
+        )
+        if full:
+            check(
+                candidate
+                and candidate["status"] == "ready"
+                and candidate["inferencePerformed"]
+                and shadow["candidateInputSha256"] == candidate["inputSha256"]
+            )
+        else:
+            check(
+                shadow["independentUp"] is (pred["pUp"] >= 0.5)
+                and "candidateInputSha256" not in shadow
+                and candidate
+                and candidate["status"] == "unavailable"
+                and not candidate["inferencePerformed"]
+            )
+    elif "candidate_input" in events:
+        check(not events["candidate_input"]["inferencePerformed"])
     previous = {}
     for label in labels:
         spec = label["labelSpec"]

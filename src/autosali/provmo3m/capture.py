@@ -14,7 +14,7 @@ from websockets.exceptions import WebSocketException
 from .. import demo_three as three
 from ..okx.wire import ORIGIN, number, timestamp
 from ..okx.ws import DirectConnection
-from ..updates import unified
+from ..updates import simulation, unified
 from . import MINUTE, NS, PRODUCTS, PUBLIC, SWAPS, clocks, now
 from .bridge import Bridge, select
 from .evidence import Books, uid
@@ -262,6 +262,15 @@ class Recorder:
 
     def collect(self, db):
         tape = Tape(db, self.books, self.model, mode=self.mode)
+        with db:
+            try:
+                task = simulation.active(self.home)
+                if task is not None:
+                    if task["models"]["A"] != self.model:
+                        raise ValueError
+                    tape.shadow = task
+            except (OSError, ValueError):
+                tape.health("simulation_package_rejected")
         bridge = Bridge(tape)
         last = db.execute("SELECT max(at) FROM event").fetchone()[0]
         with db:
