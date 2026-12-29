@@ -118,12 +118,12 @@ def audit(p, generated, reference, receipt):
 
 
 class Run:
-    def __init__(self, deployment, policy, seats, at, *, mode=None, target_percent=0):
+    def __init__(self, deployment, policy, seats, at, *, mode=None, target_percent=0, home=None):
         self.settings = options(mode, target_percent)
         self.mode = mode
         self.deployment = deployment
         self.snapshot = Snapshot(deployment.capability, policy, seats)
-        self.market = Market()
+        self.market = Market(home)
         self.next = self.snapshot.capability.grid.next(at)
         self.round = None
         self.registered = {}
@@ -273,7 +273,11 @@ class Run:
             fifteenSkipped=market.total - len(rows),
         )
         if not rows:
-            views["experimentStatus"] = "本格无按时完整的目标输入或预测，保留已有保护。"
+            views["experimentStatus"] = (
+                "本格预热未完成，下轮继续补齐历史。已有保护保持不变。"
+                if views.get("fifteenDeferred")
+                else "本格无按时完整的目标输入或预测，保留已有保护。"
+            )
             return
         due = session._state.get("fifteenDue", [])
         labels = [
@@ -433,6 +437,9 @@ class Run:
                 fifteenEligible=0,
                 fifteenReady=0,
                 fifteenLoaded=0,
+                fifteenWarm=0,
+                fifteenReused=0,
+                fifteenDeferred=0,
                 fifteenFailed=0,
                 fifteenPredicted=0,
                 fifteenSkipped=0,
@@ -472,13 +479,20 @@ class Run:
         if market.target != t:
             return
         names = set(market.candidates)
-        loaded = market.loaded.copy() & names
         failed = market.failed.copy().keys() & names
         ready = (market.ready.copy().keys() & names) - failed
+        warm = (market.warm.copy() & names) | ready
+        loaded = (market.loaded.copy() & names) | warm
+        deferred = set()
         if at >= t - 10000:
-            failed |= names - ready
+            # 预热未轮到或尚未补满，区别于已确认的缺数。迟到仍不参与本格。
+            deferred = names - warm - failed
+            failed |= names - ready - deferred
         view.update(
             fifteenLoaded=len(loaded),
+            fifteenWarm=len(warm),
+            fifteenReused=len(market.reused.copy() & loaded),
+            fifteenDeferred=len(deferred),
             fifteenReady=len(ready),
             fifteenFailed=len(failed),
             warmingFifteen=bool(names - ready - failed) and at < t - 10000,
@@ -496,6 +510,10 @@ class Run:
                 else "queued"
             )
             item = {"instId": name, "phase": phase}
+            if name in deferred:
+                item["deferred"] = True
+            elif name in warm and phase == "loading":
+                item["warm"] = True
             if name in decisions:
                 row = decisions[name]
                 item.update(

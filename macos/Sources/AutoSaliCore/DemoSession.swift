@@ -424,12 +424,16 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
   public let fifteenScanned, fifteenEligible, fifteenReady, fifteenPredicted, fifteenSkipped: Int?
   public let fifteenScannedAt, fifteenLoaded, fifteenFailed: Int?
   public let fifteenPreview: Bool?
+  public let fifteenWarm, fifteenReused, fifteenDeferred: Int?
   public let fifteenRows: [FifteenRow]?
   public struct FifteenRow: Decodable, Equatable, Identifiable, Sendable {
     public let instId, phase: String
+    public let warm, deferred: Bool?
     public let side, action, probabilityUp, expectedReturnBps: String?
     public var id: String { instId }
     public var label: String {
+      if deferred == true { return "下轮续读" }
+      if warm == true { return "等待末段" }
       switch action {
       case "enter": return side == "long" ? "做多候选" : "做空候选"
       case "exit": return "退出"
@@ -771,11 +775,17 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
       if let rows = fifteenRows {
         guard let count = fifteenScanned, let eligible = fifteenEligible, eligible <= count,
           count >= 0, eligible >= 0, rows.count <= min(256, eligible), Set(rows.map(\.instId)).count == rows.count,
-          [fifteenLoaded, fifteenReady, fifteenFailed, fifteenPredicted].compactMap({ $0 }).allSatisfy({ (0...eligible).contains($0) }),
+          [fifteenLoaded, fifteenReady, fifteenFailed, fifteenPredicted, fifteenWarm, fifteenReused, fifteenDeferred]
+            .compactMap({ $0 }).allSatisfy({ (0...eligible).contains($0) }),
+          (fifteenWarm ?? 0) <= (fifteenLoaded ?? eligible),
+          (fifteenReused ?? 0) <= (fifteenLoaded ?? eligible),
+          (fifteenDeferred ?? 0) <= eligible - (fifteenWarm ?? 0),
           fifteenPreview != true || (rows.isEmpty && eligible == 0)
         else { throw ClientError.mismatch }
         for row in rows {
           guard row.instId.range(of: #"\A[A-Z0-9]{1,32}-USDT-SWAP\z"#, options: .regularExpression) != nil,
+            row.warm != true || (row.phase == "loading" && row.deferred != true),
+            row.deferred != true || ["loading", "queued"].contains(row.phase),
             ["ready", "gap", "loading", "queued"].contains(row.phase) else { throw ClientError.mismatch }
           if let action = row.action {
             guard row.phase == "ready", ["enter", "hold", "exit", "skip"].contains(action),

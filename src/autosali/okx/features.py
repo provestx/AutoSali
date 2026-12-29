@@ -2,6 +2,7 @@
 
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from threading import Lock
 from uuid import uuid4
 
@@ -31,7 +32,16 @@ class Features:
         self.after = 0
         self.until = 0
 
-    def _get(self, route, params):
+    def public_client(self):
+        return httpx.Client(
+            transport=self.transport,
+            timeout=1.4,
+            trust_env=False,
+            follow_redirects=False,
+            limits=httpx.Limits(max_connections=BATCH, max_keepalive_connections=BATCH),
+        )
+
+    def _get(self, route, params, *, client=None):
         if route not in (wire.Endpoint.PUBLIC, wire.Endpoint.CANDLES):
             raise wire.Rejected("非匿名行情白名单")
         with self.lock:
@@ -42,10 +52,8 @@ class Features:
         status = None
         try:
             request = httpx.Request("GET", f"{wire.ORIGIN}/api/v5/{route.value}", params=params)
-            with httpx.Client(
-                transport=self.transport, timeout=1.4, trust_env=False, follow_redirects=False
-            ) as client:
-                reply = client.send(request)
+            with self.public_client() if client is None else nullcontext(client) as conn:
+                reply = conn.send(request)
             recv = time.time_ns(), time.monotonic_ns()
             status = reply.status_code
             if status == 429:
