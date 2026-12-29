@@ -1201,3 +1201,46 @@ def test_ambiguous_write_is_never_a_read_retry(exchange, code):
         with pytest.raises(DemoError):
             api.place(ENTRY)
         assert len(exchange.posts) == 1
+
+
+def test_protection_batches_signed_pages_and_partial_failure(exchange):
+    """批量只读不跳过翻页，不能把任何一类超时当成无保护。"""
+    from threading import Barrier
+
+    from autosali.okx.account import ALGO_TYPES
+
+    first = Barrier(4, timeout=3)
+    last = Barrier(len(ALGO_TYPES) - 4, timeout=3)
+    samples = []
+    fail = False
+
+    def read(req):
+        params = req.url.params
+        kind = params["ordType"]
+        assert params["limit"] == "100"
+        samples.append((kind, params.get("after")))
+        if "after" in params:
+            assert kind == ALGO_TYPES[0] and params["after"] == "101"
+            return response([{"algoId": "100", "instType": "SWAP", "instId": BTC}])
+        (first if kind in ALGO_TYPES[:4] else last).wait()
+        if fail and kind == ALGO_TYPES[-1]:
+            raise httpx.ReadTimeout("fixture")
+        return response(
+            [{"algoId": str(n), "instType": "SWAP", "instId": BTC} for n in range(200, 100, -1)]
+            if kind == ALGO_TYPES[0]
+            else []
+        )
+
+    exchange.data["trade/orders-algo-pending"] = read
+    with exchange.api() as api:
+        api.verify()
+        assert len(api.stops()) == 101
+        assert {k for k, _ in samples} == set(ALGO_TYPES) and len(samples) == len(ALGO_TYPES) + 1
+        fail = True
+        with pytest.raises(DemoError) as exc:
+            api.stops()
+        assert exc.value.kind == "timeout" and api._reader.algo_pages is None
+        exchange.data["trade/orders-algo-pending"] = []
+        api._reader._calls.clear()
+        assert api.stops() == []
+        assert not exchange.posts

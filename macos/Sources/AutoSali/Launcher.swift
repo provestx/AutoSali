@@ -41,6 +41,10 @@ import Foundation
           CommandMenu("运行") {
             Button("模拟盘会话") { model.page = .demoSession }.keyboardShortcut("1")
             Button("模拟盘观察") { model.page = .demoObserve }.keyboardShortcut("2")
+            Button("信号筛选") { model.page = .scanner }.keyboardShortcut("3")
+            Button("委托与成交") { model.page = .executions }.keyboardShortcut("4")
+            Button("持仓与收尾") { model.page = .safety }.keyboardShortcut("5")
+            Button("资金复盘") { model.page = .funds }.keyboardShortcut("6")
             Button("刷新状态") { Task { await model.refresh() } }.keyboardShortcut("r")
             Divider()
             Button("将窗口移到屏幕中央") { NSApp.mainWindow?.center() }

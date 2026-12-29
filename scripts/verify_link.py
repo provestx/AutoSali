@@ -48,6 +48,8 @@ def history(home):
 def observation(dsn, home, with_model):
     # 在一次性库中模拟资金。已导入的正式模型也只复算经摘要核验的历史样本。
     at = now_ms()
+    # 仅在临时库插入已闭合的两笔合成成交，核对专页跨事件追踪与分项费用。
+    decision = uuid4().hex
     events = [
         {"kind": "session", "state": "paused", "model": MODEL if with_model else None},
         {
@@ -61,6 +63,41 @@ def observation(dsn, home, with_model):
             "balanceAt": at,
         },
     ]
+    for n, side in enumerate(("buy", "sell")):
+        fields = {
+            "instId": "BTC-USDT-SWAP",
+            "side": side,
+            "clOrdId": f"local{n}",
+            "ordId": str(100 + n),
+            "decisionId": decision,
+        }
+        events.insert(
+            -1,
+            {
+                "kind": "order",
+                **fields,
+                "state": "filled",
+                "ordType": "ioc",
+                "reduceOnly": n == 1,
+                "sz": "1",
+                "accFillSz": "1",
+            },
+        )
+        events.insert(
+            -1,
+            {
+                "kind": "fill",
+                **fields,
+                "tradeId": str(900 + n),
+                "fillTime": str(at - 3000 + n),
+                "fillSz": "1",
+                "fillPx": "100",
+                "feeCcy": "USDT",
+                "fee": "-0.05",
+                "fillPnl": "0",
+            },
+        )
+    events.insert(-1, {"kind": "risk", "instId": "ETH-USDT-SWAP", "reason": "本币未通过复核。"})
     if with_model:
         history(home)
         decision = read_history(home)
@@ -90,7 +127,9 @@ def check_export(home, with_model):
     target = home / "fixture.jsonl"
     assert target.stat().st_mode & 0o777 == 0o600
     *events, manifest = [json.loads(line) for line in target.read_text().splitlines()]
-    assert manifest["kind"] == "manifest" and len(events) == 2 + int(with_model)
+    assert manifest["kind"] == "manifest" and len(events) == 7 + int(with_model)
+    assert sum(e["kind"] == "fill" for e in events) == 2
+    assert all(e.get("clOrdId") not in {"local0", "local1"} for e in events)
     for item in [*events, manifest]:
         assert item["independent"] is False and item["a13Eligible"] is False
         assert item["source"] == "fixture"

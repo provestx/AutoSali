@@ -54,8 +54,11 @@
     var body: some View {
       VStack(alignment: .leading, spacing: 16) {
         session
-        if status?.reviewRequired == true {
+        if status?.reviewRequired == true, status?.state != .ended {
           Label("新增已锁定。请复核原委托和余仓，空仓后重新确认。", systemImage: "lock.fill").foregroundStyle(Style.loss)
+        }
+        if let status, status.finishing == true || status.resumeExits == true || status.pending == true {
+          Button("逐币查看持仓、保护与收尾进度") { model.page = .safety }.buttonStyle(.link)
         }
         if let status, let report = status.fault { diagnostic(report, status: status) }
         if action == .three || status?.threeMinute == true {

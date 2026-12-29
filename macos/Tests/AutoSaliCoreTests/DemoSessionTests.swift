@@ -451,7 +451,35 @@ extension DemoSessionTests {
     values["threePoints"] = [alt]
     values["orders"] = [["instId":"SOL-USDT-SWAP", "at":time, "state":"filled",
       "reduceOnly":true,"side":"buy","accFillSz":"1","sz":"1"]]
+    var expanded = values
+    var long = alt
+    long["instId"] = "XRP-USDT-SWAP"
+    long["side"] = "long"
+    long["probabilityUp"] = "0.60"
+    long["expectedReturnBps"] = "0.2"
+    var previous = alt
+    previous["instId"] = "OP-USDT-SWAP"
+    previous["reused"] = true
+    let missing: [String: Any] = ["instId":"DOT-USDT-SWAP", "modelDomain":"unverified_extrapolation",
+      "assessedAt":time, "nextAt": time+180000, "gapReason":"unconfirmed"]
+    expanded["scanRows"] = [alt, long, previous, missing]
+    expanded["scanQueued"] = ["BTC-USDT-SWAP"]
+    expanded["scanWaiting"] = ["XRP-USDT-SWAP"]
+    let workspace = try status(expanded)
+    XCTAssertEqual(workspace.filteredSignals(.all).count, 4)
+    XCTAssertEqual(workspace.filteredSignals(.long, search: " xrp ").count, 1)
+    XCTAssertEqual(workspace.filteredSignals(.short).count, 1)
+    XCTAssertEqual(workspace.filteredSignals(.flat).count, 0)
+    XCTAssertEqual(workspace.filteredSignals(.gap).first?.instId, "DOT-USDT-SWAP")
+    XCTAssertEqual(workspace.filteredSignals(.reused).first?.instId, "OP-USDT-SWAP")
+    XCTAssertEqual(workspace.scanQueueLabel, "待扫描")
+    expanded["scanQueued"] = ["SOL-USDT-SWAP"]
+    XCTAssertThrowsError(try status(expanded))
+    expanded["scanQueued"] = ["BTC-USDT-SWAP"]
+    expanded["scanRows"] = [alt, alt]
+    XCTAssertThrowsError(try status(expanded))
     let scanView = try status(values)
+    XCTAssertEqual(scanView.filteredSignals(.short).count, 1)
     XCTAssertEqual(scanView.threeScan?.gaps, 1)
     XCTAssertTrue(scanView.threeScan?.progress.contains("待扫描 25") == true)
     XCTAssertTrue(scanView.threePoints?.first?.signal.contains("未验证外推 做空") == true)
@@ -552,6 +580,17 @@ extension DemoSessionTests {
     XCTAssertEqual(paused.portfolio?.items.last?.direction, "short")
     XCTAssertTrue(paused.portfolio?.items.first?.receipt?.contains("成交 1/2") == true)
     var controls = DemoSessionControls()
+    var shortcut = DemoSessionControls()
+    shortcut.receive(paused, at: time)
+    shortcut.prepareExits(at: time + 20000)
+    XCTAssertNil(shortcut.confirming)
+    shortcut.prepareExits(at: time)
+    let prompt = try XCTUnwrap(shortcut.confirming)
+    XCTAssertTrue(prompt.exitsOnly)
+    let exit = try XCTUnwrap(shortcut.confirm(prompt, at: time, modelReady: false))
+    let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: exit.encode(revision: paused.revision)) as? [String: Any])
+    XCTAssertEqual(payload["finishNow"] as? Bool, true)
+    XCTAssertNil(shortcut.confirm(prompt, at: time, modelReady: false))
     controls.receive(paused, at: time)
     controls.mode = .three
     controls.prepare(.three, at: time, modelReady: false)
@@ -565,6 +604,9 @@ extension DemoSessionTests {
     var activeFinish = values
     activeFinish["resumeExits"] = false
     activeFinish["state"] = "running"
+    shortcut.receive(try status(activeFinish), at: time)
+    shortcut.prepareExits(at: time)
+    XCTAssertNil(shortcut.confirming)
     controls.receive(try status(activeFinish), at: time)
     controls.prepare(.end, at: time, modelReady: false)
     let finish = try XCTUnwrap(controls.confirm(try XCTUnwrap(controls.confirming), at: time, modelReady: false))
