@@ -82,13 +82,8 @@
         }
         if let status, let account = status.account, status.verified, status.source == .official {
           DemoHome(status: status, account: account).equatable()
-          if status.threeMinute == true {
-            DemoEquity(status: status).equatable().id(status.sessionId)
-          } else {
-            PairedColumns(minimum: 380) {
-              DemoEquity(status: status).equatable().id(status.sessionId)
-              DemoHoldings(status: status, account: account)
-            }
+          if status.threeMinute != true {
+            DemoHoldings(status: status, account: account)
           }
         }
         if let status { audit(status).quietGroup() }

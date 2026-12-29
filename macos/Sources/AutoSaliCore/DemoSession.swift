@@ -1223,6 +1223,7 @@ extension DemoSessionStatus {
     public let id: Int
     public let date: Date
     public let value: Double
+    public let equity: String
     public let segment: Int
   }
   public var trend: [TrendPoint] {
@@ -1236,7 +1237,7 @@ extension DemoSessionStatus {
       }
       if let prior, point.at - prior >= 20_000 { segment += 1 }
       prior = point.at
-      return TrendPoint(id: point.at, date: point.date, value: value, segment: segment)
+      return TrendPoint(id: point.at, date: point.date, value: value, equity: point.equity, segment: segment)
     }
   }
 }

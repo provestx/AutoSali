@@ -98,6 +98,32 @@ def test_home_dashboard_bound_to_verified_account(source):
     assert 'DisclosureGroup("资金明细与时间记录")' in page
     assert home.count(".fundCard()") == 4 and not re.search(r"@State\b", home)
     assert "ViewThatFits" in home and "GridRow" in home and "TimelineView" in home
+    chart = (app / "DemoEquity.swift").read_text()
+    assert (
+        home.index("metrics(columns: 4)")
+        < home.index("DemoEquity(status:")
+        < home.index("PortfolioPanel(book:")
+    )
+    assert "DemoEquity(" not in page and home.count("DemoEquity(") == 1
+    assert "DemoAssets" not in home and not (app / "DemoAssets.swift").exists()
+    assert "DemoEquityPeriod.allCases" in chart and ".chartXSelection" in chart
+    assert "Client().demoEquity(query)" in chart and "回到最新" in chart
+    assert "DemoHoldings(status: status, account: account)" in page
+    details = home.index('DisclosureGroup("预算、逐币测算与最近委托", isExpanded: $showDetails)')
+    assert "private var showDetails = false" in home
+    assert (
+        home.index('budget("兜底风险"') < details
+        and home.index("book.verificationMessage") < details
+    )
+    for item in (
+        "status.targetSummary",
+        "book.cashDetail",
+        "status.utilization",
+        "item.sizing",
+        "item.capsSummary",
+        "status.recentOrder",
+    ):
+        assert home.index(item) > details
     for name in ("portfolio", "scan", "candidates"):
         assert f"demo.{name}" in home
 
