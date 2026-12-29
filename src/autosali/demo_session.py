@@ -2224,7 +2224,10 @@ class DemoSession:
                 and previous.get("instId") == leg
                 and previous.get("faultStage") == "protect"
                 and not previous.get("faultRecovered")
-                and previous["faultKind"] in fault.TRANSIENT | {"not_found"}
+                and (
+                    previous["faultKind"] in fault.TRANSIENT | {"not_found"}
+                    or (previous.get("faultCheck") or "").startswith("history_")
+                )
             ):
                 recovered = dict(previous, faultRecovered=self.timeline_ms())
                 self._view["fault"] = recovered
@@ -2841,9 +2844,14 @@ class DemoSession:
                             symbol + " · 正在核对原保护单及成交，暂缓新增。"
                         )
                         continue
-                self._fault(exc, "protect", pending=bool(leg.get("pending")))
-                # 局部未知时保留预占，不能据此推定空仓或重复执行。
-                self._leg_issue(symbol, "本币回执、余仓或保护待核实，禁止重发。")
+                row = self._fault(exc, "protect", pending=bool(leg.get("pending")))
+                # 只显示已登记的检查项，不透传响应或异常。
+                check = (row or {}).get("faultCheck") or ""
+                if check.startswith("history_"):
+                    reason = f"{symbol} · {fault.CHECKS[check]}，仅只读核对，不重发。"
+                else:
+                    reason = "本币回执、余仓或保护待核实，禁止重发。"
+                self._leg_issue(symbol, reason)
 
         # 核对的是本次调用之前的原号。新委托不能继承旧委托的证明或故障。
         for symbol, old in book.items():

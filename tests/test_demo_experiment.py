@@ -445,7 +445,9 @@ async def test_finder_export_run_through_fill_and_wind_down(
 
 
 @pytest.mark.postgres
-@pytest.mark.parametrize("wrong", ["none", "trigger", "order", "fill"])
+@pytest.mark.parametrize(
+    "wrong", ["none", "zero", "trigger", "order", "fill", "canceled", "failed"]
+)
 def test_only_verified_exchange_protection_can_settle(pg_db, clock, exchange, wrong):
     exchange.post = lambda req: fill(exchange, clock, json.loads(req.content))
     with closing(runtime.DemoSession(pg_db[0], KEYS)) as s:
@@ -466,7 +468,10 @@ def test_only_verified_exchange_protection_can_settle(pg_db, clock, exchange, wr
                 "trade/order-algo": [
                     dict(
                         before,
-                        state="effective",
+                        state={"canceled": "canceled", "failed": "order_failed"}.get(
+                            wrong, "effective"
+                        ),
+                        failCode="0" if wrong == "zero" else "",
                         actualSide="tp" if wrong == "trigger" else "sl",
                         triggerTime=stamp,
                         actualSz=size,
@@ -477,6 +482,7 @@ def test_only_verified_exchange_protection_can_settle(pg_db, clock, exchange, wr
                     dict(
                         exchange.data["trade/order"][0],
                         ordId="662",
+                        algoId="881",
                         side="sell",
                         ordType="market",
                         clOrdId="",
@@ -500,7 +506,7 @@ def test_only_verified_exchange_protection_can_settle(pg_db, clock, exchange, wr
         )
         view = s.tick()
         assert len(exchange.posts) == 1
-        if wrong == "none":
+        if wrong in ("none", "zero"):
             assert view["state"] == "ended" and view["fills"][0]["tradeId"] == "671"
         else:
             assert view["finishing"] and view["hasPosition"] and not view["verified"]

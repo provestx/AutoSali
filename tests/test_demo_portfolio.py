@@ -3835,3 +3835,82 @@ async def test_finder_algo_sample_explore(
             )
         )
         assert len(venues.posts) == len(venues.protection) == 3
+
+
+@pytest.mark.postgres
+def test_readonly_two_protections_after_restart(pg_db, venues, clock, tmp_path):
+    """收尾重启后只有验证连接，先隔离缺失子单，再由原单证明逐币结案。"""
+    venues.products = venues.products[:2]
+    with closing(DemoSession(pg_db[0], KEYS, home=tmp_path)) as sess:
+        sess.connect()
+        old = sess.three_minute(Event())
+        sess.tick()
+        sess.tick()
+        assert sess.finish()["finishStep"] == "position"
+    assert len(venues.posts) == len(venues.protection) == 2
+    clock[0] += three.STEP
+    stamp = str(clock[0])
+    stops, orders, fills = {}, {}, {}
+    for n, stop in enumerate(venues.protection.values(), 801):
+        oid = str(n)
+        symbol = stop["instId"]
+        stops[stop["algoClOrdId"]] = dict(
+            stop,
+            state="effective",
+            actualSide="sl",
+            actualSz=stop["sz"],
+            triggerTime=stamp,
+            ordIdList=[oid],
+            ordId=oid,
+            failCode="0",
+        )
+        orders[oid] = {
+            "instType": "SWAP",
+            "instId": symbol,
+            "tdMode": "isolated",
+            "posSide": "net",
+            "side": stop["side"],
+            "state": "filled",
+            "ordType": "market",
+            "reduceOnly": "true",
+            "ordId": oid,
+            "algoId": stop["algoId"],
+            "sz": stop["sz"],
+            "accFillSz": stop["sz"],
+            "uTime": stamp,
+        }
+        fills[oid] = [
+            {
+                "instType": "SWAP",
+                "instId": symbol,
+                "side": stop["side"],
+                "posSide": "net",
+                "ordId": oid,
+                "tradeId": oid,
+                "billId": oid,
+                "fillTime": stamp,
+                "fillPx": "100",
+                "feeCcy": "USDT",
+                "fee": "-0.001",
+                "fillSz": stop["sz"],
+            }
+        ]
+    venues.protection.clear()
+    venues.positions.clear()
+    hidden = {"802"}
+    venues.data["trade/order-algo"] = lambda r: response([stops[r.url.params["algoClOrdId"]]])
+    venues.data["trade/order"] = lambda r: response(
+        [] if r.url.params["ordId"] in hidden else [orders[r.url.params["ordId"]]]
+    )
+    venues.data["trade/fills"] = lambda r: response(fills.get(r.url.params.get("ordId"), []))
+    with closing(DemoSession(pg_db[0], KEYS, home=tmp_path)) as sess:
+        view = sess.connect()
+        assert view["finishing"] and view["sessionId"] == old["sessionId"]
+        assert view["fault"]["faultCheck"] == "history_order_missing"
+        assert not sess._binding.api._running and len(view["finishRemaining"]) == 1
+        hidden.clear()
+        view = sess.tick()
+        assert view["state"] == "ended" and not view["pending"] and not view["hasPosition"]
+        assert len(venues.posts) == 2
+        exits = [r for r in records(pg_db[0]) if r["kind"] == "fill" and r["ordId"] in orders]
+        assert sorted(r["ordId"] for r in exits) == ["801", "802"]
