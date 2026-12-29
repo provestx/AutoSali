@@ -116,6 +116,11 @@ sync_runtime() {
   verify_runtime || return 15
 }
 
+cleanup_runtime_stage() {
+  rm -f "$1"/{tool.whl,checked.whl,uv,sync.log,arch,lock}
+  rmdir "$1"
+}
+
 prepare_runtime() (
   local mode="$1" arch asset digest wheel stage cache versions origin fingerprint
   arch="$(uname -m)"
@@ -150,7 +155,8 @@ prepare_runtime() (
   fi
   wheel="${asset##*/}"
   stage="$(mktemp -d "$PWD/.tools/install.XXXXXXXX")"
-  trap 'rm -f "$stage"/{tool.whl,checked.whl,uv,sync.log,arch,lock}; rmdir "$stage"' EXIT
+  # macOS Bash 3.2 异常退出时可能已弹出局部变量。只绑定本次私有目录，避免误用外层同名变量。
+  trap "$(printf 'cleanup_runtime_stage %q' "$stage")" EXIT
   printf '启动阶段：核对本机组件缓存\n'
   prepare_wheel
   sync_runtime
