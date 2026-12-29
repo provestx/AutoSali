@@ -12,7 +12,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          ref: dd11f6f400222a022310737678fe4d07d8818497
+          ref: 11ea7ab5746c5bcba1e2b52d362a1d48a7b051ec
           persist-credentials: false
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
         with:
@@ -21,7 +21,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(uname -m)" = arm64
-          test "$(git rev-parse HEAD)" = dd11f6f400222a022310737678fe4d07d8818497
+          test "$(git rev-parse HEAD)" = 11ea7ab5746c5bcba1e2b52d362a1d48a7b051ec
           git fetch --no-tags --depth=1 https://github.com/provestx/AutoSali.git c99e83c56ed353ba075f008ff40514c76a4709e4
           git worktree add --detach "$RUNNER_TEMP/old" c99e83c56ed353ba075f008ff40514c76a4709e4
           export OLD_APP="$RUNNER_TEMP/old"
