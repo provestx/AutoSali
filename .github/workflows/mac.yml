@@ -1,4 +1,4 @@
-name: AutoSali 0.6.6 · Apple 芯片发布构建
+name: AutoSali 0.6.6 · Xcode 交叉构建 arm64
 on:
   push:
     branches: [ "publish/arm64-066" ]
@@ -7,7 +7,7 @@ permissions:
 jobs:
   mac:
     if: github.repository == 'provestx/AutoSali' && github.actor == 'provestx'
-    runs-on: macos-15
+    runs-on: macos-26-intel
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -17,11 +17,11 @@ jobs:
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
         with:
           python-version: '3.12'
-      - name: 仅用 0.6.5 原构建工具准备 0.6.6 发布，核实签名和版本
+      - name: 0.6.5 构建工具仅指定 arm64 目标，核实架构、签名和版本
         timeout-minutes: 12
         run: |
           set -euo pipefail
-          test "$(uname -m)" = arm64
+          xcodebuild -version
           test "$(git rev-parse HEAD)" = 3a55928f5d1de28ae4115fcfd7589f8dcfe6a714
           git fetch --no-tags --depth=1 https://github.com/provestx/AutoSali.git 2378c0b732136e59e336adfd18f2dda9ef22e4a5
           git worktree add --detach "$RUNNER_TEMP/old" 2378c0b732136e59e336adfd18f2dda9ef22e4a5
@@ -33,8 +33,20 @@ jobs:
           verify_build_inputs(Path(os.environ["OLD_APP"]), Path.cwd())
           PY
           cd macos
+          # SwiftPM 向 Apple 芯片交叉编译。图标仍由 Xcode 的原生工具生成。
+          swift() {
+            if [[ "$1" == "build" ]]; then
+              shift
+              /usr/bin/xcrun swift build --arch arm64 "$@"
+            else
+              /usr/bin/xcrun swift "$@"
+            fi
+          }
+          export -f swift
           /bin/bash "$OLD_APP/macos/Scripts/build-mac.sh" --prepare
           app=(.build/pack.*/AutoSali.app)
+          xcrun lipo -info "$app/Contents/MacOS/AutoSali"
+          test "$(xcrun lipo -archs "$app/Contents/MacOS/AutoSali")" = arm64
           codesign --verify --strict --verbose "$app"
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")" = 0.6.6
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app/Contents/Info.plist")" = 42
