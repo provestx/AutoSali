@@ -13,6 +13,25 @@ final class ComponentTests: XCTestCase {
     return try JSONDecoder().decode(RunStrategy.self, from: Data(raw.utf8))
   }
 
+  func testHorizonSummaryKeepsInputAndOutputOrder() throws {
+    func summary(_ fields: [String: Any]) throws -> String? {
+      var row: [String: Any] = [
+        "version": "9.0.0", "digest": digest, "commit": String(repeating: "a", count: 40),
+        "bytes": 128, "installed": false, "damaged": false, "legacy": false,
+        "horizons": [180, 86400], "lookbacks": [61, 25],
+        "inputs": [["收盘", "成交量"], ["收盘"]], "outputs": [["概率", "均值"], ["概率"]],
+      ]
+      row.merge(fields) { _, new in new }
+      let data = try JSONSerialization.data(withJSONObject: row)
+      return try JSONDecoder().decode(ModelCatalog.Row.self, from: data).horizonSummary
+    }
+    XCTAssertEqual(try summary([:]), "180 秒 · 取 61 根 · 收盘、成交量 → 概率、均值\n24 小时 · 取 25 根 · 收盘 → 概率")
+    XCTAssertNil(try summary(["lookbacks": [61]]))
+    XCTAssertNil(try summary(["inputs": NSNull()]))
+    XCTAssertNil(try summary(["outputs": [["概率"]]]))
+    XCTAssertTrue(try XCTUnwrap(summary(["horizons": [300, 180]])).hasPrefix("300 秒"))
+  }
+
   func testCanonicalBytesAndConfirmation() throws {
     let plan = try pick(fixture)
     let encoder = JSONEncoder()

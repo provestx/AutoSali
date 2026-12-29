@@ -11,6 +11,22 @@ public struct ModelCatalog: Decodable, Sendable {
     public let reason, runtime, minProtocol, beforeProtocol: String?
     public let inputs, outputs: [[String]]?
     public var id: String { digest }
+
+    /// 保留发布目录中的时效顺序。旧目录缺少输入输出时不推测模型能力。
+    public var horizonSummary: String? {
+      guard !horizons.isEmpty, let inputs, let outputs, let lookbacks,
+        lookbacks.count == horizons.count, inputs.count == horizons.count,
+        outputs.count == horizons.count
+      else { return nil }
+      var lines: [String] = []
+      for (i, seconds) in horizons.enumerated() {
+        let label = seconds == 86_400 ? "24 小时" : "\(seconds) 秒"
+        let features = inputs[i].joined(separator: "、")
+        let predictions = outputs[i].joined(separator: "、")
+        lines.append("\(label) · 取 \(lookbacks[i]) 根 · \(features) → \(predictions)")
+      }
+      return lines.joined(separator: "\n")
+    }
   }
   public let token, `protocol`: String
   public let revision: Int?

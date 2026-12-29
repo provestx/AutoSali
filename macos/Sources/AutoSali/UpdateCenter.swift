@@ -430,15 +430,10 @@
             Text("私有仓库 provestx/ProvMO · " + String(row.commit.prefix(12)))
             Text("SHA-256 " + row.digest)
             if let runtime = row.runtime, let lower = row.minProtocol, let upper = row.beforeProtocol {
-              Text("组件协议 ≥ " + lower + " 且 < " + upper + " · " + runtime)
+              Text(verbatim: "组件协议 ≥ \(lower) 且 < \(upper) · \(runtime)")
             }
-            if let inputs = row.inputs, let outputs = row.outputs, let lookbacks = row.lookbacks,
-              lookbacks.count == row.horizons.count,
-              inputs.count == row.horizons.count, outputs.count == row.horizons.count {
-              ForEach(row.horizons.indices, id: \.self) { i in
-                Text((row.horizons[i] == 180 ? "180 秒" : "24 小时")
-                  + " · 取 " + String(lookbacks[i]) + " 根 · " + inputs[i].joined(separator: "、") + " → " + outputs[i].joined(separator: "、"))
-              }
+            if let summary = row.horizonSummary {
+              Text(verbatim: summary)
             }
           }.textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
         }.font(.caption).foregroundStyle(.secondary)
