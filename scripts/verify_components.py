@@ -31,6 +31,7 @@ LEGACY = (
     ),
 )
 EXAMPLES = {
+    "28b11c78b7386b11c8d56d674adee19bbb1ca44d5d061667a6577a927d47e038",
     "fd63a3ccfeecf414af7765942a479710477df63c3cc13ceb7fb6f5dc2df23ed8",
     "371e114d9382a9a7f89ac5d674b3aa5a8a568ae14958d422dea453933f8872ff",
 }
@@ -137,7 +138,7 @@ def verify(args):
     return {
         "ok": True,
         "code": "OK",
-        "protocol": protocol.PROTOCOL,
+        "protocol": protocol.OBSERVATION_PROTOCOL if kind == "model" else protocol.PROTOCOL,
         "kind": kind,
         "revision": index["revision"],
         "entries": len(index["entries"]),

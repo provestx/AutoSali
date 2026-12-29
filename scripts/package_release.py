@@ -28,6 +28,8 @@ STANDALONE = {
 }
 DATA = {
     "docs/components-v1/component.schema.json",
+    "docs/components-v1/observation.schema.json",
+    "docs/components-v1/examples/observation.json",
     "docs/components-v1/examples/strategy.json",
     "docs/components-v1/examples/model.json",
     "macos/Scripts/DMGLauncher.m",
