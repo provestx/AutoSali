@@ -106,3 +106,23 @@ def test_reject_unsupported_duplicate_or_invalid_vector(tmp_path, error):
         obj["vectors"]["86400"]["expected"]["pUp"] = 1
     digest, _ = fixture(path, "model", [obj, obj] if error == "E_CATALOG" else [obj])
     cli("model", path, digest, "--initial", expected=error)
+
+
+def test_observation_example_is_verifiable_and_blocked_from_publication(tmp_path):
+    raw = (DOCS / "observation.schema.json").read_bytes()
+    assert sha(raw) == "831b6ca87614330b91f0fdc6823bd186dc64dc89377efb3c337d11a349653017"
+    assert (
+        decode(raw)["$id"]
+        == "urn:autosali:components:" + protocol.OBSERVATION_PROTOCOL + ":observations"
+    )
+    example = DOCS / "examples/observation.json"
+    path = tmp_path / "model"
+    out = subprocess.check_output(
+        [sys.executable, "-IB", "scripts/component_catalog.py", "model", path, example], text=True
+    )
+    digest = protocol.pin(out, "model")
+    report = cli("model", path, digest, "--initial")
+    assert report["protocol"] == "1.1.0" and not report["messageChecked"]
+    body = tmp_path / "commit.txt"
+    body.write_text(out)
+    cli("model", path, digest, "--initial", "--message-file", body, expected="E_EXAMPLE")

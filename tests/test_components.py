@@ -790,3 +790,25 @@ def test_parameters_survive_app_version_without_widening_legacy(tmp_path, monkey
     assert library.freeze(identity=FrozenStrategy(RULE, 2).identity, **lib.GATE).rule == RULE
     with pytest.raises(Rejected):
         library.execute(lib.action("install", state, CURRENT[1]))
+
+
+def multi_package(version="9.1.0", periods=(900, 180, 86400, 300, 1800), *, intercept=0):
+    """独立合成数据，声明集合和顺序均可变。"""
+    seed = package(version)
+    manifest = dict(
+        seed["manifest"],
+        schema="provmo.heads.v2",
+        minProtocol="1.1.0",
+        defaultHorizonSeconds=900,
+        heads=[],
+    )
+    obj = {"manifest": manifest, "weights": {}, "vectors": {}}
+    for seconds in periods:
+        source = 86400 if seconds == 86400 else 180
+        spec = copy.deepcopy(seed["manifest"]["heads"][int(source == 86400)])
+        manifest["heads"].append(dict(spec, horizonSeconds=seconds))
+        for k in ("weights", "vectors"):
+            obj[k][str(seconds)] = copy.deepcopy(seed[k][str(source)])
+    obj["weights"]["900"]["returnBps"][0] = intercept
+    obj["vectors"]["900"]["expected"]["returnBps"] += intercept
+    return obj

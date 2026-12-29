@@ -28,6 +28,9 @@ class Schedule:
     """进程启动时只登记下一个未来窗口。游标只前进，不追造关机期间的预测。"""
 
     def __init__(self, started):
+        from .observation import ObservationSchedule
+
+        self.observation = ObservationSchedule(started)
         self.started = started
         self.target = (started // STEP + 1) * STEP
 
@@ -35,6 +38,10 @@ class Schedule:
         return at >= self.target - LEAD
 
     def issue(self, tape, recorder, at):
+        self._legacy(tape, recorder, at)
+        self.observation.issue(tape, recorder, at)
+
+    def _legacy(self, tape, recorder, at):
         if not self.due(at):
             return
         t = self.target

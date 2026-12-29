@@ -6,6 +6,30 @@ import XCTest
 final class DemoSessionTests: XCTestCase {
   private let time = 1_800_000_000_000
 
+  func testFifteenRequiresFreshIndependentConsent() throws {
+    let revision = String(repeating:"d",count:32), digest = String(repeating:"a",count:64)
+    let funds: [String: Any] = ["source":"okx_demo","equity":"1000","available":"1000",
+      "upl":"0","openOrders":0,"stops":0,"positions":[]]
+    let value = try status(["account":funds,"lastAccountAt":time,"orderAccess":false,
+      "environment":"demo","sessionId":"fifteen","revision":revision,"pending":false,
+      "hasPosition":false,"threeContract":DemoSessionStatus.exploreContract,
+      "canFifteen":true,"canThree":false])
+    var controls = DemoSessionControls()
+    controls.receive(value, at: time)
+    controls.mode = .fifteen
+    XCTAssertFalse(controls.allows(.three, at:time, modelReady:true))
+    controls.deploymentDigest = digest
+    controls.prepare(.three,at:time,modelReady:false)
+    let first = try XCTUnwrap(controls.confirming)
+    let request = try XCTUnwrap(controls.confirm(first,at:time,modelReady:false))
+    let body = try JSONSerialization.jsonObject(with:request.encode(revision:revision)) as? [String:Any]
+    XCTAssertEqual(body?["op"] as? String,"demoFifteen")
+    XCTAssertEqual(body?["modelDigest"] as? String,digest)
+    XCTAssertEqual(body?["contract"] as? String,DemoSessionStatus.fifteenContract)
+    XCTAssertNil(body?["strategyId"])
+    XCTAssertNil(controls.confirm(first,at:time,modelReady:false))
+  }
+
   func testShanghaiDisplaysExactMillisecondsAndMarksMissingTimes() {
     XCTAssertEqual(DemoSessionStatus.eventTime(time + 123), "2027-01-15 16:00:00.123 北京时间")
     XCTAssertEqual(DemoSessionStatus.eventTime(time + 1), "2027-01-15 16:00:00.001 北京时间")

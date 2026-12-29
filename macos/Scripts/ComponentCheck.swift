@@ -47,6 +47,55 @@ import Foundation
       print("原双周期 0.1 → 签名主线无新目录 → 固定 0.2 已通过")
     }
 
+    if FileManager.default.fileExists(atPath: root.appendingPathComponent("historical").path) {
+      let marker = root.appendingPathComponent("revision")
+      try Data("replay".utf8).write(to: marker)
+      let before = try await send(status).state?.installedModel
+      let listing = try await send(UpdateRequest(op: "checkReplay", channel: .model))
+      guard var install = listing.state?.historical?.download, !install.confirmed
+      else { throw ClientError.mismatch }
+      install.confirmed = true
+      let cached = try await send(install)
+      guard let study = cached.state?.historical, study.verified == 8,
+        study.first == "2026-05", study.last == "2026-07", let request = study.replay(),
+        var back = study.revert, cached.state?.installedModel == before
+      else { throw ClientError.mismatch }
+      try Data("offline".utf8).write(to: marker)
+      guard try await send(request).state?.historical?.example?.decisionSource == "H-B-LGB-cost-W24"
+      else { throw ClientError.mismatch }
+      back.confirmed = true
+      let restored = try await send(back)
+      guard restored.state?.historical?.offer == nil, restored.state?.installedModel == before
+      else { throw ClientError.mismatch }
+      try Data("legacy".utf8).write(to: marker)
+      print("历史发布源 → 0.2.1 独立下载 → 8/8 → 断网复算与回退，原模型未变")
+    }
+
+    if FileManager.default.fileExists(atPath: root.appendingPathComponent("deployment").path) {
+      let marker = root.appendingPathComponent("revision")
+      try Data("deployment".utf8).write(to: marker)
+      let before = try await send(status).state?.installedModel
+      let listing = try await send(UpdateRequest(op: "checkDeployment", channel: .model))
+      guard var action = listing.state?.deployment?.installation, !action.confirmed
+      else { throw ClientError.mismatch }
+      action.confirmed = true
+      let installed = try await send(action)
+      guard let catalog = installed.state?.deployment, var back = catalog.removal,
+        let item = catalog.usable(at: 1798553700000), item.build == "0.2.1-simulation-r2",
+        item.digest == "da1a44dded156a531c9e6f7133a6d438c7d47f8a4f8f1ecfc03abc2bc07c6b98",
+        installed.state?.installedModel == before else { throw ClientError.mismatch }
+      try Data("offline".utf8).write(to: marker)
+      guard try await send(status).state?.deployment?.installed?.digest == item.digest
+      else { throw ClientError.mismatch }
+      back.confirmed = true
+      let restored = try await send(back)
+      guard restored.state?.deployment?.installed == nil, restored.state?.installedModel == before
+      else { throw ClientError.mismatch }
+      print("签名 r2 → 安装 → 断网重载 → 停用，旧版选择及会话未变")
+      try Data("legacy".utf8).write(to: marker)
+      if CommandLine.arguments.contains("--deployment-only") { return }
+    }
+
     var profiles = try await strategies.run(.check)
     for edition in [StrategyEdition.previous, .current] {
       guard let row = profiles.options(edition).first(where: { $0.rule.id == "balanced" })
@@ -87,6 +136,24 @@ import Foundation
       guard next.choice?.digest == row.digest else { throw ClientError.mismatch }
       print("第 \(index + 1) 轮核验通过 · 模型 \(versions.0) · 策略 \(versions.1)")
     }
+    for (rev, version) in [("3", "9.1.0"), ("4", "9.1.1")] {
+      try Data(rev.utf8).write(to: root.appendingPathComponent("revision"))
+      guard let catalog = try await send(check).state?.components else { throw ClientError.mismatch }
+      let saved = try await choose(catalog, version, "installComponent")
+      let selected = try await choose(saved, version, "selectComponent")
+      guard selected.current?.observation == 900,
+        selected.changingObservation(to: 300) == nil,
+        selected.changingObservation(to: 1800) == nil else { throw ClientError.mismatch }
+      if rev == "3" {
+        guard var request = selected.changingObservation(to: 180), !request.confirmed
+        else { throw ClientError.mismatch }
+        request.confirmed = true
+        guard let changed = try await send(request).state?.components,
+          changed.current?.observation == 180, changed.previous == selected.previous
+        else { throw ClientError.mismatch }
+      } else if selected.changingObservation(to: 180) != nil { throw ClientError.mismatch }
+      print("同一客户端装入合成模型 \(version)，900 秒观察能力已核验")
+    }
     try Data("offline".utf8).write(to: root.appendingPathComponent("revision"))
     guard let installed = try await send(status).state?.components,
       let original = try await strategies.run(.status).options(version: "8.7.1").first
@@ -102,7 +169,9 @@ import Foundation
       guard legacy.choice?.rule.edition == edition else { throw ClientError.mismatch }
     }
     print("断网切回策略 0.4 和 0.3 通过")
-    let prior = try await choose(installed, "8.2.1", "rollbackComponent")
+    let restored = try await choose(installed, "9.1.0", "rollbackComponent")
+    guard restored.current?.observation == 180 else { throw ClientError.mismatch }
+    let prior = try await choose(restored, "8.2.1", "selectComponent")
     if CommandLine.arguments.contains("--legacy") {
       let simulation = try await choose(prior, "0.2", "selectComponent")
       _ = try await choose(simulation, "0.1", "selectComponent")

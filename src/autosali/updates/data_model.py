@@ -3,15 +3,19 @@
 import itertools
 import math
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from .components import fields, number
 from .payload import require
 
 SCHEMA = "provmo.heads.v1"
+FLEXIBLE = "provmo.heads.v2"
 RUNTIME = "linear-ppm.v1"
 STANDARDIZED = "standardized-linear-ppm.v1"
-WINDOWS = {86400: (3600, 25), 180: (60, 61)}
+# 能力由宿主定义。模型声明时效，不能自授观察或执行权限。
+OBSERVATION = frozenset((180, 900))
+OFFLINE = frozenset((300, 1800))
+WINDOWS = {86400: (3600, 25), **{h: (60, 61) for h in OBSERVATION | OFFLINE}}
 FEATURES = {
     "logReturn",
     "rms",
@@ -40,6 +44,7 @@ class Head:
 
 
 def validate_heads(manifest):
+    flexible = manifest.get("schema") == FLEXIBLE
     fields(
         manifest,
         "schema",
@@ -50,17 +55,24 @@ def validate_heads(manifest):
         "runtime",
         "purpose",
         "heads",
+        *(["defaultHorizonSeconds"] if flexible else []),
     )
-    require(manifest["schema"] == SCHEMA, "不支持此模型格式")
+    require(flexible or manifest["schema"] == SCHEMA, "不支持此模型格式")
     require(manifest["runtime"] in (RUNTIME, STANDARDIZED), "缺少所需推理运行时，不会自动安装")
     require(manifest["purpose"] == "research-only", "只允许研究对照模型")
     heads = manifest["heads"]
-    require(type(heads) is list and len(heads) == 2, "必须同时声明 24 小时和 180 秒")
+    if flexible:
+        require(type(heads) is list and 1 <= len(heads) <= len(WINDOWS), "研究头为空或超限")
+    else:
+        require(type(heads) is list and len(heads) == 2, "必须同时声明 24 小时和 180 秒")
     result = {}
     for head in heads:
         fields(head, "horizonSeconds", "barSeconds", "lookback", "inputs", "outputs")
         h = head["horizonSeconds"]
-        require(type(h) is int and h in WINDOWS and h not in result, "预测时效不支持或重复")
+        require(
+            type(h) is int and h in (WINDOWS if flexible else (180, 86400)) and h not in result,
+            "预测时效不支持或重复",
+        )
         bar, maximum = WINDOWS[h]
         number(head["barSeconds"], bar, bar)
         count = head["lookback"]
@@ -83,12 +95,16 @@ def validate_heads(manifest):
                 "所需输入特征或历史长度不可用",
             )
             if match[1] == "ethReturn":
-                require(
-                    h == 180 and int(match[2]) <= 30, "ETH 参考输入只提供 180 秒时效的 31 根分钟线"
-                )
+                require(bar == 60 and int(match[2]) <= 30, "ETH 参考输入只提供对齐的 31 根分钟线")
             specs.append((match[1], int(match[2])))
         result[h] = Head(
             h, count, tuple(specs), tuple(outputs), manifest["runtime"] == STANDARDIZED
+        )
+    if flexible:
+        default = manifest["defaultHorizonSeconds"]
+        require(
+            type(default) is int and default in result and default in OBSERVATION,
+            "默认研究周期缺失或不支持在线观察",
         )
     return tuple(result.values())
 
@@ -120,9 +136,21 @@ class Snapshot:
     digest: str
     version: str
     layers: tuple
+    observation: int
+
+    @property
+    def horizons(self):
+        return tuple(spec.horizon for spec, _, _ in self.layers)
+
+    def observing(self, seconds):
+        require(
+            type(seconds) is int and seconds in OBSERVATION and seconds in self.horizons,
+            "该周期未通过本机观察能力核验",
+        )
+        return replace(self, observation=seconds)
 
     def head(self, horizon):
-        require(type(horizon) is int and horizon in WINDOWS)
+        require(type(horizon) is int and horizon in self.horizons, "模型未声明该预测时效")
         return next(item for item in self.layers if item[0].horizon == horizon)
 
     def score(self, horizon, closes, volumes, *, eth_closes=()):
@@ -164,7 +192,7 @@ class Snapshot:
         }
 
 
-def load(digest, version, heads, weights, vectors):
+def load(digest, version, heads, weights, vectors, observation):
     keys = [str(h.horizon) for h in heads]
     fields(weights, *keys)
     fields(vectors, *keys)
@@ -188,7 +216,7 @@ def load(digest, version, heads, weights, vectors):
             for w in row:
                 number(w, -(10**12), 10**12)
         layers.append((head, tuple(tuple(layer[key]) for key in head.outputs), normalization))
-    model = Snapshot(digest, version, tuple(layers))
+    model = Snapshot(digest, version, tuple(layers), observation)
     for head in heads:
         vector = vectors[str(head.horizon)]
         fields(vector, "closes", "volumes", "expected", *(["ethCloses"] if head.needs_eth else []))

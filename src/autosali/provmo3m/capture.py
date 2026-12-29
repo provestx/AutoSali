@@ -83,7 +83,8 @@ def specs(rows):
 
 
 class Recorder:
-    def __init__(self, home, model, mode="shadow"):
+    def __init__(self, home, model, mode="shadow", *, observation=None):
+        self.observation = observation
         self.home, self.model, self.mode = home, model, mode
         self.done = Event()
         self.q = Queue(1024)
@@ -254,6 +255,8 @@ class Recorder:
             else:
                 tape.health("clock_unavailable")
         elif op == "startup":
+            if self.observation:
+                return
             at = now()
             for s in SWAPS:
                 tape.grid(s, at, trigger="startup", failed=self.clock_failure(at))
@@ -266,7 +269,11 @@ class Recorder:
             try:
                 from autosali.updates import model_library
 
-                tape.component = model_library.active(self.home)
+                tape.component = self.observation or model_library.active(self.home)
+                if tape.component:
+                    from .observation import bind
+
+                    bind(tape)
                 task = None if tape.component else simulation.active(self.home)
                 if task is not None:
                     if task["models"]["A"] != self.model:
@@ -283,12 +290,19 @@ class Recorder:
                 previousWrittenAtMs=last,
                 unobservedFromMs=last,
                 runMode=self.mode,
-                packageSha256=unified.PACKAGE
-                if unified.state(self.home) == unified.PACKAGE
-                else three.PIN,
+                packageSha256=self.observation.digest
+                if self.observation
+                else (
+                    unified.PACKAGE if unified.state(self.home) == unified.PACKAGE else three.PIN
+                ),
             )
         wall, mono = clocks()
-        schedule = Schedule(wall // NS)
+        if self.observation:
+            from .observation import ObservationSchedule
+
+            schedule = ObservationSchedule(wall // NS, standalone=True)
+        else:
+            schedule = Schedule(wall // NS)
         tick = (wall // (1000 * NS) + 1) * 1000
         next_pulse = tick + MINUTE
         Thread(target=lambda: asyncio.run(self.stream()), daemon=True, name="provmo-books").start()
@@ -357,9 +371,11 @@ class Recorder:
             self.done.set()
 
 
-def start(home, model):
+def start(home, model, *, observation=None):
     try:
-        recorder = Recorder(home, model)
+        recorder = Recorder(
+            home, model, "observation" if observation else "shadow", observation=observation
+        )
         recorder.worker.start()
         return recorder
     except (RuntimeError, OSError):

@@ -41,6 +41,12 @@
           button = "恢复收尾"
           break
         }
+        if let digest = proposal.fifteenDigest {
+          title = "启动 BTC 15 分钟官方模拟探索？"
+          detail = "只使用 OKX 模拟资金和 BTC 原生预测。判向与均值同向且不利分位在 100 bp 内才允许最小张数入场。每 15 分钟复核，同向且保护与预算有效时续持，不加仓。反向、缺信号或过期只减仓退出。费用可能超过预测收益，未证明盈利。\n模型摘要 " + digest
+          button = "确认启动模拟探索"
+          break
+        }
         let rule: String
         if let strategy = proposal.strategy {
           let digest = String(strategy.digest.prefix(12))
