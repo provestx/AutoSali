@@ -9,7 +9,6 @@ from decimal import Decimal
 
 import pytest
 import test_strategy_library as lib
-from test_strategy_portfolio_v4 import exit_channel
 
 from autosali import demo_three_strategy as execution
 from autosali.local import exclusive
@@ -291,11 +290,33 @@ def test_model_rejects_invalid_pure_data(fault):
         protocol.verify(raw, entry, "model")
 
 
-def strategy_git(monkeypatch, *rules, revision=1):
+def retained_strategy_history(revision):
+    from autosali.strategies.portfolio import EXIT_PRESETS, FIVE_PRESETS, PRESETS
+
     git = lib.GitHub()
-    if rules:
-        git.record["commit"]["sha"] = f"{revision + 1:040x}"
-    exit_channel(git)
+    commit = f"{revision + 4:040x}"
+    git.record["commit"]["sha"] = commit
+    git.files = {}
+    history, pins = [], []
+    for n, subset in enumerate((lib.RULES, PRESETS, FIVE_PRESETS, EXIT_PRESETS), 1):
+        history.extend(subset)
+        index = {
+            "schema": f"autosali.strategies.v{n}",
+            "revision": n,
+            "entries": [r.entry() for r in history],
+        }
+        url = source._base(commit, multi=n == 2, five=n == 3, exits=n == 4)
+        git.files[url + "/manifest.json"] = encode(index)
+        for rule in history:
+            git.files[f"{url}/{rule.id}/{rule.version}.json"] = encode(asdict(rule))
+        label = "" if n == 1 else f"-V{n}"
+        pins.append(f"AutoSali-Strategies{label}-SHA256: {sha(encode(index))}")
+    git.record["commit"]["commit"]["message"] = "\n".join(pins)
+    return git
+
+
+def strategy_git(monkeypatch, *rules, revision=1):
+    git = retained_strategy_history(revision if rules else 0)
     if rules:
         files, message = catalog("strategy", [asdict(rule) for rule in rules], revision)
         git.record["commit"]["commit"]["message"] += "\n" + message
