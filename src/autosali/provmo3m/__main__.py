@@ -17,6 +17,17 @@ def main(argv):
             result = audit(Path(argv[2]), argv[1], int(argv[3]) if len(argv) == 4 else None)
         elif len(argv) == 3 and argv[0] == "export":
             result = save(data_home(), argv[1], Path(argv[2]))
+        elif len(argv) == 1 and argv[0] == "replay-combination":
+            from ..updates.research_replay import compose, request_row
+
+            result = compose(request_row(sys.stdin.buffer))
+        elif len(argv) == 3 and argv[0] == "replay-base":
+            from ..updates.payload import read
+            from ..updates.research_replay import base_forecast, request_row
+
+            result = base_forecast(
+                read(Path(argv[1]), 2 * 1024 * 1024), argv[2], request_row(sys.stdin.buffer)
+            )
         elif len(argv) == 2 and argv[0] == "observations":
             from .observation import results
 
