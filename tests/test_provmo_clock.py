@@ -1,14 +1,20 @@
 """只用合成分钟、报价和受控时钟。测试不连接交易所。"""
 
+import hashlib
+import json
 from contextlib import closing
+from zipfile import ZipFile
 
 import pytest
 from test_provmo3m import BTC, clock, history, minute, quote, rows
 
 from autosali import demo_three as three
 from autosali.provmo3m import MINUTE, NS, PUBLIC, STEP, SWAPS
+from autosali.provmo3m.__main__ import main
+from autosali.provmo3m.audit import audit
 from autosali.provmo3m.capture import Recorder
-from autosali.provmo3m.export import interval
+from autosali.provmo3m.export import interval, save, verify
+from autosali.provmo3m.metrics import summary
 from autosali.provmo3m.schedule import LAGGED, LEAD, Schedule, timing
 from autosali.provmo3m.tape import GENERATED, GRID, Tape, database
 
@@ -19,6 +25,7 @@ CUT = T - LEAD
 
 @pytest.fixture
 def journal(tmp_path, monkeypatch):
+    monkeypatch.setattr("autosali.provmo3m.export.now", lambda: T + 100_000_000)
     current = [CUT - 1]
     recorder = Recorder(tmp_path, {})
     recorder.clock_value = {
@@ -176,3 +183,131 @@ def test_unavailable_inputs_never_silently_drop_a_plan(journal, reason):
     issue(*journal)
     assert rows(tape.db, "plan")[0]["reason"] == rows(tape.db, "sample")[0]["reason"] == reason
     assert all(p["instId"] != BTC for p in rows(tape.db, "prediction"))
+
+
+def test_daily_archive_utc_and_as_of(journal, tmp_path, capsys):
+    tape, _rec, current = journal
+    seed(tape)
+    issue(*journal)
+    # 所有事件先于 UTC 零点，仍属于目标日。前一日不重复计算这个计划。
+    early = tmp_path / "early.zip"
+    assert save(tmp_path, DAY, early)["clock"]["onTime"] == 2
+    assert audit(early, DAY)["clockAudit"]["pending"] == 2
+    prior = tmp_path / "prior.zip"
+    assert save(tmp_path, "2026-12-27", prior)["clock"]["recorded"] == 0
+    mature(tape, current)
+    path = tmp_path / "utc.zip"
+    result = save(tmp_path, DAY, path)
+    assert result["clock"]["completePairs"] == 2
+    assert main(["audit", DAY, str(path)]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["ok"] and report["checkedSamples"] == 2
+    assert not report["trainingEligible"] and not report["independent"]
+    a = report["clockAudit"]
+    assert a["planned"] == 960 and a["unobserved"] == 958
+    assert a["recorded"] == a["onTime"] == a["mature"] == a["completePairs"] == 2
+    assert a["distinctTargets"] == a["completeTargets"] == 1 and len(a["groups"]) == 2
+    assert a["pairedInputs"] == a["pairedMature"] == 1 and a["challengerPairs"] == 0
+    assert a["latencyMs"]["generationFromTarget"]["p95"] == -LEAD + 1
+    assert a["latencyMs"]["availabilityFromEnd"]["p50"] == 500
+    assert {r["labelSpec"] for r in report["metrics"]} == {GRID}
+    m = verify(path, DAY)
+    assert {r["labelSpec"] for r in m["diagnosticMetrics"]} == {GENERATED}
+    assert audit(path, DAY, CUT)["clockAudit"]["recorded"] == 0
+    before = audit(path, DAY, T + STEP)
+    assert before["clockAudit"]["pending"] == 2 and not before["metrics"]
+    with pytest.raises(ValueError):
+        audit(path, DAY, m["cutoffMs"] + 1)
+
+
+def test_missing_then_delayed_revision(journal, tmp_path):
+    tape, _rec, current = journal
+    seed(tape)
+    issue(*journal)
+    current[0] = T + STEP + 120000
+    with tape.db:
+        tape.settle()
+    missing = rows(tape.db, "label")[-2:]
+    assert all(r["status"] == "missing" and r["labelUp"] is None and r["reason"] for r in missing)
+    old = current[0]
+    # 次日很晚才收到修订，也须能按事件 ID 追溯。
+    current[0] += 90_000_000
+    with tape.db:
+        tape.bars(
+            BTC,
+            PUBLIC,
+            [minute(T - MINUTE), minute(T + 2 * MINUTE, "105")],
+            clock(current[0] - 1),
+            clock(current[0]),
+            "late",
+        )
+    path = tmp_path / "revised.zip"
+    save(tmp_path, DAY, path)
+    a = audit(path, DAY, old)
+    b = audit(path, DAY)
+    assert a["clockAudit"]["missing"] == 2 and not a["metrics"]
+    assert b["clockAudit"]["completePairs"] == 1 and b["clockAudit"]["missing"] == 1
+    assert rows(tape.db, "label")[-1]["revision"] >= 3
+
+
+@pytest.mark.parametrize(
+    "stream,kind,key,value",
+    [
+        ("events", "prediction", "pUp", 0.9),
+        ("events", "candidate_input", "inputSha256", "0" * 64),
+        ("events", "seal", "confirmedAtMs", T),
+        ("events", "sample", "trainingEligible", True),
+        ("labels", "label", "labelUp", True),
+        ("market", "bar1m", "volume", "0"),
+        ("market", "quote", "bidPx", "92"),
+    ],
+)
+def test_semantic_audit_after_repacking(journal, tmp_path, stream, kind, key, value):
+    tape, _, current = journal
+    seed(tape)
+    issue(*journal)
+    mature(tape, current)
+    path, edited = tmp_path / "pack.zip", tmp_path / "altered.zip"
+    save(tmp_path, DAY, path)
+    with ZipFile(path) as z:
+        files = {k: z.read(k) for k in z.namelist()}
+    content = next(k for k in files if k.endswith(stream + ".jsonl"))
+    meta = next(k for k in files if k.endswith("manifest.json"))
+    data = [json.loads(x) for x in files[content].splitlines()]
+    next(r for r in data if r["type"] == kind and (kind != "label" or r["status"] == "mature"))[
+        key
+    ] = value
+    files[content] = b"".join(json.dumps(r).encode() + b"\n" for r in data)
+    m = json.loads(files[meta])
+    member = next(r for r in m["files"] if r["path"] == stream + ".jsonl")
+    member.update(bytes=len(files[content]), sha256=hashlib.sha256(files[content]).hexdigest())
+    files[meta] = json.dumps(m).encode()
+    with ZipFile(edited, "x") as z:
+        for k, v in files.items():
+            z.writestr(k, v)
+    verify(edited, DAY)
+    with pytest.raises(ValueError):
+        audit(edited, DAY)
+
+
+def test_exclude_late_missing_receipt_legacy_and_duplicates(journal):
+    tape, _, current = journal
+    seed(tape)
+    issue(*journal, when=T)
+    mature(tape, current)
+    records = [json.loads(x[0]) for x in tape.db.execute("SELECT body FROM event ORDER BY rowid")]
+
+    def report(data):
+        return summary(data, T, current[0])
+
+    m = report(records)
+    assert m["clockAudit"]["late"] == 2 and m["clockAudit"]["mature"] == 2 and not m["metrics"]
+    a = report([r for r in records if r["type"] != "seal"])
+    assert a["clockAudit"]["unsealed"] == 2 and not a["metrics"]
+    legacy = report([dict(r, clockContract=None) for r in records])
+    assert legacy["clockAudit"]["legacy"] == 2 and not legacy["metrics"]
+    repeated = [
+        dict(r, sampleId="again") for r in records if r["instId"] == BTC and "sampleId" in r
+    ]
+    b = report(records + repeated)["clockAudit"]
+    assert b["duplicates"] == 1 and b["attempted"] == 3 and b["recorded"] == 2

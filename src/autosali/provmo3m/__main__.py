@@ -11,12 +11,16 @@ from .export import save
 
 def main(argv):
     try:
-        home = data_home()
-        if len(argv) == 3 and argv[0] == "export":
-            result = save(home, argv[1], Path(argv[2]))
+        if len(argv) in (3, 4) and argv[0] == "audit":
+            from .audit import audit
+
+            result = audit(Path(argv[2]), argv[1], int(argv[3]) if len(argv) == 4 else None)
+        elif len(argv) == 3 and argv[0] == "export":
+            result = save(data_home(), argv[1], Path(argv[2]))
         elif len(argv) == 2 and argv[0] == "shadow" and 1 <= int(argv[1]) <= 86400:
             from .capture import start
 
+            home = data_home()
             recorder = start(home, load(home))
             if not recorder:
                 raise ValueError
