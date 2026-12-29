@@ -370,41 +370,48 @@
     }
 
     private func audit(_ value: DemoSessionStatus) -> some View {
-      DisclosureGroup("资金明细与时间记录") {
+      let lines = auditLines(value)
+      return DisclosureGroup("资金明细与时间记录") {
         VStack(alignment: .leading, spacing: 6) {
-          Text(value.source.title + " · 本机同步 " + DemoSessionStatus.eventTime(model.demo.snapshotAt))
-          if let offset = value.serverOffsetMs, let uncertainty = value.clockUncertaintyMs {
-            Text("最近校时 · 欧易相对本机 \(offset) ms · 采样不确定度 ±\(uncertainty) ms")
-          }
-          if let stamp = value.lastAccountAt {
-            Text("上次专户回执 " + DemoSessionStatus.eventTime(stamp))
-          }
-          if let account = value.account {
-            Text(
-              "挂单 \(account.openOrders) · 策略单 \(account.stops) · "
-                + (value.pending == true ? "委托待核实" : "无未决委托"))
-          }
-          if let change = value.change {
-            Text("权益变化从 " + DemoSessionStatus.eventTime(change.since) + " 的首笔快照计算，包含转入转出及费用。")
-          }
-          Text(
-            "净转入 " + (value.bills?.transfers ?? "未知") + " · 交易费 "
-              + (value.bills?.tradingFees ?? "未知") + " · 资金费 " + (value.bills?.funding ?? "未知")
-              + " USDT")
-          if let at = value.bills?.through {
-            Text("账单截至 " + DemoSessionStatus.eventTime(at) + "，支出为负。")
-          }
-          if let scan = value.threeScan { Text(scan.summary) }
-          ForEach(value.threePoints ?? []) { point in
-            if let note = point.explanation { Text(point.instId + " · " + note) }
-          }
-          ForEach(value.portfolio?.items ?? []) { item in
-            Text(
-              item.instId + " · 常规 / 兜底风险 " + item.riskNormal + " / " + item.riskBackup + " USDT")
+          ForEach(lines.indices, id: \.self) { index in
+            Text(verbatim: lines[index])
           }
         }.font(.callout.monospacedDigit()).textSelection(.enabled).frame(
           maxWidth: .infinity, alignment: .leading)
       }.accessibilityIdentifier("demo.audit")
+    }
+
+    private func auditLines(_ value: DemoSessionStatus) -> [String] {
+      let synced = DemoSessionStatus.eventTime(model.demo.snapshotAt)
+      var lines = ["\(value.source.title) · 本机同步 \(synced)"]
+      if let offset = value.serverOffsetMs, let uncertainty = value.clockUncertaintyMs {
+        lines.append("最近校时 · 欧易相对本机 \(offset) ms · 采样不确定度 ±\(uncertainty) ms")
+      }
+      if let stamp = value.lastAccountAt {
+        lines.append("上次专户回执 \(DemoSessionStatus.eventTime(stamp))")
+      }
+      if let account = value.account {
+        let pending = value.pending == true ? "委托待核实" : "无未决委托"
+        lines.append("挂单 \(account.openOrders) · 策略单 \(account.stops) · \(pending)")
+      }
+      if let change = value.change {
+        lines.append("权益变化从 \(DemoSessionStatus.eventTime(change.since)) 的首笔快照计算，包含转入转出及费用。")
+      }
+      let transfers = value.bills?.transfers ?? "未知"
+      let fees = value.bills?.tradingFees ?? "未知"
+      let funding = value.bills?.funding ?? "未知"
+      lines.append("净转入 \(transfers) · 交易费 \(fees) · 资金费 \(funding) USDT")
+      if let at = value.bills?.through {
+        lines.append("账单截至 \(DemoSessionStatus.eventTime(at))，支出为负。")
+      }
+      if let scan = value.threeScan { lines.append(scan.summary) }
+      for point in value.threePoints ?? [] {
+        if let note = point.explanation { lines.append("\(point.instId) · \(note)") }
+      }
+      for item in value.portfolio?.items ?? [] {
+        lines.append("\(item.instId) · 常规 / 兜底风险 \(item.riskNormal) / \(item.riskBackup) USDT")
+      }
+      return lines
     }
 
     private var session: some View {

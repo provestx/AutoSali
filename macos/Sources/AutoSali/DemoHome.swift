@@ -342,33 +342,51 @@
           ScanCountdown(next: next, offset: status.serverOffsetMs ?? 0).equatable()
         }
         if let scan = status.threeScan {
-          HStack(spacing: 22) {
-            number("覆盖", "\(scan.scanVisited)/\(scan.scanEligible)", .primary)
-            number("有效", "\(scan.scanPredicted)", Style.teal)
-            number("缺数", "\(scan.gaps)", scan.gaps > 0 ? Style.amber : .primary)
-            number(scan.scanDone == nil ? "待扫" : "未覆盖", "\(scan.scanRemaining)", .primary)
-          }
-          if scan.scanEligible > 0 {
-            ProgressView(value: Double(scan.scanVisited), total: Double(scan.scanEligible))
-              .accessibilityLabel("本轮扫描进度").tint(Style.teal)
-          }
-          if let n = scan.scanPublicExcluded, n > 0 {
-            DisclosureGroup("公开合约筛除 · \(n) 币") {
-              ForEach(status.publicDetails, id: \.self) { line in Text(line).font(.caption).textSelection(.enabled) }
-            }
-          }
-          Text(scan.gapSummary ?? "暂无缺数分类").fontWeight(.medium).monospacedDigit()
-          Text(
-            "本轮 " + DemoSessionStatus.beijingTime(scan.scanAt)
-              + (scan.scanDone.map { " 至 " + String(DemoSessionStatus.beijingTime($0).suffix(8)) }
-                ?? (status.state == .running ? " · 扫描中" : " · 已中断"))
-          )
-          .font(.callout.monospacedDigit()).foregroundStyle(.secondary)
+          scanCounts(scan)
+          scanDetails(scan)
         } else {
           Text(status.state == .running ? "等待当前市场清单与行情" : "尚无扫描记录")
         }
       }.accessibilityIdentifier("demo.scan")
     }
+
+    private func scanCounts(_ scan: DemoSessionStatus.MarketScan) -> some View {
+      let pending = scan.scanDone == nil ? "待扫" : "未覆盖"
+      let gapColor: Color = scan.gaps > 0 ? Style.amber : .primary
+      return HStack(spacing: 22) {
+        number("覆盖", "\(scan.scanVisited)/\(scan.scanEligible)", .primary)
+        number("有效", String(scan.scanPredicted), Style.teal)
+        number("缺数", String(scan.gaps), gapColor)
+        number(pending, String(scan.scanRemaining), .primary)
+      }
+    }
+
+    @ViewBuilder private func scanDetails(_ scan: DemoSessionStatus.MarketScan) -> some View {
+      if scan.scanEligible > 0 {
+        ProgressView(value: Double(scan.scanVisited), total: Double(scan.scanEligible))
+          .accessibilityLabel("本轮扫描进度").tint(Style.teal)
+      }
+      if let n = scan.scanPublicExcluded, n > 0 {
+        DisclosureGroup("公开合约筛除 · \(n) 币") {
+          ForEach(status.publicDetails, id: \.self) { line in
+            Text(line).font(.caption).textSelection(.enabled)
+          }
+        }
+      }
+      Text(scan.gapSummary ?? "暂无缺数分类").fontWeight(.medium).monospacedDigit()
+      Text(scanPeriod(scan)).font(.callout.monospacedDigit()).foregroundStyle(.secondary)
+    }
+
+    private func scanPeriod(_ scan: DemoSessionStatus.MarketScan) -> String {
+      let start = DemoSessionStatus.beijingTime(scan.scanAt)
+      if let end = scan.scanDone {
+        let finish = DemoSessionStatus.beijingTime(end).suffix(8)
+        return "本轮 \(start) 至 \(finish)"
+      }
+      let state = status.state == .running ? "扫描中" : "已中断"
+      return "本轮 \(start) · \(state)"
+    }
+
     private func number(_ name: String, _ value: String, _ color: Color) -> some View {
       VStack(alignment: .leading, spacing: 3) {
         Text(name).font(.callout).foregroundStyle(.secondary)
