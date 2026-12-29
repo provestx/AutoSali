@@ -194,6 +194,7 @@ class _Reader(Reader):
         self._calls = defaultdict(deque)
         self._until = {}
         self.receipt_pages = None
+        self.algo_pages = None
 
         self.clock = ExchangeTime(lambda: now_ms(), clock_error)
 
@@ -222,8 +223,9 @@ class _Reader(Reader):
 
     def get(self, endpoint, **query):
         self.trace = (endpoint.name, uuid4().hex, None)
-        if self.receipt_pages:
-            entry = self.receipt_pages.pop((endpoint, frozenset(query.items())), None)
+        pages = self.algo_pages if endpoint == Endpoint.ALGOS else self.receipt_pages
+        if pages:
+            entry = pages.pop((endpoint, frozenset(query.items())), None)
             if entry is not None:
                 self.trace, rows = entry
                 if isinstance(rows, DemoError):
@@ -699,14 +701,25 @@ class DemoAPI:
     @_operation
     def stops(self, symbol: str | None = None) -> list[dict]:
         found = {}
-        for kind in ALGO_TYPES:
-            for row in self._pending(symbol, Endpoint.ALGOS, "algoId", ordType=kind):
-                key = row["algoId"]
-                if key in found and any(
-                    found[key].get(k) != v for k, v in row.items() if k != "observedAt"
-                ):
-                    raise DemoError("protocol", AccountCheck("algo_conflict"))
-                found[key] = row
+        self._ready()
+        # 所有类型仍须逐项通过。首页只供本次调用消费，翻页和冲突核验走原路径。
+        # 按 4 + 3 分组，避免排队等待上一批后使用旧签名。失败绝不复用或补成空列表。
+        for start in range(0, len(ALGO_TYPES), 4):
+            kinds = ALGO_TYPES[start : start + 4]
+            try:
+                if symbol is None:
+                    queries = [(Endpoint.ALGOS, {"ordType": k, "limit": "100"}) for k in kinds]
+                    self._reader.algo_pages = self._read_heads(queries, workers=4)
+                for kind in kinds:
+                    for row in self._pending(symbol, Endpoint.ALGOS, "algoId", ordType=kind):
+                        key = row["algoId"]
+                        if key in found and any(
+                            found[key].get(k) != v for k, v in row.items() if k != "observedAt"
+                        ):
+                            raise DemoError("protocol", AccountCheck("algo_conflict"))
+                        found[key] = row
+            finally:
+                self._reader.algo_pages = None
         return list(found.values())
 
     @_operation
@@ -1123,11 +1136,15 @@ class DemoAPI:
                         },
                     )
                 )
+        return self._read_heads(queries, workers=5)
+
+    def _read_heads(self, queries, *, workers):
+        """只并发固定 GET 的网络等待。申请限速名额、签名、解码和出错归类均在会话锁内串行。"""
         pages = {}
         jobs = {}
         reader = self._reader
         with ThreadPoolExecutor(
-            max_workers=min(5, len(queries)), thread_name_prefix="demo-check"
+            max_workers=min(workers, len(queries)), thread_name_prefix="demo-check"
         ) as pool:
             for endpoint, query in queries:
                 key = endpoint, frozenset(query.items())
@@ -1160,7 +1177,10 @@ class DemoAPI:
                         raise
                     rows = exc
                 except (ValueError, Rejected, KeyError, TypeError):
-                    rows = DemoError("protocol", "无法解析原单回报")
+                    rows = DemoError(
+                        "protocol",
+                        "无法解析保护清单" if endpoint == Endpoint.ALGOS else "无法解析原单回报",
+                    )
                 pages[key] = reader.trace, rows
         return pages
 

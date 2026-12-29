@@ -499,15 +499,18 @@ class DemoController:
                         if delay and self.view.get("finishImmediate") and self.view.get("verified"):
                             remaining = self.view.get("finishRemaining", [])
                             isolated = self.view.get("finishIsolated", [])
-                            delay = 0.35 if len(remaining) > len(isolated) else 1.5
+                            delay = 0.35 if not remaining or len(remaining) > len(isolated) else 1.5
                         scan = self.view.get("threeScan")
                         if (
                             delay
                             and scan
-                            and not scan["scanDone"]
+                            and (not scan["scanDone"] or self.view.get("scanWaiting"))
                             and self.view["state"] == "running"
                         ):
-                            delay = min(delay, 1.5)
+                            # 分批行情结束后仍可能有候选等待上笔核清。继续串行对账，
+                            # 不等常规空闲周期，也不绕过回执/只读故障各自的退避。
+                            fast = self.view.get("scanWaiting") and not self.view.get("pending")
+                            delay = min(delay, 0.75 if fast else 1.5)
                         point = self.view.get("assessment")
                         if (
                             delay

@@ -149,6 +149,20 @@ class Scan:
     quoted_out: int = 0
     public_skips: dict = field(default_factory=dict)
     points: list = field(default_factory=list)
+    screen: dict = field(default_factory=dict)
+
+    def panel(self, rows=()):
+        """本轮只投影允许展示的字段。原始特征、交易凭证与回执不进入筛选表。"""
+        for row in rows:
+            name = row["instId"]
+            if name in self.screen or len(self.screen) < 256:
+                self.screen[name] = point(row)
+        return {
+            "threeScan": self.counts(),
+            "scanRows": list(self.screen.values()),
+            "scanWaiting": [r["instId"] for r in self.waiting],
+            "scanQueued": list(self.queue)[:256],
+        }
 
     @classmethod
     def start(cls, at, api, journal, last):
