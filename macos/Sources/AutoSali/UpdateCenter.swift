@@ -36,7 +36,7 @@
     func currentVersion(_ channel: Channel) -> String {
       channel == .software
         ? (info?.software ?? Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString")
-          as? String ?? "0.6.3") : (current?.manifest.version ?? "未安装")
+          as? String ?? "0.6.4") : (current?.manifest.version ?? "未安装")
     }
     func refresh() {
       #if !AUTOSALI_MAC_CHECK
@@ -123,12 +123,22 @@
       approval = Approval(title: title, detail: detail, request: request)
     }
 
+    func prepareComponent(_ row: ModelCatalog.Row) {
+      guard let request = info?.components?.request(for: row) else { return }
+      let install = request.op == "installComponent"
+      let verb = install ? "下载安装" : request.op == "rollbackComponent" ? "回退至" : "选择"
+      let policy = install ? "复核签名目录和两个时效的已知向量。仅保存到本机，选择需另行确认。"
+        : "离线复验完整副本。已有采集继续使用原快照，模拟策略和持仓不变。"
+      approval = Approval(title: verb + " ProvMO " + row.version + "？",
+        detail: policy + "\nSHA-256 " + row.digest, request: request)
+    }
+
     func send(_ action: UpdateRequest, allowPrompt: Bool = true) {
       guard !busy else { return }
       lastChannel = action.channel
       outcome = nil
       progress = "正在核对本机状态"
-      if action.op == "checkSimulation" {
+      if ["checkSimulation", "checkComponents"].contains(action.op) {
         simulationOffer = nil
         offers[.model] = nil
       }
@@ -157,7 +167,7 @@
           }
           if let audit {
             let installed = action.channel == .software
-              ? reply.state?.installed : (reply.state?.simulationBuild ?? reply.state?.unifiedBuild ?? reply.state?.model?.manifest.version)
+              ? reply.state?.installed : reply.state?.installedModel
             let version = reply.offer?.version ?? action.offer?.version ?? installed
             OperationsLog.note(module, audit, reply.ok == true ? .succeeded : .failed, version: version)
             if reply.state?.damaged == true || reply.state?.unifiedDamaged == true
@@ -166,7 +176,7 @@
               OperationsLog.note(.model, .verification, .failed)
             }
           }
-          if action.op == "checkSimulation" {
+          if ["checkSimulation", "checkComponents"].contains(action.op) {
             if reply.ok == true, let state = reply.state, let offer = reply.offer,
               offer.canInstallSimulation(on: state)
             {
@@ -255,7 +265,10 @@
           }
         }
       }
-      .alert(item: $desk.approval) { item in
+      .alert(item: Binding<Approval?>(
+        get: { desk.approval?.request.channel == channel ? desk.approval : nil },
+        set: { if desk.approval?.request.channel == channel { desk.approval = $0 } }
+      )) { item in
         Alert(
           title: Text(item.title), message: Text(item.detail),
           primaryButton: .default(Text(confirmLabel)) {
@@ -325,56 +338,106 @@
     }
 
     private var modelPanel: some View {
-      let sessionActive = console.demoStatus?.startedAt != nil && console.demoStatus?.state != .ended
+      let active = console.demoStatus?.startedAt != nil && console.demoStatus?.state != .ended
       let installed = desk.info?.installedModel ?? "正在核对"
-      return Panel("ProvMO  " + installed, "24 小时和 180 秒共用一个安装入口。更新不启动会话。") {
+      return Panel("ProvMO  " + installed, "24 小时与 180 秒共用一个模型包。安装和选择分开确认。") {
         HStack(spacing: 12) {
           Tag(name: "24 小时")
           Tag(name: "180 秒")
-          if desk.info?.simulationDamaged == true || desk.info?.unifiedDamaged == true {
-            Tag(name: "需修复", tint: Style.amber)
-          } else if desk.info?.unifiedReady == true {
-            Label("已核验", systemImage: "checkmark.seal.fill").foregroundStyle(Style.teal)
-          }
           Spacer()
-          if desk.info?.simulationReady == true || desk.info?.simulationDamaged == true {
-            Button("回退至 0.1…") { desk.prepare(.model, "rollbackSimulation") }
-              .disabled(sessionActive)
-          } else if desk.info?.unifiedReady == true {
-            Button("停用…") { desk.prepare(.model, "withdrawUnified") }
-              .disabled(sessionActive)
-          }
           Button("检查版本") {
-            desk.send(UpdateRequest(op: "checkSimulation", channel: .model), allowPrompt: !sessionActive)
+            desk.send(UpdateRequest(op: "checkComponents", channel: .model), allowPrompt: !active)
+          }.buttonStyle(.borderedProminent).controlSize(.large)
+            .accessibilityIdentifier("model.check")
+        }
+        if let catalog = desk.info?.components {
+          if let issue = catalog.issue {
+            Label(issue, systemImage: "exclamationmark.triangle").foregroundStyle(Style.amber)
           }
-            .buttonStyle(.borderedProminent).controlSize(.large)
+          if let request = catalog.withdrawal {
+            Button("停用研究对照…") {
+              desk.approval = Approval(title: "停用研究对照？",
+                detail: "保留本机副本、原有基础模型和历史记录，不影响已有会话。", request: request)
+            }.disabled(active)
+          }
+          ForEach(catalog.rows) { row in
+            modelRow(row, catalog: catalog, active: active)
+          }
         }
         if let offer = desk.simulationOffer, let info = desk.info,
           offer.canInstallSimulation(on: info)
         {
-          HStack {
-            Text("可更新至 ProvMO " + offer.version).fontWeight(.medium)
-            Spacer()
-            Button("确认安装…") { desk.prepare(.model, "installSimulation") }
-              .disabled(sessionActive)
-          }
+          Button("确认安装 ProvMO " + offer.version + "…") { desk.prepare(.model, "installSimulation") }
+            .disabled(active)
         }
-        if sessionActive {
-          Text("可检查版本。请先结束模拟会话，核对持仓和未决事项后再切换模型。")
-            .foregroundStyle(.secondary)
+        if active {
+          Text("会话期间只检查版本，当前模型保持不变。").foregroundStyle(.secondary)
         }
-        Text(desk.info?.simulationReady == true
-          ? "0.2 仅记录 BTC 180 秒对照预测。模拟策略继续使用 0.1，切换预测时效无需下载。"
-          : "检查版本后可安装 0.2。保留 0.1 双周期对照和离线回退，不改变模拟委托。")
+        Text("新版输出仅用于研究对照。模拟策略仍使用单独核准的 0.1 权重，安装不会启动会话或处理持仓。")
           .foregroundStyle(.secondary).font(.callout)
-        DisclosureGroup("安装与授权说明") {
-          Text("通过钥匙串中的 ProvMO 专用凭据或本机 GitHub CLI 只读授权下载。确认后自动核对版本和 SHA-256。")
-            .fixedSize(horizontal: false, vertical: true).font(.callout)
-          if desk.info?.simulationReady != true && desk.info?.unifiedReady != true {
-            Button("恢复 0.1 双周期…") { desk.prepare(.model, "installUnified") }
-              .disabled(sessionActive)
+        DisclosureGroup("旧版恢复与授权") {
+          VStack(alignment: .leading, spacing: 8) {
+            Text("通过本机只读授权核对 ProvMO 签名来源。0.2 增加 BTC 180 秒对照，完整保留 0.1。")
+            Button("核对原版 0.2") {
+              desk.send(UpdateRequest(op: "checkSimulation", channel: .model), allowPrompt: !active)
+            }
+            if desk.info?.simulationReady == true || desk.info?.simulationDamaged == true {
+              Button("回退至 0.1…") { desk.prepare(.model, "rollbackSimulation") }.disabled(active)
+            } else if desk.info?.unifiedReady == true {
+              Button("停用双时效…") { desk.prepare(.model, "withdrawUnified") }.disabled(active)
+            } else {
+              Button("恢复 0.1 双周期…") { desk.prepare(.model, "installUnified") }.disabled(active)
+            }
+          }.font(.callout).padding(.top, 6)
+        }
+      }
+    }
+
+    private func modelRow(_ row: ModelCatalog.Row, catalog: ModelCatalog, active: Bool) -> some View {
+      VStack(alignment: .leading, spacing: 7) {
+        Divider()
+        HStack {
+          Text("ProvMO " + row.version).fontWeight(.medium)
+          if row.damaged {
+            Tag(name: "需修复", tint: Style.amber)
+          } else if catalog.selected == row.digest && row.installed {
+            Tag(name: "已选择")
+          } else if row.installed {
+            Tag(name: "已核验")
+          }
+          Spacer()
+          if let action = catalog.request(for: row) {
+            let verb = action.op == "installComponent" ? "安装" : action.op == "rollbackComponent" ? "回退" : "选择"
+            Button(verb + "…") { desk.prepareComponent(row) }
+              .disabled(active).accessibilityIdentifier("model." + row.version)
+          } else if row.legacy && !row.installed && row.version == "0.1" {
+            Button("安装双周期…") { desk.prepare(.model, "installUnified") }.disabled(active)
+          } else if row.legacy && !row.installed {
+            Button("检查旧版") {
+              desk.send(UpdateRequest(op: "checkSimulation", channel: .model), allowPrompt: !active)
+            }
           }
         }
+        if let reason = row.reason {
+          Label("不兼容 · " + reason, systemImage: "exclamationmark.circle").foregroundStyle(Style.amber)
+        }
+        DisclosureGroup("来源与兼容性") {
+          VStack(alignment: .leading, spacing: 4) {
+            Text("私有仓库 provestx/ProvMO · " + String(row.commit.prefix(12)))
+            Text("SHA-256 " + row.digest)
+            if let runtime = row.runtime {
+              Text("读取协议 " + catalog.protocol + " · " + runtime)
+            }
+            if let inputs = row.inputs, let outputs = row.outputs, let lookbacks = row.lookbacks,
+              lookbacks.count == row.horizons.count,
+              inputs.count == row.horizons.count, outputs.count == row.horizons.count {
+              ForEach(row.horizons.indices, id: \.self) { i in
+                Text((row.horizons[i] == 180 ? "180 秒" : "24 小时")
+                  + " · 取 " + String(lookbacks[i]) + " 根 · " + inputs[i].joined(separator: "、") + " → " + outputs[i].joined(separator: "、"))
+              }
+            }
+          }.textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+        }.font(.caption).foregroundStyle(.secondary)
       }
     }
 
@@ -402,20 +465,14 @@
     }
   }
 
-  struct UpdateCenter: View {
+  @MainActor struct UpdateCenter: View {
     @ObservedObject var desk: ReleaseDesk
-    @EnvironmentObject var console: ConsoleModel
+    @StateObject private var library = StrategyDesk()
     var body: some View {
-      Heading(title: "更新中心", detail: "检查版本、安装和重开在这里完成。")
+      Heading(title: "更新中心", detail: "软件、模型和策略分别检查。选择策略只影响下次确认。")
       UpdateControls(desk: desk, channel: .software).onAppear { desk.refresh() }
-      Panel("ProvMO  " + (desk.info?.installedModel ?? "正在核对"), "24 小时和 180 秒共用一个模型包。") {
-        HStack {
-          Text(desk.info?.simulationReady == true ? "0.2 研究对照已就绪" : (desk.info?.unifiedReady == true ? "0.1 已就绪" : "待核验"))
-            .foregroundStyle(.secondary)
-          Spacer()
-          Button("管理 ProvMO") { console.page = .provmo }
-        }
-      }
+      UpdateControls(desk: desk, channel: .model)
+      StrategyLibraryView(desk: library).onAppear { library.refresh() }
     }
   }
 #endif

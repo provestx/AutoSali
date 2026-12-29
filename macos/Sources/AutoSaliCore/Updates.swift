@@ -41,7 +41,7 @@ public struct Offer: Codable, Sendable {
 public struct UpdateRequest: Encodable, Sendable {
   public let op: String
   public let channel: Channel
-  public var file, digest, sample, target: String?
+  public var file, digest, sample, target, token: String?
   public var restart: Bool?
   public var offer: Offer?
   public var confirmed = false
@@ -60,12 +60,14 @@ public struct UpdateStatus: Decodable, Sendable {
   public let software: String
   public let installed, installedPath, previousSoftware, modelPath: String?
   public let softwareSummary: String?
+  public let components: ModelCatalog?
   public let simulationBuild: String?
   public let simulationDamaged: Bool?
   public var simulationReady: Bool {
     unifiedReady && simulationBuild == "0.2-simulation-r1" && simulationDamaged != true
   }
   public var installedModel: String {
+    if let components, components.selected != nil { return components.current?.version ?? "需修复" }
     if simulationReady { return "0.2" }
     if unifiedReady { return "0.1" }
     return "未安装"

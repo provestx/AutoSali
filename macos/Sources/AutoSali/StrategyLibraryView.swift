@@ -6,7 +6,7 @@
   @MainActor final class StrategyDesk: ObservableObject {
     @Published var state: StrategyState?
     @Published var expanded = false
-    @Published var edition = StrategyEdition.current
+    @Published var version = ""
     @Published var busy = false
     @Published var notice = ""
     @Published var failed = false
@@ -49,15 +49,15 @@
           let snapshot = try await client.run(request)
           let firstLoad = state == nil
           state = snapshot
-          if firstLoad, let selection = snapshot.choice?.rule.edition { edition = selection }
+          if firstLoad || !snapshot.versions.contains(version) || request.op == .check {
+            version = (request.op == .check ? nil : snapshot.choice?.rule.version)
+              ?? snapshot.versions.first ?? ""
+          }
           let selected = request.op == .select || request.op == .rollback
           OperationsLog.note(.strategy, audit, .succeeded,
             version: selected ? snapshot.choice?.rule.version : nil)
           switch request.op {
           case .check:
-            if snapshot.options(.current).isEmpty && !snapshot.options(.previous).isEmpty {
-              edition = .previous
-            }
             notice = snapshot.available == 0
               ? "已检查目录，暂无新策略可安装。" : "目录核验完成，有 \(snapshot.available) 项可安装。"
           case .install: notice = "已安装。点击「选择」可保存为下次策略。"
@@ -102,7 +102,7 @@
             .foregroundStyle(Color(red: 0.99, green: 0.80, blue: 0.63))
           VStack(alignment: .leading, spacing: 3) {
             Text("策略中心").font(.system(size: 16, weight: .semibold))
-            Text(desk.state?.choice.map { "下次 · " + $0.label } ?? "当次 0.4  /  上次 0.3")
+            Text(desk.state?.choice.map { "下次 · " + $0.label } ?? "查看可用版本")
               .font(.callout.monospacedDigit()).foregroundStyle(.white.opacity(0.84))
           }
           Spacer(minLength: 6)
@@ -133,11 +133,13 @@
     var body: some View {
       Panel("策略中心", "仅用于 180 秒模拟探索。选择后，在「策略与资金」勾选「使用策略库」。") {
         HStack(spacing: 10) {
-          Picker("策略版本", selection: $desk.edition) {
-            ForEach(StrategyEdition.allCases, id: \.self) { edition in
-              Text(edition.title).tag(edition)
-            }
-          }.pickerStyle(.segmented).labelsHidden().frame(maxWidth: 280).controlSize(.large)
+          if let state = desk.state, !state.versions.isEmpty {
+            Picker("策略版本", selection: $desk.version) {
+              ForEach(state.versions, id: \.self) { version in
+                Text(version).tag(version)
+              }
+            }.frame(maxWidth: 260)
+          }
           Spacer(minLength: 0)
           if desk.busy { ProgressView().controlSize(.small).accessibilityLabel("正在核验策略") }
           Button("刷新") { desk.refresh() }.help("重新读取本机选择")
@@ -151,11 +153,20 @@
             .fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("strategy.notice")
         }
         if let state = desk.state {
-          let items = state.options(desk.edition)
+          let items = state.options(version: desk.version)
+          let exits = items.first?.rule.exits == true
+          if let revision = state.componentRevision {
+            Text("参数目录第 \(revision) 版 · 模拟盘 180 秒 · 仅保存下次选择")
+              .font(.callout).foregroundStyle(.secondary)
+          }
+          ForEach(state.unsupported ?? [], id: \.digest) { row in
+            Label(row.id + " " + row.version + " · " + row.reason, systemImage: "exclamationmark.triangle")
+              .foregroundStyle(Style.amber).fixedSize(horizontal: false, vertical: true)
+          }
           HStack {
-            Label(desk.edition == .current ? "分币止盈止损" : "五币组合", systemImage: "slider.horizontal.3")
+            Label(exits ? "分币止盈止损" : "五币组合", systemImage: "slider.horizontal.3")
               .font(.headline)
-            Text("可选 1–5 币").foregroundStyle(.secondary)
+            Text("按各档上限选择").foregroundStyle(.secondary)
             Spacer()
             Text(state.choice.map { "下次已选 · " + $0.label } ?? "尚未选择").font(.callout.weight(.medium))
           }
@@ -166,7 +177,7 @@
             PairedColumns(minimum: 345, spacing: 12) {
               ForEach(items) { row in card(row, state: state) }
             }
-            if desk.edition == .current {
+            if exits {
               Label("标记价触线后尝试只减仓退出。原保护与硬风控优先，离线或暂停期间请自行核对。", systemImage: "info.circle")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
@@ -201,6 +212,7 @@
         HStack {
           Text(row.rule.title).font(.system(size: 15, weight: .semibold))
           if row.installed && !selected { Tag(name: "已安装") }
+          if row.newerAvailable { Tag(name: "有新版") }
           Spacer()
           if selected {
             Label("下次已选", systemImage: "checkmark.circle.fill")
@@ -214,10 +226,15 @@
           }
         }.frame(minHeight: 26)
         StrategyConditions(rule: row.rule)
+        Text(row.rule.scope).font(.caption).foregroundStyle(.secondary)
         DisclosureGroup("来源与校验") {
           VStack(alignment: .leading, spacing: 5) {
             Text(row.source)
-            Text("适用软件 ≥ \(row.rule.minApp) 且 < \(row.rule.maxAppExclusive)")
+            if let lower = row.rule.minProtocol, let upper = row.rule.beforeProtocol {
+              Text("组件协议 ≥ \(lower) 且 < \(upper) · 逐仓净仓、只减仓退出、不加仓")
+            } else if let lower = row.rule.minApp, let upper = row.rule.maxAppExclusive {
+              Text("原登记适用软件 ≥ \(lower) 且 < \(upper)")
+            }
             Text("规则摘要 " + row.digest)
             if let source = row.sourceDigest { Text("签名源包摘要 " + source) }
           }.font(.caption.monospaced()).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)

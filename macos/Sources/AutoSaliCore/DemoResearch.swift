@@ -87,6 +87,7 @@ public enum DemoResearch {
   private static let fields: Set<String> = [
     "faultRttMs","faultOffsetMs","faultSampleAgeMs","faultKind","faultStage","faultEndpoint","faultFirst","faultLast","faultCount","faultRecovered","faultRequestId",
     "tradeAction","entryCheck","submittedAt","positionDecision","faultRetryAt","faultBillType","faultBillSubType","faultCode","faultHTTP","faultCheck","faultPending",
+    "strategyProtocol","strategyMinProtocol","strategyBeforeProtocol","strategyCap",
     "strategyId","strategyVersion","strategySha256","strategyLong","strategyShort","strategyLongProbBps","strategyShortProbBps","strategyTakeProfitBps","strategyStopLossBps","strategyLimit","strategyFloor","strategyMin","strategyMax",
     "sizeCaps","featureSha256","featureTick","featureLot","demoTick","demoLot","faceValue","requestedLimit",
     "reductionsPerHour","symbolTotals","predictedLong","predictedShort","predictedFlat","openedLong","openedShort","closedOrders","fillCount","costSkipped",
@@ -152,7 +153,11 @@ public enum DemoResearch {
         percent == 0 || event["sizingSha256"] as? String == DemoSessionStatus.sizingContract else { return false }
     }
     let version = event["strategyVersion"] as? String
-    let hasExits = version == "4.0.0" || version == StrategyEdition.current.version
+    let parameters = event["strategyProtocol"] as? String == StrategyRule.parameterSchema
+    if !parameters && (event["strategyProtocol"] != nil || event["strategyCap"] != nil
+      || event["strategyMinProtocol"] != nil || event["strategyBeforeProtocol"] != nil
+      || event["experimentSha256"] as? String == DemoSessionStatus.parameterContract) { return false }
+    let hasExits = parameters || version == "4.0.0" || version == StrategyEdition.current.version
     if hasExits {
       guard event["strategyLimit"] != nil, event["strategyLongProbBps"] != nil
       else { return false }
@@ -166,7 +171,23 @@ public enum DemoResearch {
         let digest = event["strategySha256"] as? String, digest.count == 64 else { return false }
       if let legs = event["portfolioItems"] as? [[String: Any]], legs.count > count { return false }
       let contract = event["experimentSha256"] as? String
-      if event["strategyLongProbBps"] != nil || event["strategyShortProbBps"] != nil {
+      if parameters {
+        guard contract == nil || contract == DemoSessionStatus.parameterContract,
+          event["strategyMin"] == nil, event["strategyMax"] == nil,
+          event["strategyLong"] == nil, event["strategyShort"] == nil,
+          let id = event["strategyId"] as? String, let version,
+          let cap = event["strategyCap"] as? Int, count <= cap,
+          let floor = event["strategyFloor"] as? Int else { return false }
+        let rule = StrategyRule(id: id, version: version, engine: "autosali.direction.3m.v4",
+          minApp: nil, maxAppExclusive: nil, minProtocol: event["strategyMinProtocol"] as? String,
+          beforeProtocol: event["strategyBeforeProtocol"] as? String,
+          risk: "isolated-net-no-add-reduce-only.v1", modelCapability: "demo.probability-return.180.v1",
+          schema: StrategyRule.parameterSchema, longPercent: nil, shortPercent: nil,
+          longProbBps: event["strategyLongProbBps"] as? Int, shortProbBps: event["strategyShortProbBps"] as? Int,
+          horizonSeconds: 180, floorBps: floor, comparisonBps: 10, maxPositions: cap,
+          takeProfitBps: event["strategyTakeProfitBps"] as? Int, stopLossBps: event["strategyStopLossBps"] as? Int)
+        guard rule.validParameters(digest: digest) else { return false }
+      } else if event["strategyLongProbBps"] != nil || event["strategyShortProbBps"] != nil {
         guard let id = event["strategyId"] as? String, let plan = RunStrategy.fivePreset(id),
           RunStrategy.matchesProfile(id: id, version: version, minApp: event["strategyMin"] as? String,
             maxApp: event["strategyMax"] as? String, digest: digest, exits: hasExits),
@@ -228,7 +249,7 @@ public enum DemoResearch {
       }
       if key == "scanSymbols" {
         guard kind == "risk", event["predictionKind"] as? String == "three_scan",
-          [DemoSessionStatus.exitContract, DemoSessionStatus.fiveContract, DemoSessionStatus.multiContract, DemoSessionStatus.catalogContract, DemoSessionStatus.exploreContract, DemoSessionStatus.v2ExploreContract].contains(event["experimentSha256"] as? String ?? ""),
+          [DemoSessionStatus.parameterContract, DemoSessionStatus.exitContract, DemoSessionStatus.fiveContract, DemoSessionStatus.multiContract, DemoSessionStatus.catalogContract, DemoSessionStatus.exploreContract, DemoSessionStatus.v2ExploreContract].contains(event["experimentSha256"] as? String ?? ""),
           let names = value as? [String], names.count <= 32 else { return false }
         return names.allSatisfy { $0.range(of: #"\A[A-Z0-9]{1,40}-USDT-SWAP\z"#, options: .regularExpression) != nil }
       }
@@ -268,7 +289,7 @@ public enum DemoResearch {
         guard let numbers = value as? [String], numbers.count == 31,
           event["model"] as? String == DemoSessionStatus.threeName,
           event["modelExecutionEnabled"] as? Bool == false, event["trainingEligible"] as? Bool == false,
-          [DemoSessionStatus.exitContract, DemoSessionStatus.fiveContract, DemoSessionStatus.multiContract, DemoSessionStatus.catalogContract, DemoSessionStatus.exploreContract, DemoSessionStatus.v2ExploreContract, DemoSessionStatus.oldExploreContract].contains(event["experimentSha256"] as? String ?? ""),
+          [DemoSessionStatus.parameterContract, DemoSessionStatus.exitContract, DemoSessionStatus.fiveContract, DemoSessionStatus.multiContract, DemoSessionStatus.catalogContract, DemoSessionStatus.exploreContract, DemoSessionStatus.v2ExploreContract, DemoSessionStatus.oldExploreContract].contains(event["experimentSha256"] as? String ?? ""),
           event["horizonMs"] as? Int == 180_000 else { return false }
         return numbers.allSatisfy {
           $0.range(of: #"\A[0-9]{1,32}(?:\.[0-9]{1,32})?\z"#, options: .regularExpression) != nil

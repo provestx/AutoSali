@@ -1,6 +1,9 @@
 import Foundation
+#if canImport(CryptoKit)
+  import CryptoKit
+#endif
 
-/// 只在策略中心展示这两代。旧包仍按原始身份校验历史会话。
+/// 仅历史包使用随软件登记的两代摘要。
 public enum StrategyEdition: String, CaseIterable, Sendable {
   case current = "0.4"
   case previous = "0.3"
@@ -73,6 +76,12 @@ public struct RunStrategy: Decodable, Sendable, Equatable {
   }
 
   var valid: Bool {
+    if rule.parameters {
+      guard let limit, rule.validParameters(digest: digest) else { return false }
+      return (1...rule.maxPositions).contains(limit)
+    }
+    guard rule.minApp != nil, rule.maxAppExclusive != nil, rule.minProtocol == nil,
+      rule.beforeProtocol == nil, rule.risk == nil, rule.modelCapability == nil else { return false }
     if rule.edition != nil && !rule.five { return false }
     if !rule.exits && (rule.takeProfitBps != nil || rule.stopLossBps != nil || rule.version == "4.0.0") {
       return false
@@ -122,14 +131,45 @@ public struct RunStrategy: Decodable, Sendable, Equatable {
   }
 }
 
-public struct StrategyRule: Decodable, Sendable, Equatable {
-  public let id, version, engine, minApp, maxAppExclusive: String
+public struct StrategyRule: Codable, Sendable, Equatable {
+  public let id, version, engine: String
+  public let minApp, maxAppExclusive, minProtocol, beforeProtocol, risk, modelCapability: String?
+  public static let parameterSchema = "autosali.parameters.v1"
+  public var parameters: Bool { schema == Self.parameterSchema }
+
+  func validParameters(digest: String) -> Bool {
+    let reader = [1, 0, 0]
+    guard parameters, let lower = componentVersion(minProtocol),
+      let upper = componentVersion(beforeProtocol),
+      !reader.lexicographicallyPrecedes(lower), reader.lexicographicallyPrecedes(upper),
+      componentVersion(version) != nil, minApp == nil, maxAppExclusive == nil,
+      id.range(of: #"\A[a-z][a-z0-9-]{0,39}\z"#,
+        options: .regularExpression) != nil,
+      engine == "autosali.direction.3m.v4", risk == "isolated-net-no-add-reduce-only.v1",
+      modelCapability == "demo.probability-return.180.v1", horizonSeconds == 180,
+      (1...5).contains(maxPositions), comparisonBps == 10, (0...10).contains(floorBps),
+      longPercent == nil, shortPercent == nil, let long = longProbBps,
+      (5050...6500).contains(long), shortProbBps == 10000 - long,
+      (1...60).contains(stopLossBps ?? 0), (1...120).contains(takeProfitBps ?? 0),
+      validHex(digest, count: 64) else { return false }
+    #if canImport(CryptoKit)
+      let encoder = JSONEncoder()
+      encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+      guard var bytes = try? encoder.encode(self) else { return false }
+      bytes.append(10)
+      return SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined() == digest
+    #else
+      // Linux 协议验收由本地 Python 入口复核完整摘要。
+      return true
+    #endif
+  }
   public let schema: String?
   public let longPercent, shortPercent, longProbBps, shortProbBps: Int?
   public let horizonSeconds, floorBps, comparisonBps, maxPositions: Int
   public let takeProfitBps, stopLossBps: Int?
-  public var edition: StrategyEdition? { StrategyEdition.allCases.first { $0.version == version } }
+  public var edition: StrategyEdition? { parameters ? nil : StrategyEdition.allCases.first { $0.version == version } }
   public var displayVersion: String {
+    if parameters { return version }
     if let edition { return edition.rawValue }
     switch version {
     case "4.0.0": return "0.4"
@@ -139,7 +179,7 @@ public struct StrategyRule: Decodable, Sendable, Equatable {
     default: return version
     }
   }
-  public var exits: Bool { engine == "autosali.direction.3m.v4" && maxPositions == 5 }
+  public var exits: Bool { engine == "autosali.direction.3m.v4" && (parameters || maxPositions == 5) }
   public var five: Bool { exits || engine == "autosali.direction.3m.v3" && maxPositions == 5 }
   public var exitSummary: String? {
     guard exits, let profit = takeProfitBps, let loss = stopLossBps else { return nil }
@@ -150,13 +190,18 @@ public struct StrategyRule: Decodable, Sendable, Equatable {
   }
 
   public var multi: Bool { five || engine == "autosali.direction.3m.v2" && maxPositions == 3 }
-  public var scope: String { five ? "五币组合 · 可选 1–5 币" : multi ? "组合 · 可选 1–3 币" : "旧版 · 限 1 币" }
+  public var scope: String { parameters ? "组合 · 最多 \(maxPositions) 币" : five ? "五币组合 · 可选 1–5 币" : multi ? "组合 · 可选 1–3 币" : "旧版 · 限 1 币" }
 
   public var title: String {
-    if id == "aggressive" { return "激进探索" }
-    if id == "conservative" { return "保守对照" }
+    if parameters { return "参数策略 · " + id }
     let parts = id.split(separator: "-")
-    let name = parts.first == "balanced" ? "均衡实验" : "探索实验"
+    let name: String
+    switch parts.first {
+    case "conservative": name = "保守对照"
+    case "aggressive": name = "激进探索"
+    case "balanced": name = "均衡实验"
+    default: name = "探索实验"
+    }
     return parts.count == 2 ? name + " " + parts[1] : name
   }
 
@@ -180,6 +225,10 @@ public struct StrategyRule: Decodable, Sendable, Equatable {
 public struct StrategyEntry: Decodable, Sendable, Identifiable, Equatable {
   public let sourceDigest: String?
   var selectable: Bool {
+    if rule.parameters {
+      return compatible && sourceDigest == nil && validHex(commit ?? "", count: 40)
+        && (1...4096).contains(bytes) && RunStrategy(self).valid
+    }
     guard compatible, rule.edition != nil, RunStrategy(self).valid, let sourceDigest else { return false }
     return sourceDigest == (rule.exits ? RunStrategy.exitPreset(rule.id)?.digest : RunStrategy.fivePreset(rule.id)?.digest)
   }
@@ -198,7 +247,19 @@ public struct StrategyEntry: Decodable, Sendable, Identifiable, Equatable {
 
 public struct StrategyState: Decodable, Sendable {
   public let app, token: String
-  public let revision: Int?
+  public struct Unsupported: Decodable, Sendable, Identifiable {
+    public let id, version, digest, reason: String
+  }
+  public let unsupported: [Unsupported]?
+  public let revision, componentRevision: Int?
+  public var versions: [String] {
+    Set(rows.filter { $0.selectable }.map { $0.rule.version }).sorted {
+      (componentVersion($1) ?? []).lexicographicallyPrecedes(componentVersion($0) ?? [])
+    }
+  }
+  public func options(version: String) -> [StrategyEntry] {
+    rows.filter { $0.rule.version == version && $0.selectable }
+  }
   public let selected, previous: String?
   public let rows: [StrategyEntry]
 
@@ -276,7 +337,7 @@ public struct StrategyClient: Sendable {
         let more = output.fileHandleForReading.availableData
         if more.isEmpty { break }
         data.append(more)
-        guard data.count <= 65536 else { throw ClientError.oversized }
+        guard data.count <= 256 * 1024 else { throw ClientError.oversized }
       }
       process.waitUntilExit()
       let result = try JSONDecoder().decode(Response.self, from: data)
