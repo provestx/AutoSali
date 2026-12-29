@@ -57,10 +57,19 @@ def rank_closed(store: MarketStore, symbols: list[str], end: int) -> list[dict]:
     return sorted(result, key=lambda r: (-max(r["long"], r["short"]), r["symbol"]))
 
 
+class PendingReview(Rejected):
+    """新公告需要人工核实，重复下载行情不会解除隔离。"""
+
+
 def targets(summary):
     names = summary["公开观察名单"]
-    if summary["待复核公告"] or len(names) != 30 or len(set(names)) != 30:
-        raise Rejected("观察名单不完整或公告待核实")
+    pending = summary["待复核公告"]
+    if type(pending) is not int or pending < 0:
+        raise Rejected("公告复核状态异常")
+    if pending:
+        raise PendingReview(f"有 {pending} 条公告待人工复核，暂停小时评分")
+    if len(names) != 30 or len(set(names)) != 30:
+        raise Rejected(f"观察名单需 30 个不同合约，本轮仅核实 {len(set(names))} 个")
     return tuple(dict.fromkeys([BTC, *(check_symbol(x) for x in names)]))
 
 
@@ -97,12 +106,17 @@ async def cycle(dsn, summary, seconds):
 async def observe(dsn: str):
     with database(dsn) as db, Lease(db, "offline-public-observer") as lease:
         store = MarketStore(db)
+        failures = 0
         while True:
             lease.heartbeat()
-            store.event("market", "更新名单", "公开巡检中，暂停实时评分")
+            if not failures:
+                store.event("market", "更新名单", "公开巡检中，暂停实时评分")
             try:
                 summary = await asyncio.to_thread(survey, dsn, keys=None, scoring=True)
                 lease.heartbeat()
+                targets(summary)
+                store.event("market", "巡检通过", "已核实 30 个观察合约，正在订阅行情")
+                failures = 0
                 await cycle(dsn, summary, REFRESH // 1000)
             except (
                 ValueError,
@@ -113,5 +127,9 @@ async def observe(dsn: str):
                 httpx.HTTPError,
                 psycopg.Error,
             ) as exc:
-                store.event("market", "巡检未完成，稍后重试", type(exc).__name__)
-                await asyncio.sleep(60)
+                # Rejected 只含本地诊断。网络、数据库等其他异常不记录原始消息。
+                detail = str(exc) if isinstance(exc, Rejected) else type(exc).__name__
+                minutes = 30 if isinstance(exc, PendingReview) else min(2**failures, 15)
+                failures = min(4, failures + 1)
+                store.event("market", "巡检暂停", f"{detail}，{minutes} 分钟后重试")
+                await asyncio.sleep(60 * minutes)

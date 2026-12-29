@@ -1,4 +1,29 @@
 {
+  "https://www.okx.com/help/okx-to-delist-perpetual-futures-for-initusdt": {
+    "公布毫秒": 1798452010568,
+    "标题摘要": "894942712495dee489645e44ec9fb67c531761905b2a92498781e25e51d01c3d",
+    "范围": "USDT 永续提前下架",
+    "涉及合约": [
+      "INIT-USDT-SWAP"
+    ],
+    "原文截止毫秒": 1798617600000
+  },
+  "https://www.okx.com/help/okx-to-delist-perpetual-futures-for-flexusdt": {
+    "公布毫秒": 1798446608263,
+    "标题摘要": "08f41f8e8d7fa015e7fae3cf85d9f0a5b839600f8dd50f0f1cf52f08990be9e5",
+    "范围": "USDT 永续下架",
+    "涉及合约": [
+      "FLEX-USDT-SWAP"
+    ],
+    "原文截止毫秒": 1798588800000
+  },
+  "https://www.okx.com/help/okx-to-delist-xflex-spot-trading-pairs": {
+    "公布毫秒": 1798446605329,
+    "标题摘要": "b89274919bd11a0b9313341c1662e6a1e63e2c2b030fea94226d8d242d4deab3",
+    "范围": "XFLEX/USDT 现货下架",
+    "涉及合约": [],
+    "原文截止毫秒": 1798552800000
+  },
   "https://www.okx.com/help/okx-to-delist-zent-degen-and-scr-spot-trading-pairs": {
     "公布毫秒": 1798081103726,
     "标题摘要": "38b24d07ef535954e84b2b64ba910dc942054fba98a3b455700a3edd3d498153",
