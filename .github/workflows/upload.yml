@@ -1,0 +1,40 @@
+name: 上传 AutoSali 0.6.1 已核验的五个附件到草稿
+on:
+  push:
+    branches: [ "build/upload-061-86d543369" ]
+permissions:
+  actions: read
+  contents: write
+jobs:
+  upload:
+    runs-on: ubuntu-latest
+    if: github.repository == 'provestx/AutoSali' && github.actor == 'provestx'
+    timeout-minutes: 5
+    env:
+      GH_REPO: provestx/AutoSali
+    steps:
+      - name: 获取正式 Mac 构建的指定工件
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api repos/provestx/AutoSali/actions/artifacts/18135976168/zip > build.zip
+      - name: 分别核对五个附件与已发布标签的摘要
+        run: |
+          echo 'faaf83c4995df9da93b16306cad97d6c03e4606e8f70a49d5489e17f381d1e7f  build.zip' | sha256sum -c -
+          unzip -p build.zip AutoSali-0.6.1.zip > AutoSali-0.6.1.zip
+          unzip -p build.zip AutoSali-0.6.1.dmg > AutoSali-0.6.1.dmg
+          unzip -p build.zip AutoSali-0.6.1.dmg.sha256 > AutoSali-0.6.1.dmg.sha256
+          echo '{"bytes": 3445932, "commit": "86d543369823ec13e2a3d780346b15671b3e8b3e", "schema": "autosali.release.v1", "sha256": "d0ea6e2f81a10dc82ea34200411cd7340a5ed2e7bb9a779e31f7825b768acbb7", "version": "0.6.1"}' > AutoSali-0.6.1.manifest.json
+          echo 'd0ea6e2f81a10dc82ea34200411cd7340a5ed2e7bb9a779e31f7825b768acbb7  AutoSali-0.6.1.zip' > AutoSali-0.6.1.zip.sha256
+          echo 'd0ea6e2f81a10dc82ea34200411cd7340a5ed2e7bb9a779e31f7825b768acbb7  AutoSali-0.6.1.zip' | sha256sum -c -
+          echo 'fd052c94bd61b65d572d39f6fac6541bd210160a030be95720ec0f430de9fb80  AutoSali-0.6.1.manifest.json' | sha256sum -c -
+          echo 'd6a5019880e2d169a663e99165a4e3c306298d3c8eec28fbb7e29617fb8fc125  AutoSali-0.6.1.zip.sha256' | sha256sum -c -
+          echo '613fb01194d92e37a4d298344720f512354dc186426e2c5e9488eed09d95cf94  AutoSali-0.6.1.dmg' | sha256sum -c -
+          echo '04bc403c61f0c2b420d34052bddcb3fd6013c98230000665ddf790eac16dd4fe  AutoSali-0.6.1.dmg.sha256' | sha256sum -c -
+      - name: 仅向对应的空草稿上传文件
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$(gh api repos/provestx/AutoSali/releases/502202803 --jq '[.tag_name,.target_commitish,.draft,(.assets|length)] | @tsv')" = "$(printf 'v0.6.1\t86d543369823ec13e2a3d780346b15671b3e8b3e\ttrue\t0')"
+          test "$(gh api repos/provestx/AutoSali/commits/v0.6.1 --jq .sha)" = "86d543369823ec13e2a3d780346b15671b3e8b3e"
+          gh release upload v0.6.1 AutoSali-0.6.1.zip AutoSali-0.6.1.manifest.json AutoSali-0.6.1.zip.sha256 AutoSali-0.6.1.dmg AutoSali-0.6.1.dmg.sha256
