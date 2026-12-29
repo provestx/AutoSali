@@ -3,27 +3,26 @@
   import SwiftUI
 
   enum Style {
-    static let teal = Color(
-      nsColor: NSColor(name: nil) { appearance in
-        appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-          ? NSColor(srgbRed: 0.25, green: 0.83, blue: 0.73, alpha: 1)
-          : NSColor(srgbRed: 0.01, green: 0.45, blue: 0.39, alpha: 1)
+    private static func adaptive(_ day: UInt32, _ night: UInt32) -> Color {
+      Color(nsColor: NSColor(name: nil) { appearance in
+        let rgb = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? night : day
+        return NSColor(srgbRed: CGFloat((rgb >> 16) & 255) / 255,
+          green: CGFloat((rgb >> 8) & 255) / 255, blue: CGFloat(rgb & 255) / 255, alpha: 1)
       })
-    static let navigationIcon = Color(
-      nsColor: NSColor(name: nil) { appearance in
-        appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-          ? NSColor(srgbRed: 0.75, green: 0.84, blue: 0.86, alpha: 1)
-          : NSColor(srgbRed: 0.15, green: 0.32, blue: 0.36, alpha: 1)
-      })
-    static let violet = Color(
-      nsColor: NSColor(name: nil) { appearance in
-        appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-          ? NSColor(srgbRed: 0.72, green: 0.67, blue: 1, alpha: 1)
-          : NSColor(srgbRed: 0.31, green: 0.23, blue: 0.73, alpha: 1)
-      })
-    static let ink = Color(red: 0.06, green: 0.20, blue: 0.26)
-    static let loss = Color(nsColor: .systemRed)
-    static let amber = Color(nsColor: .systemOrange)
+    }
+
+    static let canvas = adaptive(0xF6F5F2, 0x191918)
+    static let surface = adaptive(0xFFFFFF, 0x252523)
+    static let inset = adaptive(0xF8F6F2, 0x30302D)
+    static let ink = adaptive(0x301D12, 0xFAEEE3)
+    static let copper = adaptive(0x92502B, 0xF3B484)
+    static let navigationIcon = adaptive(0x745946, 0xD9C2AD)
+    static let line = adaptive(0xE7E3DD, 0x41403D)
+    static let teal = adaptive(0x006E5B, 0x65D5BB)
+    static let violet = adaptive(0x5C50A1, 0xBEB3FF)
+    static let loss = adaptive(0xBE3337, 0xFF8580)
+    static let amber = adaptive(0x945609, 0xFFC671)
+
     static func percent(_ value: Double) -> String {
       String(format: "%.2f%%", value * 100)
     }
@@ -47,6 +46,108 @@
     static func eventTime(_ ms: Int) -> String { ShanghaiClock.event(ms) }
   }
 
+  extension View {
+    func panelSurface() -> some View {
+      let shape = RoundedRectangle(cornerRadius: 15, style: .continuous)
+      return background(Style.surface, in: shape)
+        .overlay(shape.strokeBorder(Style.line))
+        .shadow(color: Color.black.opacity(0.035), radius: 4, y: 2)
+    }
+
+    func quietGroup() -> some View {
+      padding(12).frame(maxWidth: .infinity, alignment: .leading)
+        .background(Style.inset, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+    }
+  }
+
+  struct AutoSaliLogo: View {
+    let size: CGFloat
+    private static let logo = Brand.logoURL.flatMap { NSImage(contentsOf: $0) }
+
+    var body: some View {
+      let shape = RoundedRectangle(cornerRadius: size * 0.24, style: .continuous)
+      Group {
+        if let logo = Self.logo {
+          Image(nsImage: logo).resizable().interpolation(.high).scaledToFit()
+        } else {
+          Text("A").bold().foregroundStyle(.black)
+        }
+      }
+      .frame(width: size, height: size)
+      .background(Color(red: 0.995, green: 0.989, blue: 0.98), in: shape)
+      .overlay(shape.strokeBorder(.black.opacity(0.09)))
+      .shadow(color: Color.black.opacity(0.06), radius: 2, y: 1)
+      .accessibilityHidden(true)
+    }
+  }
+
+  struct FilterField: View {
+    let prompt: String
+    @Binding var text: String
+
+    var body: some View {
+      HStack(spacing: 7) {
+        Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
+        TextField(prompt, text: $text).textFieldStyle(.plain).accessibilityLabel(prompt)
+        if !text.isEmpty {
+          Button { text = "" } label: {
+            Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+          }.buttonStyle(.plain).help("清空搜索").accessibilityLabel("清空搜索")
+        }
+      }.padding(.horizontal, 10).frame(minHeight: 31)
+        .background(Style.surface, in: RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Style.line))
+    }
+  }
+
+  /// 只在有足够空间时并排，超宽窗口仍然保持两栏。按每一行最高的内容排下一行。
+  struct PairedColumns: Layout {
+    let minimum: CGFloat
+    var spacing: CGFloat = 16
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+      let available = proposal.width ?? minimum
+      let width = available.isFinite ? available : minimum * 2 + spacing
+      return CGSize(width: width, height: arrange(width, subviews: subviews, at: nil))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+      _ = arrange(bounds.width, subviews: subviews, at: bounds.origin)
+    }
+
+    private func arrange(_ width: CGFloat, subviews: Subviews, at origin: CGPoint?) -> CGFloat {
+      let paired = width >= minimum * 2 + spacing && subviews.count > 1
+      let column = paired ? (width - spacing) / 2 : width
+      let proposal = ProposedViewSize(width: column, height: nil)
+      var y: CGFloat = 0
+      var rowHeight: CGFloat = 0
+      for (index, child) in subviews.enumerated() {
+        let second = paired && index % 2 == 1
+        if index > 0 && !second {
+          y += rowHeight + spacing
+          rowHeight = 0
+        }
+        rowHeight = max(rowHeight, child.sizeThatFits(proposal).height)
+        if let origin {
+          let x = origin.x + (second ? column + spacing : 0)
+          child.place(at: CGPoint(x: x, y: origin.y + y), anchor: .topLeading, proposal: proposal)
+        }
+      }
+      return y + rowHeight
+    }
+  }
+
+  struct SectionTitle: View {
+    let name: String
+    var body: some View {
+      HStack(spacing: 9) {
+        Capsule().fill(Style.copper).frame(width: 3, height: 15).accessibilityHidden(true)
+        Text(name).font(.system(size: 16, weight: .semibold)).foregroundStyle(Style.ink)
+          .fixedSize(horizontal: false, vertical: true).accessibilityAddTraits(.isHeader)
+      }
+    }
+  }
+
   struct Panel<Content: View>: View {
     var title: String
     var subtitle: String?
@@ -59,16 +160,14 @@
     var body: some View {
       VStack(alignment: .leading, spacing: 12) {
         VStack(alignment: .leading, spacing: 5) {
-          Text(title).font(.system(size: 15, weight: .semibold))
-            .accessibilityAddTraits(.isHeader)
+          SectionTitle(name: title)
           if let subtitle {
-            Text(subtitle).font(.callout).foregroundStyle(.secondary).fixedSize(
+            Text(subtitle).font(.callout).lineSpacing(3).foregroundStyle(.secondary).fixedSize(
               horizontal: false, vertical: true)
           }
         }
         content
-      }.padding(16).frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
+      }.padding(18).frame(maxWidth: .infinity, alignment: .leading).panelSurface()
     }
   }
 
@@ -76,12 +175,11 @@
     let name: String
     var tint: Color = Style.teal
     var body: some View {
-      let shape = RoundedRectangle(cornerRadius: 5)
+      let shape = RoundedRectangle(cornerRadius: 7, style: .continuous)
       Text(name).font(.callout.weight(.semibold)).monospacedDigit()
-        .foregroundStyle(.primary).fixedSize(horizontal: false, vertical: true)
-        .padding(.horizontal, 7).padding(.vertical, 3)
-        .background(tint.opacity(0.12), in: shape)
-        .overlay(shape.strokeBorder(tint.opacity(0.35)))
+        .foregroundStyle(tint).fixedSize(horizontal: false, vertical: true)
+        .padding(.horizontal, 8).padding(.vertical, 4)
+        .background(tint.opacity(0.095), in: shape)
         .layoutPriority(1)
     }
   }
@@ -94,7 +192,7 @@
     var body: some View {
       VStack(alignment: .leading, spacing: 5) {
         Text(name).font(.callout.weight(.medium)).foregroundStyle(.primary)
-        Text(value).font(.system(size: 22, weight: .semibold)).monospacedDigit()
+        Text(value).font(.system(size: 23, weight: .semibold, design: .rounded)).monospacedDigit()
           .lineLimit(1).minimumScaleFactor(0.60).allowsTightening(true)
           .foregroundStyle(tint).frame(minHeight: 27, alignment: .leading).help(value)
         Text(caption).font(.callout.monospacedDigit()).foregroundStyle(.primary.opacity(0.75))
@@ -110,8 +208,8 @@
     let detail: String
     var body: some View {
       VStack(alignment: .leading, spacing: 6) {
-        Text(title).font(.system(size: 25, weight: .bold)).accessibilityAddTraits(.isHeader)
-        Text(detail).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
+        Text(title).font(.system(size: 26, weight: .bold)).foregroundStyle(Style.ink).accessibilityAddTraits(.isHeader)
+        Text(detail).font(.callout).foregroundStyle(.secondary).lineSpacing(3).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
       }.frame(maxWidth: .infinity, alignment: .leading)
     }
   }

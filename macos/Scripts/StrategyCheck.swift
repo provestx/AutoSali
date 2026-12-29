@@ -3,15 +3,19 @@ import Foundation
 
 #if STRATEGY_WINDOW
   import SwiftUI
-  @main struct StrategyWindow: App {
+  @main @MainActor struct StrategyWindow: App {
+    @StateObject private var desk: StrategyDesk
+
+    init() {
+      let root = URL(fileURLWithPath: CommandLine.arguments[1])
+      let client = StrategyClient(root: root, home: root.appendingPathComponent("isolated"))
+      _desk = StateObject(wrappedValue: StrategyDesk(client: client))
+    }
+
     var body: some Scene {
       Window("交易策略 · 离线试用", id: "strategies") {
-        let root = URL(fileURLWithPath: CommandLine.arguments[1])
         ScrollView {
-          StrategyLibraryView(
-            client: StrategyClient(root: root, home: root.appendingPathComponent("isolated"))
-          )
-          .padding(20)
+          StrategyLibraryView(desk: desk).padding(20).onAppear { desk.refresh() }
         }.frame(minWidth: 640, minHeight: 520)
       }
     }

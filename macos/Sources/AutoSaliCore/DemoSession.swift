@@ -1017,6 +1017,10 @@ public struct DemoSessionControls: Sendable {
     public let action: Action
     fileprivate let at: Int
     fileprivate let status: DemoSessionStatus
+    public func remainingSeconds(at now: Int) -> Int {
+      guard now >= at, now - at < 60_000 else { return 0 }
+      return 60 - (now - at) / 1000
+    }
     public let strategy: RunStrategy?
     public let publicInput: Bool
     public let costAware: Bool
@@ -1162,7 +1166,7 @@ public struct DemoSessionControls: Sendable {
   {
     guard approvalID == proposal.id else { return nil }
     defer { cancel() }
-    guard let status, now >= proposal.at, now - proposal.at < 60_000,
+    guard let status, proposal.remainingSeconds(at: now) > 0,
       status.sessionId == proposal.status.sessionId, status.state == proposal.status.state,
       status.revision == proposal.status.revision, status.resumeExits == proposal.status.resumeExits,
       status.featureSha256 == proposal.status.featureSha256,

@@ -228,6 +228,7 @@
               Button("复制到草稿") {
                 model.draft = p
                 model.notice = "已复制到组合研究的候选参数"
+                model.page = .study
               }
               Spacer()
               Button(v.kind == "draft" ? "发布至演练" : "回滚到此版本") {
@@ -241,9 +242,9 @@
           Label(model.connected ? "尚无版本" : "版本记录尚未同步", systemImage: "doc.badge.plus")
         } description: {
           Text(model.connected ? "在组合研究中保存草稿后，可以在这里查看版本。" : "连接本机后台后可查看和管理研究版本。")
-        }.frame(maxWidth: .infinity, minHeight: 250)
-          .background(
-            Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 14))
+        } actions: {
+          Button("前往组合研究") { model.page = .study }.buttonStyle(.borderedProminent)
+        }.frame(maxWidth: .infinity, minHeight: 250).panelSurface()
       }
     }
   }
@@ -264,7 +265,7 @@
             Label("尚未连接后台，当前快照不含运行日志。", systemImage: "externaldrive")
               .foregroundStyle(.secondary)
           } else {
-            TextField("筛选事件", text: $filter.query).textFieldStyle(.roundedBorder)
+            FilterField(prompt: "筛选事件", text: $filter.query)
             MessageList(
               items: s.events.filter {
                 filter.query.isEmpty || $0.detail.localizedCaseInsensitiveContains(filter.query)

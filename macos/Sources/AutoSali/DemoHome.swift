@@ -1,6 +1,7 @@
 #if os(macOS)
   import AutoSaliCore
   import Charts
+  import Combine
   import Foundation
   import SwiftUI
 
@@ -121,9 +122,7 @@
 
   extension View {
     fileprivate func fundCard() -> some View {
-      padding(.horizontal, 14).padding(.vertical, 9)
-        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color.primary.opacity(0.08)))
+      padding(.horizontal, 15).padding(.vertical, 11).panelSurface()
     }
   }
 
@@ -228,10 +227,16 @@
 
     private func budget(_ name: String, _ value: String, _ limit: String) -> some View {
       VStack(alignment: .leading, spacing: 3) {
-        Text(name + " / 上限").font(.caption).foregroundStyle(.secondary)
+        Text(name + " / 上限").font(.callout).foregroundStyle(.secondary)
         let pair = Style.decimal(value) + " / " + Style.decimal(limit)
         Text(pair).lineLimit(1).minimumScaleFactor(0.8).help(pair)
           .font(.callout.weight(.medium).monospacedDigit())
+        if let used = Double(value), let cap = Double(limit), used.isFinite, cap.isFinite,
+          used >= 0, cap > 0 {
+          ProgressView(value: min(used, cap), total: cap)
+            .tint(used > cap ? Style.loss : Style.teal)
+            .accessibilityLabel(name)
+        }
       }.accessibilityElement(children: .combine)
     }
 
@@ -469,6 +474,10 @@
   }
 
   @MainActor struct DemoEquity: View, Equatable {
+    private final class Selection: ObservableObject {
+      @Published var time: Date?
+    }
+    @StateObject private var selection = Selection()
     let status: DemoSessionStatus
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
       lhs.status.verified == rhs.status.verified && lhs.status.source == rhs.status.source
@@ -486,15 +495,37 @@
           let low = series.map(\.value).min()!
           let high = series.map(\.value).max()!
           let pad = max(0.01, (high - low) * 0.12)
-          Chart(series) { point in
-            LineMark(
-              x: .value("时间", point.date), y: .value("权益", point.value),
-              series: .value("区间", point.segment)
-            )
-            .foregroundStyle(Style.teal).lineStyle(StrokeStyle(lineWidth: 2, lineJoin: .round))
-            PointMark(x: .value("时间", point.date), y: .value("权益", point.value))
-              .symbolSize(8).foregroundStyle(Style.teal)
+          let highlight = selection.time.flatMap { time in
+            series.min { abs($0.date.timeIntervalSince(time)) < abs($1.date.timeIntervalSince(time)) }
           }
+          if let sample = highlight ?? series.last {
+            HStack {
+              Text(highlight == nil ? "最近快照" : "选中快照").foregroundStyle(.secondary)
+              Text(ShanghaiClock.short(sample.date))
+              Text(Style.money(sample.value) + " USDT").fontWeight(.semibold)
+              Spacer()
+              if highlight != nil {
+                Button("回到最新") { selection.time = nil }.buttonStyle(.link)
+              }
+            }.monospacedDigit()
+          }
+          Chart {
+            ForEach(series) { point in
+              LineMark(
+                x: .value("时间", point.date), y: .value("权益", point.value),
+                series: .value("区间", point.segment)
+              )
+              .foregroundStyle(Style.teal).lineStyle(StrokeStyle(lineWidth: 2, lineJoin: .round))
+              PointMark(x: .value("时间", point.date), y: .value("权益", point.value))
+                .symbolSize(8).foregroundStyle(Style.teal)
+            }
+            if let highlight {
+              RuleMark(x: .value("时刻", highlight.date)).foregroundStyle(Color.secondary.opacity(0.4))
+              PointMark(x: .value("时刻", highlight.date), y: .value("权益", highlight.value))
+                .foregroundStyle(Style.teal).symbolSize(52)
+            }
+          }
+          .chartXSelection(value: $selection.time)
           .chartYScale(domain: (low - pad)...(high + pad))
           .chartYAxis { AxisMarks(position: .leading, values: .automatic(desiredCount: 4)) }
           .chartXAxis {
@@ -510,7 +541,7 @@
               }
             }
           }
-          .frame(height: 150)
+          .frame(height: 166)
           .accessibilityLabel("模拟专户权益，单位 USDT，按真实时刻绘制")
         }
       }

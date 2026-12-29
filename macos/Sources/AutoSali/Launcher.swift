@@ -41,7 +41,7 @@ import Foundation
           CommandMenu("运行") {
             Button("模拟盘会话") { model.page = .demoSession }.keyboardShortcut("1")
             Button("模拟盘观察") { model.page = .demoObserve }.keyboardShortcut("2")
-            Button("刷新状态") { Task { await model.refresh() } }.keyboardShortcut("r")
+            Button("刷新状态") { Task { await model.refresh(manual: true) } }.keyboardShortcut("r")
             Divider()
             Button("将窗口移到屏幕中央") { NSApp.mainWindow?.center() }
           }

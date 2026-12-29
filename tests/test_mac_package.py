@@ -43,6 +43,10 @@ def test_only_expected_payload_and_no_overwrite(source):
     with ZipFile(path) as files:
         prefix = "AutoSali-Mac-0.6.0/"
         assert files.testzip() is None
+        logo = files.read(prefix + "Sources/AutoSaliCore/Resources/AutoSali.png")
+        assert logo.startswith(b"\x89PNG") and logo[16:24] == (1600).to_bytes(4, "big") * 2
+        assert b"AutoSali.png" in files.read(prefix + "Scripts/build-mac.sh")
+        assert b"NSImage" in files.read(prefix + "Scripts/make-icon.swift")
         manifest = files.read(prefix + "SHA256SUMS").decode().splitlines()
         assert len(manifest) + 1 == len(files.namelist())
         assert files.getinfo(prefix + "verify.command").external_attr >> 16 & 0o100
@@ -81,7 +85,9 @@ def test_unified_install_works_without_swiftui_state_macro(source):
     assert "@ObservedObject var desk: ReleaseDesk" in page
     assert 'op: "installUnified"' in page
     assert "NSOpenPanel" not in page and "3M 研究包" not in page
-    assert "resumeExits" in page and "exitsOnly" in page
+    consent = (source / "Sources/AutoSali/SessionConsent.swift").read_text()
+    assert "resumeExits" in page and "exitsOnly" in consent
+    assert "remainingSeconds" in consent and "model.confirmDemo(proposal)" in consent
 
 
 def test_home_dashboard_bound_to_verified_account(source):
@@ -94,3 +100,16 @@ def test_home_dashboard_bound_to_verified_account(source):
     assert "ViewThatFits" in home and "GridRow" in home and "TimelineView" in home
     for name in ("portfolio", "scan", "candidates"):
         assert f"demo.{name}" in home
+
+
+def test_strategy_center_and_brand_are_accessible_before_configuration(source):
+    app = source / "Sources" / "AutoSali"
+    console = (app / "Console.swift").read_text()
+    page = (app / "DemoSessionPage.swift").read_text()
+    center = (app / "StrategyLibraryView.swift").read_text()
+    assert "AutoSaliLogo(" in console and "Powered by ProvMO 0.x" in console
+    assert page.index("StrategyButton(desk: library)") < page.index("if canChooseMode")
+    assert 'accessibilityIdentifier("strategy.center")' in center
+    assert '.keyboardShortcut("s", modifiers: [.command, .shift])' in center
+    assert "accessibilityReduceMotion" in center and "state.options(desk.edition)" in center
+    assert "PairedColumns(" in page and "PairedColumns(" in center

@@ -30,7 +30,12 @@
     var body: some View {
       VStack(alignment: .leading, spacing: 18) {
         if desk.info?.unifiedReady == true {
-          Heading(title: "ProvMO 0.1 · 双周期已核验", detail: "24 小时 / 180 秒实验 · r1 · 在模拟盘会话页选择预测周期")
+          HStack {
+            Label("ProvMO 0.1 · 双周期 r1 已核验", systemImage: "checkmark.seal.fill")
+              .font(.headline).foregroundStyle(Style.teal)
+            Spacer()
+            Text("在模拟盘会话页选择 24 小时或 180 秒").foregroundStyle(.secondary)
+          }.padding(14).panelSurface()
         }
         if let card = desk.current {
           HStack {
@@ -59,7 +64,9 @@
         } else {
           Heading(title: "ProvMO", detail: "本机离线研究  /  模型与软件分别更新")
           Panel(desk.info?.damaged == true ? "模型校验未通过" : "可选的原版 Daily 历史资料") {
-            Text("下方可安装双周期。仅在需要完整历史复算时另行检查 Daily 历史资料。")
+            Text(desk.info?.unifiedReady == true
+              ? "双周期模型已就绪。仅在需要完整历史复算时另行检查 Daily 历史资料。"
+              : "下方可安装双周期。仅在需要完整历史复算时另行检查 Daily 历史资料。")
             Text("安装后可核对权重、评估与历史样本。模型不会启用策略或发送订单。")
               .foregroundStyle(.secondary)
           }

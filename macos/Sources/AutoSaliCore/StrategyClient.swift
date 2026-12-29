@@ -160,14 +160,19 @@ public struct StrategyRule: Decodable, Sendable, Equatable {
     return parts.count == 2 ? name + " " + parts[1] : name
   }
 
-  public var thresholds: String {
-    func percent(_ points: Int?, _ old: Int?) -> String {
-      if let points { return NSDecimalNumber(decimal: Decimal(points) / 100).stringValue }
-      return old.map(String.init) ?? "—"
-    }
+  private func percent(_ points: Int?, _ old: Int?) -> String {
+    if let points { return NSDecimalNumber(decimal: Decimal(points) / 100).stringValue }
+    return old.map(String.init) ?? "—"
+  }
+  public var longSignal: String {
+    "上涨概率 ≥ \(percent(longProbBps, longPercent))% 且收益 > \(floorBps) bp"
+  }
+  public var shortSignal: String {
     let negative = floorBps == 0 ? "0" : "−\(floorBps)"
-    let signal =
-      "多头 ≥ \(percent(longProbBps, longPercent))% 且收益 > \(floorBps) bp  ·  空头 ≤ \(percent(shortProbBps, shortPercent))% 且收益 < \(negative) bp"
+    return "上涨概率 ≤ \(percent(shortProbBps, shortPercent))% 且收益 < \(negative) bp"
+  }
+  public var thresholds: String {
+    let signal = "多头 \(longSignal)\n空头 \(shortSignal)"
     return exitSummary.map { signal + "\n" + $0 } ?? signal
   }
 }

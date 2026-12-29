@@ -177,8 +177,11 @@
           software ? "核对兼容性并备份。新版安装在相邻目录，原目录保留。" : "历史资料与双周期候选单独校验。安装不启动策略。"
         ) {
           HStack {
-            Image(systemName: software ? "shippingbox.fill" : "cube.transparent.fill")
-              .font(.title).foregroundStyle(software ? Style.teal : Style.violet)
+            if software {
+              AutoSaliLogo(size: 42)
+            } else {
+              Image(systemName: "cube.transparent.fill").font(.title).foregroundStyle(Style.violet)
+            }
             VStack(alignment: .leading, spacing: 4) {
               Text(title + "  " + desk.currentVersion(channel)).font(.title3.weight(.semibold))
               Text(software ? "provestx/AutoSali · main" : "provestx/ProvMO · main").font(
@@ -187,6 +190,7 @@
             }
             Spacer()
             Button("检查版本") { desk.send(UpdateRequest(op: "check", channel: channel)) }
+              .buttonStyle(.borderedProminent).controlSize(.large)
           }
           Label("发现新版后，确认一次即可自动下载、校验 SHA-256 并安装。", systemImage: "checkmark.shield")
             .font(.caption).foregroundStyle(.secondary)

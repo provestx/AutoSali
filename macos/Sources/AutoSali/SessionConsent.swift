@@ -1,0 +1,159 @@
+#if os(macOS)
+  import AutoSaliCore
+  import SwiftUI
+
+  /// 确认内容来自同一次预览。滚动、计时和后台刷新均不重建授权。
+  @MainActor struct SessionConsent: View {
+    @EnvironmentObject var model: ConsoleModel
+    let proposal: DemoSessionControls.Confirmation
+
+    private struct Summary {
+      let title: String
+      let detail: String
+      let button: String
+      var sections: [(String, String)] = []
+    }
+
+    private var summary: Summary {
+      let title: String
+      let detail: String
+      let button: String
+      switch proposal.action {
+      case .monitor:
+        title = "启动专户观察？"
+        detail = "立即记录虚拟权益、持仓和未决事项。当前仅观察专户，不调用模型或提交委托。"
+        button = "启动观察"
+      case .start:
+        let resuming = model.demoStatus?.state == .paused && model.demoStatus?.model != nil
+        title = resuming ? "继续研究观察？" : "启动专户观察和历史复算？"
+        detail = "核对模拟专户后，使用 ProvMO 0.1 复算历史数据。不会提交委托。暂停研究后仍会刷新专户。"
+        button = resuming ? "确认继续" : "确认启动"
+      case .three:
+        if proposal.exitsOnly {
+          title = "只恢复原模拟组合收尾？"
+          let scope: String
+          if let frozen = proposal.exitStrategy {
+            scope = "\(frozen.allocation) · \(frozen.fingerprint)。"
+          } else {
+            scope = ""
+          }
+          detail = scope + "仅纳管原账本、数量、均价和保护归属可核对的余仓，立即并行只减仓，不等到期。未决币只查原单，不重发。未认领仓位和币种余额仅观察，不再开仓。"
+          button = "恢复收尾"
+          break
+        }
+        let rule: String
+        if let strategy = proposal.strategy {
+          let digest = String(strategy.digest.prefix(12))
+          let threshold = strategy.rule.thresholds
+          rule = "\(strategy.label) · 摘要 \(digest) · 最多 \(strategy.capacity) 个币种，每币单向净仓\n\(threshold)"
+        } else {
+          rule = "内置组合 · 上涨概率至少 55% 且预计收益为正做多，至多 45% 且收益为负做空，否则空仓。最多三个币种，可同时持有不同币的多仓和空仓"
+        }
+        let feed = proposal.publicInput
+          ? "预测和标签使用匿名公开成交线。只读，不连真实账户。模拟标记价偏离参考价超过 20 基点时不新增。"
+          : "预测和标签使用官方模拟行情。"
+        let trialTerms = proposal.usesPreviousTrial ? DemoSessionStatus.trialTerms : DemoSessionStatus.dynamicTerms
+        let terms = proposal.strictCost ? DemoSessionStatus.costTerms : trialTerms
+        let review = proposal.rolling && proposal.costAware ? terms : proposal.rolling
+          ? "每 180 秒按原策略复评，同向且风险、费用、盘口与保护合格才续持，最多十个窗口。反向、缺数或超时只减仓退出，核实平仓后再等新信号。"
+          : "目标到期只减仓退出。"
+        let full = proposal.notionalPercent == DemoSessionStatus.fullBudgetChoice
+        let limits = full ? DemoSessionStatus.fullLimits : "名义总额与保证金预占各限权益的 25%，多空不抵扣"
+        title = full ? "确认启动满仓探索？仅限模拟资金" : "确认启动三分钟模拟探索？"
+        let sections = [
+          ("本次授权", "仅限本人 OKX 官方模拟盘虚拟资金。ProvMO 0.1 仅提供 180 秒预测。"),
+          ("评估窗口", "立即读取 31 根完整分钟线，每 180 秒评估一次。目标从最近收盘整分钟起算 180 秒，中途启动时剩余时间更短。"),
+          ("行情与盘口", "\(feed) 按模拟盘口最多 100 档、入场限价 5 基点和退出侧 20 基点核对深度。"),
+          ("外推范围", "分批扫描合格 USDT 永续。BTC、ETH 为原域，其他币种未经验证，同意用外推结果尝试模拟交易。10 bp 费用对照，预计收益可能低于成本，尚未证明优势。"),
+          ("策略与席位", rule),
+          ("资金预算", "\(proposal.budget)。\(limits)。"),
+          ("委托与保护", "逐仓 IOC，沿用 1–10 倍杠杆，不加仓。名义超限暂停新增，超出幅度大于 0.5% 时按币只减仓，损失与资金限制不放宽。约 1% 本机止损和约 2% 模拟盘兜底。"),
+          ("持仓与退出", "\(review)暂停或断网须自行核对余仓。"),
+          ("数据与用途", "我确认本人非商业使用，所在地区和数据用途获准，同意本机另记 BTC、ETH 匿名公开现货与永续行情、影子预测及模拟反馈，不自动上传。"),
+        ]
+        return Summary(title: title, detail: "", button: "确认含外推的全市场探索", sections: sections)
+      case .experiment:
+        title = "启动 ProvMO 0.1 官方模拟实验？"
+        let sections = [
+          ("本次授权", "仅限欧易模拟专户虚拟资金。启动即记录专户，不强制成交。"),
+          ("评估窗口", "启动立即回读 25 根已确认小时线，每 3 分钟评估。ProvMO 0.1 预测 24 小时，小时输入相同沿用原预测。滚动结果仅供观察。"),
+          ("日频信号", "仅北京时间 07:00 至 08:00 生成的合格日频信号可进入模拟委托。上涨概率高于 50% 做多，低于 50% 做空，相等观望。"),
+          ("委托范围", "北京时间 08:00 后 5 分钟内只尝试一次 BTC-USDT-SWAP 最小张数逐仓 IOC。沿用 1–10 倍杠杆，不加仓，核验失败跳过。"),
+          ("保护与退出", "本机约 1% 止损，交易所约 2% 标记价兜底止损。目标期结束或保护不足时仅减本会话余仓。结束键停止新增，继续监测退出，不强制清仓。暂停或断网须自行核对专户。"),
+          ("数据与用途", "我确认本人非商业使用，所在地区允许，接受 OKX 数据用途限制和未经验证的实验风险。无盈利承诺。"),
+        ]
+        return Summary(title: title, detail: "", button: "接受并启动模拟实验", sections: sections)
+      case .retire:
+        title = "已在欧易模拟盘手动平仓？"
+        detail = "确认本人已手动平仓。只读复核原号、独立平仓记录、逐笔成交及专户空仓。核清后仅结束本机场次，原请求保留未知，不发单、不撤单、不恢复交易。"
+        button = "确认手动平仓并只读核对"
+      case .recover:
+        title = proposal.exitsOnly ? "复核并继续原场收尾？" : "复核并恢复原模拟会话？"
+        detail = "仅限原 OKX 模拟账户。连续两次核对身份、原委托、成交、仓位、保护与预算。不重发原单。"
+          + (proposal.exitsOnly ? "核清后仅继续收尾，不再开仓。" : "核清后按原策略和预算继续，可能产生新的模拟委托。")
+        button = proposal.exitsOnly ? "确认复核并收尾" : "确认复核并恢复"
+      case .end:
+        title = "结束本次模拟会话？"
+        detail =
+          proposal.immediateFinish
+          ? "停止新增。对原账本、数量、均价和保护已核实的模拟仓位立即并行只减仓，不等到期。未决币隔离核对，不重发。确认空仓且无挂单、保护或未决事项后结束。"
+          : model.demoStatus?.experiment == true
+          ? "停止新增，继续监测本会话退出条件并同步回执。结束操作不强制平仓，确认无仓及无未决事项后才结束。"
+          : "立即停止新增，继续核对持仓、保护及未决回执。确认空仓且无待处理事项后结束。不会代为撤单或平仓。"
+        button = proposal.immediateFinish ? "确认立即只减仓收尾" : "开始收尾"
+      case .delete:
+        title = "从本机删除模拟盘凭据？"
+        detail = "只移除本机模拟交易钥匙串条目。不会撤销欧易 API、取消委托或删除历史记录。"
+        button = "从本机删除"
+      }
+      return Summary(title: title, detail: detail, button: button)
+    }
+
+    var body: some View {
+      let info = summary
+      let sections = info.sections
+      return VStack(alignment: .leading, spacing: 0) {
+        HStack {
+          Text(info.title).font(.title2.bold()).foregroundStyle(Style.ink)
+            .accessibilityAddTraits(.isHeader)
+          Spacer()
+          Tag(name: "仅虚拟资金", tint: Style.violet)
+        }.padding(20)
+        Divider()
+        if !sections.isEmpty {
+          ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+              ForEach(Array(sections.enumerated()), id: \.offset) { index, paragraph in
+                VStack(alignment: .leading, spacing: 7) {
+                  SectionTitle(name: paragraph.0)
+                  Text(paragraph.1)
+                    .lineSpacing(4).monospacedDigit().fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+                }
+                if index < sections.count - 1 { Divider() }
+              }
+            }.padding(20)
+          }.frame(height: 326)
+        } else {
+          Text(info.detail).lineSpacing(4).fixedSize(horizontal: false, vertical: true).padding(20)
+        }
+        Divider()
+        TimelineView(.periodic(from: .now, by: 1)) { clock in
+          let seconds = proposal.remainingSeconds(at: Int(clock.date.timeIntervalSince1970 * 1000))
+          HStack {
+            Label(seconds > 0 ? "确认剩余 \(seconds) 秒" : "已过期，请取消后重新核对",
+              systemImage: "clock").font(.callout.monospacedDigit())
+              .foregroundStyle(seconds > 10 ? Color.secondary : Style.amber)
+            Spacer(minLength: 10)
+            Button("取消") { model.demo.cancel() }.keyboardShortcut(.cancelAction)
+            Button(info.button) { model.confirmDemo(proposal) }
+              .buttonStyle(.borderedProminent)
+              .tint(proposal.action == .monitor || proposal.action == .start ? Style.copper : Style.loss)
+              .disabled(seconds == 0 || model.disabled || model.demo.confirming?.id != proposal.id)
+              .accessibilityIdentifier("demo.confirm")
+          }.controlSize(.large)
+        }.padding(18)
+      }.frame(width: 588)
+    }
+  }
+#endif

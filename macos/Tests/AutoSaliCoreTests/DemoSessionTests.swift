@@ -826,6 +826,10 @@ extension DemoSessionTests {
       XCTAssertNil(controls.confirm(prior, at: time, modelReady: true))
       controls.prepare(.three, at: time, modelReady: true)
       let proposal = try XCTUnwrap(controls.confirming)
+      XCTAssertEqual(proposal.remainingSeconds(at: time), 60)
+      XCTAssertEqual(proposal.remainingSeconds(at: time+59999), 1)
+      XCTAssertEqual(proposal.remainingSeconds(at: time+60000), 0)
+      XCTAssertEqual(proposal.remainingSeconds(at: time-1), 0)
       XCTAssertEqual(proposal.strategy?.capacity, limit)
       if maximum == 5 {
         XCTAssertTrue(proposal.publicInput)
