@@ -1,0 +1,64 @@
+name: AutoSali 0.6.2 macOS check
+on:
+  push:
+    branches: [ "build/handoff-launch-062-check-de3a3347d" ]
+permissions:
+  contents: read
+jobs:
+  mac:
+    runs-on: macos-26-intel
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: de3a3347deeecdc9d91f3e2f654af341ca2d8f1e
+          persist-credentials: false
+      - name: 核对目标版本
+        run: test "$(git rev-parse HEAD)" = "de3a3347deeecdc9d91f3e2f654af341ca2d8f1e"
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+      - name: 使用 0.6.1 的原构建工具验证更新
+        run: |
+          git fetch --no-tags --depth=1 https://github.com/provestx/AutoSali.git 86d543369823ec13e2a3d780346b15671b3e8b3e
+          git worktree add --detach "$RUNNER_TEMP/old" 86d543369823ec13e2a3d780346b15671b3e8b3e
+          export OLD_APP="$RUNNER_TEMP/old"
+          PYTHONPATH="$OLD_APP/src" python3 - <<'PY'
+          import os
+          from pathlib import Path
+          from autosali.updates.runtime import verify_build_inputs
+          old = Path(os.environ['OLD_APP'])
+          verify_build_inputs(old,Path.cwd())
+          print('0.6.1 原构建条件核对成功')
+          PY
+          cd macos
+          /bin/bash "$OLD_APP/macos/Scripts/build-mac.sh" --prepare
+          codesign --verify --strict .build/pack.*/AutoSali.app
+          test -s .build/pack.*/AutoSali.app/Contents/Resources/AutoSali.png
+      - name: 核对本轮真实窗口回执和启动目标
+        run: |
+          set -euo pipefail
+          mkdir -m 700 "$RUNNER_TEMP/isolated"
+          mkdir -m 700 "$RUNNER_TEMP/isolated/run"
+          app=(macos/.build/pack.*/AutoSali.app)
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")" = 0.6.2
+          token="$(uuidgen | tr '[:upper:]' '[:lower:]')"
+          ready="$RUNNER_TEMP/isolated/run/window-$token"
+          AUTOSALI_HOME="$RUNNER_TEMP/isolated" /usr/bin/open -n -W "$app" --env "AUTOSALI_HOME=$RUNNER_TEMP/isolated" --args "--autosali-window=$token" &
+          waiting=$!
+          for attempt in {1..120}; do
+            if [[ -f "$ready" ]]; then break; fi
+            sleep 0.5
+          done
+          test "$(cat "$ready")" = ready
+          echo "已核验原生窗口已显示，请求标记来自本次安装。"
+          cat > "$RUNNER_TEMP/close.swift" <<'SWIFT'
+          import AppKit
+          let own = URL(fileURLWithPath: CommandLine.arguments[1]).resolvingSymlinksInPath().path
+          let apps = NSRunningApplication.runningApplications(withBundleIdentifier: "local.autosali.manager")
+          guard let app = apps.first(where: { $0.bundleURL?.resolvingSymlinksInPath().path == own }) else { exit(2) }
+          app.terminate()
+          SWIFT
+          xcrun swift "$RUNNER_TEMP/close.swift" "$PWD/$app"
+          wait "$waiting"
+
