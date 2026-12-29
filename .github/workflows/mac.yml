@@ -1,0 +1,82 @@
+name: AutoSali 0.6.1 macOS release
+on:
+  push:
+    branches: [ "build/upgrade-060-to-061-release-86d543369" ]
+permissions:
+  contents: read
+jobs:
+  mac:
+    runs-on: macos-latest
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 86d543369823ec13e2a3d780346b15671b3e8b3e
+          persist-credentials: false
+      - name: 核对目标版本
+        run: test "$(git rev-parse HEAD)" = "86d543369823ec13e2a3d780346b15671b3e8b3e"
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+      - name: 使用 0.6.0 的原构建工具验证更新
+        run: |
+          git fetch --no-tags --depth=1 https://github.com/provestx/AutoSali.git 35d92285a6c1aee1ae383cf97c487c258f152282
+          git worktree add --detach "$RUNNER_TEMP/old" 35d92285a6c1aee1ae383cf97c487c258f152282
+          export OLD_APP="$RUNNER_TEMP/old"
+          PYTHONPATH="$OLD_APP/src" python3 - <<'PY'
+          import os
+          from pathlib import Path
+          from autosali.updates.runtime import verify_build_inputs
+          old = Path(os.environ['OLD_APP'])
+          verify_build_inputs(old,Path.cwd())
+          print('0.6.0 原构建条件核对成功')
+          PY
+          cd macos
+          /bin/bash "$OLD_APP/macos/Scripts/build-mac.sh" --prepare
+          codesign --verify --strict .build/pack.*/AutoSali.app
+          test -s .build/pack.*/AutoSali.app/Contents/Resources/AutoSali.png
+          swift build -c debug --product AutoSali -Xswiftc -DAUTOSALI_MAC_CHECK
+      - name: 构建并核验双架构启动器及映像内的完整安装包
+        run: |
+          PYTHONPATH=src python3 scripts/package_release.py
+          PYTHONPATH=src python3 scripts/package_dmg.py
+          mkdir -p verify-mount
+          hdiutil attach -readonly -nobrowse -mountpoint "$PWD/verify-mount" dist/AutoSali-0.6.1.dmg
+          cmp dist/AutoSali-0.6.1.zip verify-mount/AutoSali.app/Contents/Resources/AutoSali.zip
+          codesign --verify --strict verify-mount/AutoSali.app
+          lipo verify-mount/AutoSali.app/Contents/MacOS/AutoSali -archs
+          lipo verify-mount/AutoSali.app/Contents/MacOS/AutoSali -verify_arch x86_64 arm64
+          hdiutil detach "$PWD/verify-mount"
+          cd dist
+          shasum -a 256 AutoSali-0.6.1.dmg > AutoSali-0.6.1.dmg.sha256
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: AutoSali-0.6.1-release
+          path: dist/AutoSali-0.6.1.*
+          if-no-files-found: error
+          retention-days: 2
+  views:
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 86d543369823ec13e2a3d780346b15671b3e8b3e
+          persist-credentials: false
+      - name: 核对目标版本并用内置离线样本检查两种窗口尺寸和两种外观
+        run: |
+          test "$(git rev-parse HEAD)" = "86d543369823ec13e2a3d780346b15671b3e8b3e"
+          TMPDIR=/tmp /bin/bash macos/verify.command
+      - name: 收集本次构建的只读离线样本检查结果
+        if: always()
+        run: |
+          mkdir -p report
+          unzip -oq macos/AutoSali-report-*.zip 'views/*.png' 'result.txt' -d report
+          test "$(find report -name '*.png' | wc -l)" -eq 60
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: AutoSali-0.6.1-views-macOS
+          path: report/
+          if-no-files-found: error
+          retention-days: 2
