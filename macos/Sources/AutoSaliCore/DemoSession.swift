@@ -386,6 +386,8 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
   public let threeContract: String?
   public let canThree, threeMinute: Bool?
   public let threePoints: [ThreePoint]?
+  public let scanRows: [ThreePoint]?
+  public let scanQueued, scanWaiting: [String]?
   public let nextThreeAt: Int?
   public struct ThreePoint: Decodable, Equatable, Sendable, Identifiable {
     public let instId: String
@@ -690,8 +692,18 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
       if let scan = threeScan {
         guard scan.valid, nextThreeAt == scan.scanAt + 180_000 else { throw ClientError.mismatch }
       }
-      if let points = threePoints, !points.isEmpty {
-        guard points.count <= max(3, strategy?.capacity ?? 3), Set(points.map(\.instId)).count == points.count else { throw ClientError.mismatch }
+      let queued = scanQueued ?? []
+      let waiting = scanWaiting ?? []
+      guard (threePoints?.count ?? 0) <= max(3, strategy?.capacity ?? 3),
+        (scanRows?.count ?? 0) <= min(256, threeScan?.scanVisited ?? 0),
+        queued.count <= min(256, threeScan?.scanRemaining ?? 0), waiting.count <= 5,
+        Set(queued + waiting).count == queued.count + waiting.count,
+        Set(queued).isDisjoint(with: (scanRows ?? []).map(\.instId)),
+        (queued + waiting).allSatisfy({
+          $0.range(of: #"\A[A-Z0-9]{1,40}-USDT-SWAP\z"#, options: .regularExpression) != nil
+        }) else { throw ClientError.mismatch }
+      for points in [threePoints ?? [], scanRows ?? []] where !points.isEmpty {
+        guard Set(points.map(\.instId)).count == points.count else { throw ClientError.mismatch }
         for item in points {
           let original = ["BTC-USDT-SWAP", "ETH-USDT-SWAP"].contains(item.instId)
           guard item.instId.range(of: #"\A[A-Z0-9]{1,40}-USDT-SWAP\z"#, options: .regularExpression) != nil,
@@ -712,7 +724,8 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
           } else if item.side != nil || item.generatedAt != nil { throw ClientError.mismatch }
         }
       }
-    } else if threeScan != nil || threePoints != nil || nextThreeAt != nil { throw ClientError.mismatch }
+    } else if threeScan != nil || threePoints != nil || nextThreeAt != nil
+      || scanRows != nil || scanQueued != nil || scanWaiting != nil { throw ClientError.mismatch }
     if let point = assessment {
       guard experiment == true, point.model == Self.modelName,
         point.cadenceMs == 180_000, point.horizonMs == 86_400_000,

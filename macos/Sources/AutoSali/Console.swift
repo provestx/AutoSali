@@ -7,6 +7,10 @@
   enum Page: String, CaseIterable, Identifiable {
     case demoSession = "模拟盘会话"
     case demoObserve = "模拟盘观察"
+    case scanner = "信号筛选"
+    case executions = "委托与成交"
+    case safety = "持仓与收尾"
+    case funds = "资金复盘"
     case overview = "回放总览"
     case pool = "币池评分"
     case orders = "回放委托与成交"
@@ -21,6 +25,10 @@
       switch self {
       case .demoSession: return "play.rectangle"
       case .demoObserve: return "chart.line.uptrend.xyaxis"
+      case .scanner: return "line.3.horizontal.decrease.circle"
+      case .executions: return "arrow.left.arrow.right"
+      case .safety: return "checkmark.shield"
+      case .funds: return "chart.bar.xaxis"
       case .overview: return "rectangle.grid.2x2"
       case .pool: return "chart.bar.xaxis"
       case .orders: return "list.bullet.rectangle"
@@ -302,17 +310,16 @@
             .help("拖动此处移动窗口")
           List(selection: $model.page) {
             Section("欧易模拟盘") {
-              navigationItem(.demoSession)
-              navigationItem(.demoObserve)
-            }
-            Section("公开行情与离线演练") {
-              ForEach([Page.overview, .pool, .orders, .risk]) { item in
+              ForEach([Page.demoSession, .scanner, .executions, .safety, .funds, .demoObserve]) { item in
                 navigationItem(item)
               }
             }
-            Section("工作区") {
-              ForEach([Page.study, .provmo, .versions, .logs, .updates]) { item in
-                navigationItem(item)
+            Section("工具") {
+              ForEach([Page.provmo, .logs, .updates]) { item in navigationItem(item) }
+              DisclosureGroup("离线研究与演练") {
+                ForEach([Page.overview, .pool, .orders, .risk, .study, .versions]) { item in
+                  navigationItem(item)
+                }
               }
             }
           }.listStyle(.sidebar).environment(\.defaultMinListRowHeight, 31)
@@ -358,6 +365,10 @@
               switch model.page ?? .demoSession {
               case .demoSession: DemoSessionPage(desk: model.desk)
               case .demoObserve: DemoObservePage(load: { try await Client().demoObserve($0) })
+              case .scanner: ScannerPage()
+              case .safety: ProtectionPage()
+              case .executions: DemoObservePage(focus: .executions) { try await Client().demoObserve($0) }
+              case .funds: DemoObservePage(focus: .funds) { try await Client().demoObserve($0) }
               case .overview: Overview()
               case .pool: PoolView()
               case .orders: OrdersView()
@@ -416,9 +427,11 @@
         .task {
           while !Task.isCancelled {
             if !model.busy { await model.refresh() }
-            let delay =
-              model.demoStatus?.processing == true
-              ? 1 : (model.page == .demoSession || model.demoStatus?.canPause == true ? 3 : 10)
+            let state = model.demoStatus
+            let needsProof = state?.processing == true || state?.pending == true
+              || state?.finishing == true || state?.recoveryChecks != nil
+            let visible = [Page.demoSession, .scanner, .safety].contains(model.page ?? .demoSession)
+            let delay = needsProof ? 1 : (visible || state?.canPause == true ? 3 : 10)
             do { try await Task.sleep(for: .seconds(delay)) } catch { return }
           }
         }
