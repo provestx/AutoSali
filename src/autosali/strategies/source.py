@@ -107,9 +107,10 @@ def _component_url(commit, name):
 
 def download(commit, rule):
     require(rule.compatible, "此策略不适用于当前软件")
+    from .intent import Policy
     from .parameters import Parameters
 
-    if type(rule) is Parameters:
+    if type(rule) in (Parameters, Policy):
         entry = {
             "manifest": rule.entry()["rule"],
             "digest": rule.digest,

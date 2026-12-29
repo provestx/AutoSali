@@ -131,7 +131,7 @@
     @ObservedObject var desk: StrategyDesk
 
     var body: some View {
-      Panel("策略中心", "仅用于 180 秒模拟探索。选择后，在「策略与资金」勾选「使用策略库」。") {
+      Panel("策略中心", "先安装再选择。按策略声明的周期使用，仅限官方模拟。") {
         HStack(spacing: 10) {
           if let state = desk.state, !state.versions.isEmpty {
             Picker("策略版本", selection: $desk.version) {
@@ -156,7 +156,7 @@
           let items = state.options(version: desk.version)
           let exits = items.first?.rule.exits == true
           if let revision = state.componentRevision {
-            Text("参数目录第 \(revision) 版 · 模拟盘 180 秒 · 仅保存下次选择")
+            Text("参数目录第 \(revision) 版 · 仅保存下次选择")
               .font(.callout).foregroundStyle(.secondary)
           }
           ForEach(state.unsupported ?? [], id: \.digest) { row in
@@ -164,7 +164,7 @@
               .foregroundStyle(Style.amber).fixedSize(horizontal: false, vertical: true)
           }
           HStack {
-            Label(exits ? "分币止盈止损" : "五币组合", systemImage: "slider.horizontal.3")
+            Label(items.first?.rule.intent == true ? "独立意图策略" : exits ? "分币止盈止损" : "五币组合", systemImage: "slider.horizontal.3")
               .font(.headline)
             Text("按各档上限选择").foregroundStyle(.secondary)
             Spacer()
@@ -225,7 +225,15 @@
               .accessibilityHint(row.label)
           }
         }.frame(minHeight: 26)
-        StrategyConditions(rule: row.rule)
+        if row.rule.intent {
+          Text(row.rule.thresholds).font(.callout)
+          if let first = row.rule.validFromMs, let until = row.rule.validUntilMs {
+            Text("北京 " + DemoSessionStatus.beijingTime(first) + " 至 " + DemoSessionStatus.beijingTime(until))
+              .font(.caption).foregroundStyle(.secondary)
+          }
+        } else {
+          StrategyConditions(rule: row.rule)
+        }
         Text(row.rule.scope).font(.caption).foregroundStyle(.secondary)
         DisclosureGroup("来源与校验") {
           VStack(alignment: .leading, spacing: 5) {
@@ -251,7 +259,7 @@
         Text(approval.verb + " · " + row.label).font(.title2.bold())
         Text(row.source).foregroundStyle(.secondary)
         StrategyConditions(rule: row.rule).quietGroup()
-        Text(row.rule.scope + " · 仅限 180 秒虚拟实验，未证明优势。")
+        Text(row.rule.scope + " · 仅限虚拟实验，未证明优势。")
         Text("SHA-256 " + row.digest).font(.system(.caption, design: .monospaced))
           .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
         Text(approval.action == .install ? "仅安装到本机，不会自动选择。" : "只保存下次选择。当前会话不变，启动需单独确认。")

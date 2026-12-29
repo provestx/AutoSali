@@ -60,6 +60,40 @@ final class ComponentTests: XCTestCase {
     #endif
   }
 
+  func testObservationRequiresMatchingHostCapabilitiesAndFrozenSelection() throws {
+    let token = String(repeating: "a", count: 64)
+    let row: [String: Any] = [
+      "version": "9.1.0", "digest": digest, "commit": String(repeating: "b", count: 40),
+      "schema": "provmo.heads.v2", "minProtocol": "1.1.0", "beforeProtocol": "2.0.0",
+      "bytes": 256, "installed": true, "damaged": false, "legacy": false,
+      "horizons": [900, 300, 180], "observationHorizons": [900, 180], "observation": 900,
+      "offlineHorizons": [300], "lookbacks": [4, 4, 4],
+      "inputs": [["c"], ["c"], ["c"]], "outputs": [["pUp"], ["pUp"], ["pUp"]],
+    ]
+    func read(_ changes: [String: Any] = [:]) throws -> ModelCatalog {
+      let value: [String: Any] = [
+        "token": token, "protocol": "1.1.0", "selected": digest, "componentSelected": digest,
+        "rows": [row.merging(changes) { _, new in new }],
+        "capabilities": ["observation": [180, 900], "offline": [300, 1800], "hourly": [86400]],
+      ]
+      return try JSONDecoder().decode(ModelCatalog.self,
+        from: JSONSerialization.data(withJSONObject: value))
+    }
+    let catalog = try read()
+    XCTAssertEqual(catalog.current?.periodSummary, "15 分钟 · 5 分钟（离线） · 3 分钟")
+    let request = try XCTUnwrap(catalog.changingObservation(to: 180))
+    XCTAssertEqual(request.horizonSeconds, 180)
+    XCTAssertEqual(request.token, token)
+    XCTAssertFalse(request.confirmed)
+    XCTAssertNil(catalog.changingObservation(to: 900))
+    XCTAssertNil(catalog.changingObservation(to: 300))
+    XCTAssertNil(try read(["horizons": [900, 180, 180]]).changingObservation(to: 180))
+    XCTAssertNil(try read(["minProtocol": "1.2.0"]).changingObservation(to: 180))
+    XCTAssertNil(try read(["observationHorizons": [900, 300, 180]]).changingObservation(to: 300))
+    XCTAssertNil(try read(["damaged": true]).changingObservation(to: 180))
+    XCTAssertNil(try read(["schema": "unknown"]).changingObservation(to: 180))
+  }
+
   func testModelRequestBindsBothHeadsAndBlocksUnknownRequirements() throws {
     let key = String(repeating: "1", count: 64)
     let token = String(repeating: "2", count: 64)

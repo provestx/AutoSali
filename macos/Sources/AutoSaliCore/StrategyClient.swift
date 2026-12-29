@@ -76,6 +76,11 @@ public struct RunStrategy: Decodable, Sendable, Equatable {
   }
 
   var valid: Bool {
+    if rule.intent {
+      guard let limit, rule.validIntent(digest: digest) else { return false }
+      return (1...rule.maxPositions).contains(limit)
+    }
+    if rule.hasIntentFields { return false }
     if rule.parameters {
       guard let limit, rule.validParameters(digest: digest) else { return false }
       return (1...rule.maxPositions).contains(limit)
@@ -137,6 +142,42 @@ public struct StrategyRule: Codable, Sendable, Equatable {
   public static let parameterSchema = "autosali.parameters.v1"
   public var parameters: Bool { schema == Self.parameterSchema }
 
+  public let universe: String?
+  public let horizons: [Int]?
+  public let symbols: [String]?
+  public let validFromMs, validUntilMs, targetBps, tailBps, rebalanceEvery: Int?
+  public let allowExtrapolation, coverCosts: Bool?
+  public var intent: Bool { schema == "autosali.intent.v1" }
+  var hasIntentFields: Bool {
+    universe != nil || horizons != nil || symbols != nil || validFromMs != nil || validUntilMs != nil
+      || targetBps != nil || tailBps != nil || rebalanceEvery != nil || allowExtrapolation != nil || coverCosts != nil
+  }
+  public func supports(_ seconds: Int, at target: Int) -> Bool {
+    intent && horizons?.contains(seconds) == true && (validFromMs ?? Int.max) <= target && target < (validUntilMs ?? 0)
+  }
+  func validIntent(digest: String) -> Bool {
+    guard intent, componentVersion(minProtocol) == [1, 2, 0],
+      let upper = componentVersion(beforeProtocol), [1, 2, 0].lexicographicallyPrecedes(upper),
+      componentVersion(version) != nil, minApp == nil, maxAppExclusive == nil,
+      id.range(of: #"\A[a-z][a-z0-9-]{0,39}\z"#, options: .regularExpression) != nil,
+      ["direction-mean.v1", "probability-mean.v1"].contains(engine),
+      modelCapability == "provmo.forecast.v1", risk == "isolated-net-no-add-reduce-only.v1",
+      let first = validFromMs, let until = validUntilMs, 0 < first, first < until, until < 253402300800000,
+      let horizons, (1...8).contains(horizons.count), Set(horizons).count == horizons.count,
+      horizons.contains(horizonSeconds), horizons.allSatisfy({ (60...86400).contains($0) && $0 % 60 == 0 }),
+      let symbols, symbols.count <= 1024, Set(symbols).count == symbols.count,
+      symbols.allSatisfy({ $0.range(of: #"\A[A-Z0-9]{1,32}-USDT-SWAP\z"#, options: .regularExpression) != nil }),
+      universe == (symbols.isEmpty ? "okx-demo-linear-usdt-swaps" : "declared-symbols"),
+      allowExtrapolation != nil, coverCosts != nil, (1...24).contains(rebalanceEvery ?? 0),
+      (1...10000).contains(targetBps ?? 0), (1...500).contains(tailBps ?? 0),
+      (1...5).contains(maxPositions), comparisonBps == 10, (0...100).contains(floorBps),
+      longPercent == nil, shortPercent == nil, let long = longProbBps, let short = shortProbBps,
+      (5000...9900).contains(long), (100...5000).contains(short), short <= 10000 - long,
+      (1...60).contains(stopLossBps ?? 0), (1...120).contains(takeProfitBps ?? 0),
+      validHex(digest, count: 64) else { return false }
+    return matchesDigest(digest)
+  }
+
   func validParameters(digest: String) -> Bool {
     let reader = [1, 0, 0]
     guard parameters, let lower = componentVersion(minProtocol),
@@ -152,6 +193,10 @@ public struct StrategyRule: Codable, Sendable, Equatable {
       (5050...6500).contains(long), shortProbBps == 10000 - long,
       (1...60).contains(stopLossBps ?? 0), (1...120).contains(takeProfitBps ?? 0),
       validHex(digest, count: 64) else { return false }
+    return matchesDigest(digest)
+  }
+
+  private func matchesDigest(_ digest: String) -> Bool {
     #if canImport(CryptoKit)
       let encoder = JSONEncoder()
       encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
@@ -167,9 +212,9 @@ public struct StrategyRule: Codable, Sendable, Equatable {
   public let longPercent, shortPercent, longProbBps, shortProbBps: Int?
   public let horizonSeconds, floorBps, comparisonBps, maxPositions: Int
   public let takeProfitBps, stopLossBps: Int?
-  public var edition: StrategyEdition? { parameters ? nil : StrategyEdition.allCases.first { $0.version == version } }
+  public var edition: StrategyEdition? { (parameters || intent) ? nil : StrategyEdition.allCases.first { $0.version == version } }
   public var displayVersion: String {
-    if parameters { return version }
+    if parameters || intent { return version }
     if let edition { return edition.rawValue }
     switch version {
     case "4.0.0": return "0.4"
@@ -182,17 +227,24 @@ public struct StrategyRule: Codable, Sendable, Equatable {
   public var exits: Bool { engine == "autosali.direction.3m.v4" && (parameters || maxPositions == 5) }
   public var five: Bool { exits || engine == "autosali.direction.3m.v3" && maxPositions == 5 }
   public var exitSummary: String? {
-    guard exits, let profit = takeProfitBps, let loss = stopLossBps else { return nil }
+    guard exits || intent, let profit = takeProfitBps, let loss = stopLossBps else { return nil }
     func rate(_ bps: Int) -> String {
       NSDecimalNumber(decimal: Decimal(bps) / 100).stringValue + "%"
     }
     return "止盈 " + rate(profit) + " · 止损 " + rate(loss) + " · 按成交均价与标记价计算"
   }
 
-  public var multi: Bool { five || engine == "autosali.direction.3m.v2" && maxPositions == 3 }
-  public var scope: String { parameters ? "组合 · 最多 \(maxPositions) 币" : five ? "五币组合 · 可选 1–5 币" : multi ? "组合 · 可选 1–3 币" : "旧版 · 限 1 币" }
+  public var multi: Bool { intent || five || engine == "autosali.direction.3m.v2" && maxPositions == 3 }
+  public var scope: String {
+    if intent {
+      let source = universe == "okx-demo-linear-usdt-swaps" ? "开放候选" : "限定合约"
+      let periods = (horizons ?? []).map { ModelCatalog.Row.period($0) }.joined(separator: "、")
+      return "\(periods) · \(source) · 最多 \(maxPositions) 席"
+    }
+    return parameters ? "组合 · 最多 \(maxPositions) 币" : five ? "五币组合 · 可选 1–5 币" : multi ? "组合 · 可选 1–3 币" : "旧版 · 限 1 币" }
 
   public var title: String {
+    if intent { return "意图策略 · " + id }
     if parameters { return "参数策略 · " + id }
     let parts = id.split(separator: "-")
     let name: String
@@ -209,15 +261,21 @@ public struct StrategyRule: Codable, Sendable, Equatable {
     if let points { return NSDecimalNumber(decimal: Decimal(points) / 100).stringValue }
     return old.map(String.init) ?? "—"
   }
+  private var voteName: String { engine == "direction-mean.v1" ? "判向分数" : "上涨概率" }
   public var longSignal: String {
-    "上涨概率 ≥ \(percent(longProbBps, longPercent))% 且收益 > \(floorBps) bp"
+    "\(voteName) ≥ \(percent(longProbBps, longPercent))% 且收益 > \(floorBps) bp"
   }
   public var shortSignal: String {
     let negative = floorBps == 0 ? "0" : "−\(floorBps)"
-    return "上涨概率 ≤ \(percent(shortProbBps, shortPercent))% 且收益 < \(negative) bp"
+    return "\(voteName) ≤ \(percent(shortProbBps, shortPercent))% 且收益 < \(negative) bp"
   }
   public var thresholds: String {
-    let signal = "多头 \(longSignal)\n空头 \(shortSignal)"
+    var signal = "多头 \(longSignal)\n空头 \(shortSignal)"
+    if intent {
+      signal += "\n不利尾部上限 \(tailBps ?? 0) bp · 每 \(rebalanceEvery ?? 1) 格复核"
+      signal += coverCosts == true ? " · 要求覆盖成本" : " · 成本仅作对照"
+      signal += allowExtrapolation == true ? " · 允许未验证外推" : " · 仅原生"
+    }
     return exitSummary.map { signal + "\n" + $0 } ?? signal
   }
 }
@@ -225,7 +283,7 @@ public struct StrategyRule: Codable, Sendable, Equatable {
 public struct StrategyEntry: Decodable, Sendable, Identifiable, Equatable {
   public let sourceDigest: String?
   var selectable: Bool {
-    if rule.parameters {
+    if rule.parameters || rule.intent {
       return compatible && sourceDigest == nil && validHex(commit ?? "", count: 40)
         && (1...4096).contains(bytes) && RunStrategy(self).valid
     }

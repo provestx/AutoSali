@@ -7,6 +7,21 @@ public struct ModelCatalog: Decodable, Sendable {
     public let bytes: Int
     public let installed, damaged, legacy: Bool
     public let horizons: [Int]
+    public let schema: String?
+    public let observation: Int?
+    public let observationHorizons, offlineHorizons: [Int]?
+
+    public static func period(_ seconds: Int) -> String {
+      if seconds == 86_400 { return "24 小时" }
+      return seconds >= 60 && seconds % 60 == 0 ? "\(seconds / 60) 分钟" : "\(seconds) 秒"
+    }
+
+    public var periodSummary: String {
+      horizons.map { value in
+        let suffix = offlineHorizons?.contains(value) == true ? "（离线）" : ""
+        return Self.period(value) + suffix
+      }.joined(separator: " · ")
+    }
     public let lookbacks: [Int]?
     public let reason, runtime, minProtocol, beforeProtocol: String?
     public let inputs, outputs: [[String]]?
@@ -28,6 +43,10 @@ public struct ModelCatalog: Decodable, Sendable {
       return lines.joined(separator: "\n")
     }
   }
+  public struct Capabilities: Decodable, Sendable {
+    public let observation, offline, hourly: [Int]
+  }
+  public let capabilities: Capabilities?
   public let token, `protocol`: String
   public let revision: Int?
   public let selected, componentSelected, previous, issue: String?
@@ -43,11 +62,47 @@ public struct ModelCatalog: Decodable, Sendable {
     return request
   }
 
-  public func request(for row: Row) -> UpdateRequest? {
-    guard rows.contains(row), row.reason == nil, (issue == nil || row.legacy),
-      row.horizons.sorted() == [180, 86400], row.bytes > 0,
+  private func accepts(_ row: Row) -> Bool {
+    guard rows.contains(row), row.reason == nil, (issue == nil || row.legacy), row.bytes > 0,
       [token, row.digest].allSatisfy({ validHex($0, count: 64) }), validHex(row.commit, count: 40)
-    else { return nil }
+    else { return false }
+    if row.schema == nil || row.schema == "provmo.heads.v1" {
+      return row.horizons.sorted() == [180, 86400]
+    }
+    if row.schema == "provmo.forecast.v1" {
+      guard !row.legacy, componentVersion(row.minProtocol) == [1, 2, 0],
+        let upper = componentVersion(row.beforeProtocol), [1, 2, 0].lexicographicallyPrecedes(upper),
+        ["linear-ppm.v1", "standardized-linear-ppm.v1"].contains(row.runtime ?? ""), row.observationHorizons == [],
+        row.offlineHorizons == row.horizons, row.horizonSummary != nil else { return false }
+      return (1...8).contains(row.horizons.count) && Set(row.horizons).count == row.horizons.count
+        && row.horizons.allSatisfy { (60...86400).contains($0) && $0 % 60 == 0 }
+    }
+    guard !row.legacy, row.schema == "provmo.heads.v2", let capabilities,
+      let current = componentVersion(self.protocol), let lower = componentVersion(row.minProtocol),
+      let upper = componentVersion(row.beforeProtocol), !lower.lexicographicallyPrecedes([1, 1, 0]),
+      !current.lexicographicallyPrecedes(lower), current.lexicographicallyPrecedes(upper),
+      let chosen = row.observation, let observed = row.observationHorizons,
+      observed.contains(chosen), observed == row.horizons.filter(capabilities.observation.contains),
+      row.offlineHorizons == row.horizons.filter(capabilities.offline.contains),
+      row.horizonSummary != nil else { return false }
+    let all = capabilities.observation + capabilities.offline + capabilities.hourly
+    return Set(all).count == all.count && Set(row.horizons).count == row.horizons.count
+      && row.horizons.allSatisfy { $0 > 0 && $0 % 60 == 0 && all.contains($0) }
+  }
+
+  public func changingObservation(to seconds: Int) -> UpdateRequest? {
+    guard let row = current, componentSelected == row.digest, accepts(row),
+      row.schema == "provmo.heads.v2", row.observation != seconds,
+      row.observationHorizons?.contains(seconds) == true else { return nil }
+    var request = UpdateRequest(op: "selectComponent", channel: .model)
+    request.token = token
+    request.digest = row.digest
+    request.horizonSeconds = seconds
+    return request
+  }
+
+  public func request(for row: Row) -> UpdateRequest? {
+    guard accepts(row) else { return nil }
     let op: String
     if row.installed && !row.damaged {
       guard row.digest != selected else { return nil }

@@ -12,7 +12,20 @@ from contextlib import contextmanager
 from decimal import Decimal as D
 
 from .. import demo_three as three
-from . import MINUTE, NS, PUBLIC, ROOT, SCHEMA, STEP, SWAPS, digest, encode, missing, now
+from . import (
+    MINUTE,
+    NS,
+    PUBLIC,
+    ROOT,
+    SCHEMA,
+    STEP,
+    SWAPS,
+    digest,
+    encode,
+    missing,
+    now,
+    observation,
+)
 from .evidence import bar, basis, mid, outcome, pair, uid
 from .schedule import CONTRACT, INELIGIBLE, LAGGED, LEAD, NATIVE, candidate, window
 
@@ -87,6 +100,7 @@ def database(home, write=False):
     CREATE TABLE IF NOT EXISTS export_revision(day TEXT PRIMARY KEY,revision INTEGER);
     CREATE TABLE IF NOT EXISTS local_alias(key TEXT PRIMARY KEY,alias TEXT);
     """)
+    observation.prepare(db)
     return db
 
 
@@ -116,6 +130,7 @@ class Tape:
         self.last_grid = None
         self.spreads = {}
         self.issuing = None
+        self.comparisons = []
         self.component = None
         self.shadow = None
         self.shadow_state = None
@@ -129,7 +144,7 @@ class Tape:
         try:
             with self.db:
                 yield
-            if not self.issuing:
+            if not self.issuing and not self.comparisons:
                 return
             confirmed = self.clock()
             mono = self.monotonic()
@@ -166,7 +181,10 @@ class Tape:
                         clockReversed=confirmed < pred["writtenAtMs"] or abs(drift) > 100 * NS,
                         **INELIGIBLE,
                     )
+                for row, generated_mono in self.comparisons:
+                    observation.seal(self, row, generated_mono, confirmed, mono)
         finally:
+            self.comparisons.clear()
             self.issuing = None
 
     def put(self, kind, sym=None, src=None, *, key=None, **data):
@@ -266,6 +284,8 @@ class Tape:
             if channel == "history-candles" and (
                 not old or old["close"] != b["close"] or old["volume"] != b["volume"]
             ):
+                if src == self.source:
+                    observation.settle(self, changed=(sym, k + MINUTE))
                 for (payload,) in self.db.execute(
                     "SELECT body FROM todo WHERE spec=? AND due IN (?,?)",
                     (GRID, k + MINUTE, k + MINUTE + STEP),
@@ -391,15 +411,25 @@ class Tape:
             shadow=shadow,
         )
         # 研究旁路独立记录，不把新输出混入旧版预测、资格或策略的输入。
-        if planned and self.component and not failed and self.issuing is not None:
-            try:
-                self._compare_component(sym, t, cutoff, end, sample_id, bars)
-            except (ValueError, ArithmeticError, TypeError, KeyError):
-                self.health("component_inference_rejected")
+        if (
+            planned
+            and self.component
+            and self.component.observation == 180
+            and not failed
+            and self.issuing is not None
+        ):
+            self.compare_component(sym, t, cutoff, end, sample_id, bars)
         return result
 
+    def compare_component(self, sym, t, cutoff, end, sample_id, bars):
+        try:
+            self._compare_component(sym, t, cutoff, end, sample_id, bars)
+        except (ValueError, ArithmeticError, TypeError, KeyError):
+            self.health("component_inference_rejected")
+
     def _compare_component(self, sym, t, cutoff, end, sample_id, bars):
-        head = self.component.head(180)[0]
+        horizon = self.component.observation
+        head = self.component.head(horizon)[0]
         if head.needs_eth and sym != SWAPS[0]:
             return  # 参考币不作为自身预测对象
         if head.lookback > len(bars):
@@ -415,17 +445,23 @@ class Tape:
                     "component_input_gap", symbol=SWAPS[1], sampleId=sample_id, reason=reason
                 )
                 return
+        observation.bind(self)
         comparison = self.component.score(
-            180,
+            horizon,
             [b["close"] for b in bars],
             [b["volume"] for b in bars],
             eth_closes=[b["close"] for b in eth],
         )
         issued = self.clock()
         if cutoff <= issued < t:
-            self.health(
-                "component_shadow",
+            generated_mono = self.monotonic()
+            record = self.put(
+                "health",
+                status="component_shadow",
                 component=comparison,
+                horizonSeconds=horizon,
+                inputEndExclusiveMs=end,
+                lastInputReadyUtcNs=str(max(int(b["readyUtcNs"]) for b in [*bars, *eth])),
                 symbol=sym,
                 sampleId=sample_id,
                 scheduledAtMs=t,
@@ -434,6 +470,7 @@ class Tape:
                 barIds=[b["barId"] for b in bars],
                 ethBarIds=[b["barId"] for b in eth],
             )
+            self.comparisons.append((record, generated_mono))
         else:
             self.health("component_late", symbol=sym, sampleId=sample_id)
 
@@ -689,6 +726,7 @@ class Tape:
                 self.label(item, "mature", a, b, None)
 
     def settle(self):
+        observation.settle(self)
         at = self.clock()
         for (body,) in self.db.execute(
             "SELECT body FROM todo WHERE (status='pending' AND due<=?) OR (status='missing' AND due BETWEEN ? AND ?)",

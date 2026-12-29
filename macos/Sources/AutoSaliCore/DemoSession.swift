@@ -78,6 +78,8 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
   public let canExperiment, experiment: Bool?
   public let nextTargetAt: Int?
   public let assessment: Assessment?
+  public static let fifteenName = "ProvMO-15M"
+  public static let fifteenContract = "5fa75cd99d14891188032a03fa8f89e641f057451eb777eca44c58ea5a15a210"
   public static let threeName = "ProvMO-3M 0.1.0"
   public static let parameterContract = "eb6bb38af35a8b6d4dda7ceba281b3839ec1c757dfa4d6e5e35332fcace956a6"
   public static let exitContract = "9afe5610fcb1997834f63daa9cc00e606f75d7ebe29672e676331c64ec295fe1"
@@ -386,6 +388,26 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
   }
   public let threeContract: String?
   public let canThree, threeMinute: Bool?
+  public let canFifteen, warmingFifteen: Bool?
+  public let horizonSeconds, nextFifteenAt: Int?
+  public let fifteenDigest: String?
+  public let intentPolicy: RunStrategy?
+  public let fifteenScanned, fifteenEligible, fifteenReady, fifteenPredicted, fifteenSkipped: Int?
+  public let fifteenPoint: FifteenPoint?
+  public let fifteenLabel: FifteenLabel?
+  public struct FifteenPoint: Decodable, Equatable, Sendable {
+    public let targetStart, targetEnd, generatedAt, committedAt: Int
+    public let probabilityUp, expectedReturnBps, side, instId, modelDigest: String
+    public let mode, riskStatus: String?
+    public let decisionUp, costCovered: Bool
+    public let q05Bps, q50Bps, q95Bps: Double
+    public let quantileSources: [String]
+  }
+  public struct FifteenLabel: Decodable, Equatable, Sendable {
+    public let instId: String?
+    public let targetStart, targetEnd, availableAt: Int
+    public let actualBps: Double
+  }
   public let threePoints: [ThreePoint]?
   public let scanRows: [ThreePoint]?
   public let scanQueued, scanWaiting: [String]?
@@ -431,8 +453,9 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
     }
   }
 
-  func permitsThree(at now: Int) -> Bool {
-    guard threeContract == Self.exploreContract, canThree == true, verified, configured == true,
+  func permitsThree(at now: Int, fifteen: Bool = false) -> Bool {
+    guard threeContract == Self.exploreContract, (fifteen ? canFifteen : canThree) == true,
+      startedAt == nil || (horizonSeconds == 900) == fifteen, verified, configured == true,
       source == .official, environment == "demo", orderAccess == false,
       state == .paused || (state == .finishing && resumeExits == true),
       revision != nil, sessionId != nil, finishing != true || resumeExits == true, experiment != true,
@@ -618,6 +641,7 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
       if reviewRequired != true { return "连接暂不可用 · 等待核实" }
     }
     if recoveryChecks != nil { return finishing == true ? "收尾中 · 正在只读复核" : "正在只读复核 · 暂缓提交" }
+    if horizonSeconds == 900 && state == .running { return verified ? "运行中 · 15 分钟模拟探索" : "15 分钟状态待核实" }
     if threeMinute == true && state == .running { return verified ? "运行中 · 3M 模拟探索" : "3M 状态待核实" }
     if experiment == true && state == .running {
       return matchesExperiment && verified ? "运行中 · 官方模拟实验" : "实验状态待核实"
@@ -671,7 +695,7 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
     }
     if fault?.valid == false || strategy?.valid == false || (strategy != nil && threeMinute != true) { throw ClientError.mismatch }
     if let portfolio {
-      guard portfolio.limit == (strategy?.capacity ?? 3), threeMinute == true, portfolio.valid, account != nil else { throw ClientError.mismatch }
+      guard portfolio.limit == (horizonSeconds == 900 ? intentPolicy?.capacity ?? 1 : strategy?.capacity ?? 3), threeMinute == true, portfolio.valid, account != nil else { throw ClientError.mismatch }
     }
     if let featureSha256, threeMinute != true || featureSha256 != Self.publicContract { throw ClientError.mismatch }
     if let reviewSha256 {
@@ -686,8 +710,29 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
     if let readOnlyChecks, verified || recoveryChecks != nil || !(0...1).contains(readOnlyChecks) { throw ClientError.mismatch }
     if let recoveryChecks, (threeMinute != true || verified || !(0...1).contains(recoveryChecks)) { throw ClientError.mismatch }
     if resumeExits == true && portfolio?.items.isEmpty != false { throw ClientError.mismatch }
+    if let intentPolicy {
+      guard horizonSeconds == 900, intentPolicy.valid, intentPolicy.rule.intent,
+        intentPolicy.rule.horizons?.contains(900) == true else { throw ClientError.mismatch }
+    }
+    if horizonSeconds != nil {
+      guard horizonSeconds == 900, model == Self.fifteenName, strategy == nil, threeMinute == true,
+        reviewSha256 == nil, canThree != true, threeScan == nil, threePoints == nil,
+        fifteenDigest?.range(of: #"\A[a-f0-9]{64}\z"#, options: .regularExpression) != nil
+      else { throw ClientError.mismatch }
+      if let x = fifteenPoint {
+        let native = x.instId == "BTC-USDT-SWAP"
+        let route = (native && x.mode == "native" && x.riskStatus == "native-demo")
+          || (!native && x.mode == "extrapolated" && x.riskStatus == "unvalidated-transfer"
+            && intentPolicy?.rule.allowExtrapolation == true)
+        guard x.instId.range(of: #"\A[A-Z0-9]{1,32}-USDT-SWAP\z"#, options: .regularExpression) != nil,
+          (intentPolicy == nil ? native : route), x.targetStart > 60_000, x.targetStart < 253_402_300_800_000,
+          x.modelDigest == fifteenDigest, x.targetStart % 900000 == 0, x.targetEnd == x.targetStart + 900000,
+          x.generatedAt >= x.targetStart - 5000, x.committedAt >= x.generatedAt, x.committedAt < x.targetStart,
+          x.q05Bps <= x.q50Bps, x.q50Bps <= x.q95Bps else { throw ClientError.mismatch }
+      }
+    }
     if threeMinute == true {
-      guard threeContract == Self.exploreContract, model == Self.threeName, experiment != true,
+      guard threeContract == Self.exploreContract, model == (horizonSeconds == 900 ? Self.fifteenName : Self.threeName), experiment != true,
         assessment == nil, canExperiment != true, environment == "demo", source != .local,
         orderAccess == false else { throw ClientError.mismatch }
       if let scan = threeScan {
@@ -802,7 +847,7 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
       sessionId.map({
         $0.range(of: #"\A[a-zA-Z0-9_-]{1,64}\z"#, options: .regularExpression) != nil
       }) ?? true,
-      model == nil || model == Self.modelName || (threeMinute == true && model == Self.threeName) || (source == .fixture && model == "测试夹具")
+      model == nil || model == Self.modelName || (threeMinute == true && model == (horizonSeconds == 900 ? Self.fifteenName : Self.threeName)) || (source == .fixture && model == "测试夹具")
     else { throw ClientError.mismatch }
     return self
   }
@@ -811,6 +856,7 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
 /// 错误仅取已知类别或欧易代码，不回显后台正文、请求头、账户标识或系统路径。
 public enum DemoSessionFault: Error, Sendable, Equatable {
   case environment, clock, passphrase, network, permissions, identity, auth, keychain, model, threeModel
+  case intentExpired, intentPeriod, intentSeats, intentChanged
   case conflict, unknown, missing, limited, timeout, balanceData
   case accountUID, accountType, accountMode, positionMode, autoLoan, copyRole
   case assetCurrency, assetTime, assetDebt, assetBusy, assetUnverified
@@ -853,6 +899,10 @@ public enum DemoSessionFault: Error, Sendable, Equatable {
       case "missing": self = .missing
       case "rate_limit": self = .limited
       case "timeout": self = .timeout
+      case "intent_expired": self = .intentExpired
+      case "intent_period": self = .intentPeriod
+      case "intent_seats": self = .intentSeats
+      case "intent_changed": self = .intentChanged
       case "three_model": self = .threeModel
       case "model": self = .model
       case "conflict": self = .conflict
@@ -889,6 +939,10 @@ public enum DemoSessionFault: Error, Sendable, Equatable {
     case .usdtAvailable: return "USDT 可用余额缺失或异常。请在模拟交易账户核对 USDT 可用金额后重新验证。"
     case .auth: return "认证未通过。请将同一组模拟 API 的三项凭据重新填入，并核对有效期。"
     case .keychain: return "无法访问本机钥匙串。请解锁登录钥匙串，并核对 AutoSali 的访问权限。"
+    case .intentExpired: return "部署和策略的共同有效期未覆盖下一目标，请检查更新。原仓仍可收尾。"
+    case .intentPeriod: return "策略未声明当前预测时效，请选择支持相应周期的策略。"
+    case .intentSeats: return "席位超过已签名的策略或模型范围，请重新核对本场上限。"
+    case .intentChanged: return "模型、策略或席位与确认不符。恢复原场须核对原摘要。"
     case .threeModel: return "双周期预测未核实。请在更新中心重新核对 ProvMO 0.1，再验证连接。"
     case .model: return "模型尚未核实。请在 ProvMO 页面检查本机版本与完整性。"
     case .conflict: return "会话状态已变化。请刷新并核对现有会话、委托和持仓。"
@@ -899,6 +953,8 @@ public enum DemoSessionFault: Error, Sendable, Equatable {
 
 public enum DemoSessionRequest: Sendable {
   case configure(DemoSessionInput)
+  case fifteen(String, finish: Bool)
+  case planned(String, RunStrategy)
   case catalog(RunStrategy)
   case configuredThree(RunStrategy?, Int, Bool, Bool, Bool, Bool, previousTrial: Bool)
   case sized(RunStrategy?, Int)
@@ -909,7 +965,7 @@ public enum DemoSessionRequest: Sendable {
       let op: String
       var uid, key, secret, passphrase, model: String?
       var confirmed: Bool?
-      var revision, contract: String?
+      var revision, contract, modelDigest: String?
       var strategyId, strategyVersion, strategySha256, strategyProtocol: String?
       var sizingSha256, reviewSha256, featureSha256: String?
       var strategyLimit, notionalPercent: Int?
@@ -955,12 +1011,24 @@ public enum DemoSessionRequest: Sendable {
     case .start: body = Body(op: "demoStart", model: DemoSessionStatus.modelName, confirmed: true)
     case .monitor: body = Body(op: "demoMonitor", confirmed: true)
     case .catalog(let pick):
-      guard pick.valid, let revision, revision.range(of: #"\A[a-f0-9]{32}\z"#, options:.regularExpression) != nil
+      guard !pick.rule.intent, pick.valid, let revision, revision.range(of: #"\A[a-f0-9]{32}\z"#, options:.regularExpression) != nil
       else { throw ClientError.mismatch }
       body = Body(op:"demoThree",model:DemoSessionStatus.threeName,confirmed:true,
         contract:pick.rule.parameters ? DemoSessionStatus.parameterContract : pick.rule.exits ? DemoSessionStatus.exitContract : pick.rule.five ? DemoSessionStatus.fiveContract : pick.rule.multi ? DemoSessionStatus.multiContract : DemoSessionStatus.catalogContract,
         strategyId:pick.rule.id,strategyVersion:pick.rule.version,strategySha256:pick.digest,
         strategyProtocol:pick.rule.parameters ? pick.rule.schema : nil, strategyLimit:pick.limit)
+    case .planned(let digest, let pick):
+      guard let revision, validHex(revision, count: 32), validHex(digest, count: 64),
+        pick.valid, pick.rule.intent, pick.rule.horizons?.contains(900) == true else { throw ClientError.mismatch }
+      body = Body(op: "demoFifteen", model: DemoSessionStatus.fifteenName, confirmed: true,
+        contract: DemoSessionStatus.fifteenContract, modelDigest: digest, strategySha256: pick.digest,
+        strategyLimit: pick.limit)
+    case .fifteen(let digest, let finish):
+      guard let revision, revision.range(of: #"\A[a-f0-9]{32}\z"#, options: .regularExpression) != nil,
+        digest.range(of: #"\A[a-f0-9]{64}\z"#, options: .regularExpression) != nil
+      else { throw ClientError.mismatch }
+      body = Body(op: "demoFifteen", model: DemoSessionStatus.fifteenName, confirmed: true,
+        contract: DemoSessionStatus.fifteenContract, modelDigest: digest, finishNow: finish ? true : nil)
     case .three:
       guard let revision, revision.range(of: #"\A[a-f0-9]{32}\z"#, options: .regularExpression) != nil
       else { throw ClientError.mismatch }
@@ -1036,6 +1104,7 @@ public struct DemoSessionControls: Sendable {
       guard now >= at, now - at < 60_000 else { return 0 }
       return 60 - (now - at) / 1000
     }
+    public let fifteenDigest: String?
     public let strategy: RunStrategy?
     public let publicInput: Bool
     public let costAware: Bool
@@ -1046,7 +1115,7 @@ public struct DemoSessionControls: Sendable {
     public var usesPreviousTrial: Bool { status.reviewSha256 == DemoSessionStatus.trialReview }
     public var immediateFinish: Bool { action == .end && status.threeMinute == true }
     public var exitsOnly: Bool { status.resumeExits == true || (action == .recover && status.finishing == true) }
-    public var exitStrategy: RunStrategy? { exitsOnly ? status.strategy : nil }
+    public var exitStrategy: RunStrategy? { exitsOnly ? status.intentPolicy ?? status.strategy : nil }
   }
 
   public enum Mode: String, CaseIterable, Sendable {
@@ -1054,13 +1123,14 @@ public struct DemoSessionControls: Sendable {
     case history = "ProvMO 0.1 · 历史复算"
     case experiment = "ProvMO 0.1 · 24 小时官方模拟实验"
     case three = "ProvMO 0.1 · 180 秒模拟探索"
+    case fifteen = "ProvMO · 15 分钟模拟探索"
 
     public var action: Action {
       switch self {
       case .monitor: return .monitor
       case .history: return .start
       case .experiment: return .experiment
-      case .three: return .three
+      case .three, .fifteen: return .three
       }
     }
   }
@@ -1068,6 +1138,7 @@ public struct DemoSessionControls: Sendable {
   public var mode: Mode = .monitor {
     didSet { if oldValue != mode { cancel() } }
   }
+  public var deploymentDigest: String? { didSet { if oldValue != deploymentDigest { cancel() } } }
   public var useCatalog = false { didSet { if oldValue != useCatalog { cancel() } } }
   public var publicInput = false { didSet { if oldValue != publicInput { cancel() } } }
   public var strictCost = false { didSet { if oldValue != strictCost { cancel() } } }
@@ -1079,7 +1150,7 @@ public struct DemoSessionControls: Sendable {
   public var positionLimit: Int {
     get {
       guard let pick = nextStrategy else { return 1 }
-      return limits[pick.digest] ?? (pick.rule.parameters ? 1 : pick.rule.five ? 5 : 1)
+      return limits[pick.digest] ?? (pick.rule.intent ? pick.rule.maxPositions : pick.rule.parameters ? 1 : pick.rule.five ? 5 : 1)
     }
     set {
       guard let pick = nextStrategy, newValue != positionLimit else { return }
@@ -1114,10 +1185,10 @@ public struct DemoSessionControls: Sendable {
       cancel()
       configuring = false
     }
-    if value == nil || ((mode == .experiment || mode == .three) && status?.sessionId != value?.sessionId) {
+    if value == nil || ((mode == .experiment || mode == .three || mode == .fifteen) && status?.sessionId != value?.sessionId) {
       mode = .monitor
     }
-    if confirming?.action == .three && value?.permitsThree(at: ms) != true { cancel() }
+    if confirming?.action == .three && value?.permitsThree(at: ms, fifteen: mode == .fifteen) != true { cancel() }
     if confirming?.action == .experiment && value?.permitsExperiment(at: ms) != true { cancel() }
     status = value
     snapshotAt = ms
@@ -1132,6 +1203,17 @@ public struct DemoSessionControls: Sendable {
     guard let status = current(at: now) else { return false }
     switch action {
     case .three:
+      if mode == .fifteen {
+        let digest = status.resumeExits == true ? status.fifteenDigest : deploymentDigest
+        if status.resumeExits != true {
+          var target = now - now % 900000 + 900000
+          if target % 86400000 > 84600000 { target += 900000 }
+          guard let plan = status.startedAt == nil ? selectedPlan : status.intentPolicy,
+            plan.valid, plan.rule.supports(900, at: target) else { return false }
+        }
+        return digest != nil && (status.startedAt == nil || status.fifteenDigest == digest)
+          && status.permitsThree(at: now, fifteen: true) && submittedRevision != status.revision && fault == nil
+      }
       if useCatalog && status.startedAt == nil {
         guard let selectedPlan, selectedPlan.rule.parameters || selectedPlan.rule.edition != nil, selectedPlan.valid else { return false }
       }
@@ -1164,9 +1246,11 @@ public struct DemoSessionControls: Sendable {
       cancel()
       return
     }
-    let pick = status.startedAt != nil ? status.strategy : (useCatalog ? selectedPlan : nil)
+    let pick = mode == .fifteen ? (status.startedAt == nil ? selectedPlan : status.intentPolicy)
+      : (status.startedAt != nil ? status.strategy : (useCatalog ? selectedPlan : nil))
     let target = status.startedAt == nil ? notionalPercent : status.budgetChoice
     confirming = Confirmation(action: action, at: now, status: status,
+      fifteenDigest: action == .three && mode == .fifteen ? status.fifteenDigest ?? deploymentDigest : nil,
       strategy: action == .three && status.resumeExits != true ? pick : nil,
       publicInput: status.startedAt == nil ? publicInput : status.featureSha256 != nil,
       costAware: status.startedAt == nil ? costAware : status.reviewSha256 != DemoSessionStatus.legacyReview,
@@ -1194,6 +1278,12 @@ public struct DemoSessionControls: Sendable {
     case .monitor: return .monitor
     case .three:
       submittedRevision = status.revision
+      if let digest = proposal.fifteenDigest {
+        if proposal.exitsOnly { return .fifteen(digest, finish: true) }
+        guard let plan = proposal.strategy, plan == (status.startedAt == nil ? selectedPlan : status.intentPolicy)
+        else { return nil }
+        return .planned(digest, plan)
+      }
       if proposal.exitsOnly { return .resumeNow }
       if (proposal.rolling || proposal.publicInput) && !proposal.exitsOnly {
         return .configuredThree(proposal.strategy, proposal.notionalPercent, proposal.rolling, proposal.publicInput, proposal.costAware, proposal.strictCost, previousTrial: proposal.usesPreviousTrial)

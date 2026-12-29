@@ -42,6 +42,7 @@ public struct UpdateRequest: Encodable, Sendable {
   public let op: String
   public let channel: Channel
   public var file, digest, sample, target, token: String?
+  public var horizonSeconds: Int?
   public var restart: Bool?
   public var offer: Offer?
   public var confirmed = false
@@ -61,6 +62,8 @@ public struct UpdateStatus: Decodable, Sendable {
   public let installed, installedPath, previousSoftware, modelPath: String?
   public let softwareSummary: String?
   public let components: ModelCatalog?
+  public let historical: HistoricalPackage?
+  public let deployment: DemoDeployment?
   public let simulationBuild: String?
   public let simulationDamaged: Bool?
   public var simulationReady: Bool {
@@ -185,5 +188,97 @@ public struct UpdateClient: Sendable {
       _ = try reply.state?.previousModel?.checked()
       return reply
     }.value
+  }
+}
+
+/// 独立历史资料，无活动模型选择权或会话权限。
+public struct HistoricalPackage: Decodable, Sendable {
+  public struct Prediction: Decodable, Sendable {
+    public let probabilityUp, returnBps, q05Bps, q50Bps, q95Bps: Double
+    public let decisionUp: Bool
+    public let targetStartMs: Int64
+    public let decisionSource, meanSource: String
+  }
+  public let available, offer: Offer?
+  public let first, last: String?
+  public let verified: Int?
+  public let damaged: Bool?
+  public let example: Prediction?
+
+  public var download: UpdateRequest? {
+    guard let available, let digest = available.digest, digest.count == 64,
+      available.commit.count == 40, offer?.digest != digest || damaged == true
+    else { return nil }
+    var action = UpdateRequest(op: "importReplay", channel: .model)
+    action.digest = digest
+    action.target = available.commit
+    return action
+  }
+
+  public func replay(file: String? = nil) -> UpdateRequest? {
+    guard let digest = offer?.digest, damaged != true else { return nil }
+    var action = UpdateRequest(op: "runReplay", channel: .model)
+    action.digest = digest
+    action.file = file
+    return action
+  }
+
+  public var revert: UpdateRequest? {
+    guard let digest = offer?.digest else { return nil }
+    var action = UpdateRequest(op: "revertReplay", channel: .model)
+    action.digest = digest
+    return action
+  }
+}
+
+public struct DemoDeployment: Decodable, Sendable {
+  public struct Package: Decodable, Sendable {
+    public let version, commit, digest, build: String
+    public let schema: String?
+    public var coverage: String {
+      switch schema {
+      case "provmo.simulation.bcd.index.v4": return "开放候选 · BTC 原生，其他合约仅限实验外推"
+      case "provmo.simulation.bcd.index.v3": return "仅限签名名单，非 BTC 为实验外推"
+      default: return "仅 BTC 原生"
+      }
+    }
+    public let first, until, revision: Int
+    public let prerelease: Bool
+    public var valid: Bool {
+      revision >= 2 && first < until && first % 900000 == 0 && until % 900000 == 0
+        && digest.range(of: #"\A[a-f0-9]{64}\z"#, options: .regularExpression) != nil
+        && commit.range(of: #"\A[a-f0-9]{40}\z"#, options: .regularExpression) != nil
+    }
+  }
+  public let available, installed, previous: Package?
+  public let expired, damaged: Bool?
+  public func usable(at now: Int) -> Package? {
+    guard let installed, installed.valid, expired != true, damaged != true,
+      now > 0, now < installed.until - 900_000 else { return nil }
+    var next = now - now % 900000 + 900000
+    if next % 86400000 > 84600000 { next += 900000 }
+    guard next >= installed.first && next < installed.until else { return nil }
+    return installed
+  }
+  public var installation: UpdateRequest? {
+    guard let available, available.valid, available.digest != installed?.digest || damaged == true
+    else { return nil }
+    var request = UpdateRequest(op: "installDeployment", channel: .model)
+    request.digest = available.digest
+    request.target = available.commit
+    return request
+  }
+  public var rollback: UpdateRequest? {
+    guard let previous, previous.valid, previous.digest != installed?.digest else { return nil }
+    var request = UpdateRequest(op: "rollbackDeployment", channel: .model)
+    request.digest = previous.digest
+    request.target = previous.commit
+    return request
+  }
+  public var removal: UpdateRequest? {
+    guard let installed else { return nil }
+    var request = UpdateRequest(op: "revertDeployment", channel: .model)
+    request.digest = installed.digest
+    return request
   }
 }

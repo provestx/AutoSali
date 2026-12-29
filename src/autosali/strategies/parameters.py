@@ -11,6 +11,8 @@ from .portfolio import ENGINE_V4
 SCHEMA = "autosali.parameters.v1"
 RISK = "isolated-net-no-add-reduce-only.v1"
 MODEL = "demo.probability-return.180.v1"
+# 研究选择不会扩大此集合。新时效须分别验证模型、执行器和风险约束。
+APPROVED_HORIZONS = {(ENGINE_V4, MODEL, RISK): 180}
 
 
 @dataclass(frozen=True, slots=True)
@@ -42,7 +44,11 @@ class Parameters:
         semver(rule.version)
         require(rule.risk == RISK, "不支持所需风控能力，禁止放宽风险限制")
         require(rule.modelCapability == MODEL, "未核准此策略要求的模型输出或用途")
-        number(rule.horizonSeconds, 180, 180)
+        approved = APPROVED_HORIZONS[(rule.engine, rule.modelCapability, rule.risk)]
+        require(
+            type(rule.horizonSeconds) is int and rule.horizonSeconds == approved,
+            "该预测周期尚未核准用于此模拟策略",
+        )
         number(rule.maxPositions, 1, 5)
         number(rule.longProbBps, 5050, 6500)
         number(rule.shortProbBps, 3500, 4950)

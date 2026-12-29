@@ -7,7 +7,7 @@ from uuid import uuid4
 
 from psycopg.types.json import Jsonb
 
-from autosali import demo_fault, demo_three, demo_three_strategy, demo_vault
+from autosali import demo_fault, demo_fifteen, demo_three, demo_three_strategy, demo_vault
 from autosali.demo_experiment import CONTRACT
 from autosali.demo_experiment_risk import TARGETS
 from autosali.demo_session import MODEL, MODEL_ERROR, RESEARCH_ONLY, DemoSession
@@ -22,6 +22,7 @@ SHAPES = {
     "demoVerify": set(),
     "demoRecover": {"confirmed"},
     "demoRetire": {"confirmed"},
+    "demoFifteen": {"model", "confirmed", "contract", "modelDigest"},
     "demoThree": {"model", "confirmed", "contract"},
     "demoExperiment": {"model", "confirmed", "contract"},
     "demoStart": {"model", "confirmed"},
@@ -110,6 +111,22 @@ def _error(exc):
             "conflict",
         }
         return {"kind": exc.kind if exc.kind in known else "unknown", "code": code}
+    if isinstance(exc, Rejected):
+        codes = {
+            "模型或策略不覆盖下一目标，不能启动": "intent_expired",
+            "模型与策略无共同有效期": "intent_expired",
+            "模拟部署权重尚未冻结或已过期，请在更新中心核对。原仓保护与退出保持有效。": "intent_expired",
+            "策略与模型周期不匹配": "intent_period",
+            "席位超过签名模型声明的范围": "intent_seats",
+            "席位超出签名策略或宿主上限": "intent_seats",
+            "请先安装并选择意图策略": "intent_changed",
+            "原场次不得切换策略或席位": "intent_changed",
+            "原场次不得切换部署模型": "intent_changed",
+            "策略版本或摘要已变化，请重新检查并确认": "intent_changed",
+            "组件目录回退、版本被替换或确认已过期，请重新检查": "intent_changed",
+        }
+        if str(exc) in codes:
+            return {"kind": codes[str(exc)]}
     return {"kind": "unknown"}
 
 
@@ -200,6 +217,7 @@ class DemoController:
         ):
             view["canExperiment"] = False
             view["canThree"] = False
+            view["canFifteen"] = False
         return view
 
     def accept(self, req):
@@ -263,6 +281,8 @@ class DemoController:
             ):
                 _refuse()
             required.add("strategyLimit")
+        if op == "demoFifteen" and not self.snapshot().get("resumeExits"):
+            required |= {"strategySha256", "strategyLimit"}
         if catalog:
             required |= identity
         if op != "demoPause":
@@ -271,14 +291,15 @@ class DemoController:
                 _refuse()
         immediate = "finishNow" in req
         if immediate:
-            if req["finishNow"] is not True or op not in ("demoEnd", "demoThree"):
+            if req["finishNow"] is not True or op not in ("demoEnd", "demoThree", "demoFifteen"):
                 _refuse()
             required.add("finishNow")
         if set(req) != required or ("confirmed" in fields and req["confirmed"] is not True):
             _refuse()
         view = self.snapshot()
         if immediate and (
-            not view.get("threeMinute") or (op == "demoThree" and not view.get("resumeExits"))
+            not view.get("threeMinute")
+            or (op in ("demoThree", "demoFifteen") and not view.get("resumeExits"))
         ):
             _refuse()
         if op == "demoPause":
@@ -335,6 +356,28 @@ class DemoController:
             or view["source"] != "okx_demo"
             or view["pending"]
             or view["hasPosition"]
+        ):
+            _refuse()
+        if op == "demoFifteen" and (
+            (
+                not view.get("resumeExits")
+                and (
+                    not isinstance(req.get("strategySha256"), str)
+                    or not re.fullmatch("[a-f0-9]{64}", req["strategySha256"])
+                    or type(req.get("strategyLimit")) is not int
+                    or not 1 <= req["strategyLimit"] <= 5
+                )
+            )
+            or req["model"] != demo_fifteen.MODEL
+            or req["contract"] != demo_fifteen.CONTRACT
+            or not isinstance(req["modelDigest"], str)
+            or not re.fullmatch("[a-f0-9]{64}", req["modelDigest"])
+            or (view.get("startedAt") and view.get("fifteenDigest") != req["modelDigest"])
+            or not self.connected
+            or not self._official(view)
+            or not view.get("canFifteen")
+            or ((view["pending"] or view["hasPosition"]) and not view.get("resumeExits"))
+            or view["orderAccess"] is not False
         ):
             _refuse()
         if op == "demoThree" and (
@@ -401,11 +444,12 @@ class DemoController:
                 keys = DemoKeys(*parts) if req["uid"] else DemoLookup(*parts[1:])
             except Rejected:
                 raise DemoError("authentication", "模拟凭据格式异常") from None
-        if op in ("demoStart", "demoMonitor", "demoExperiment", "demoThree"):
+        if op in ("demoStart", "demoMonitor", "demoExperiment", "demoThree", "demoFifteen"):
             self.cancelled.clear()
         self.revision = uuid4().hex
         self.busy = {
             "demoThree": "starting",
+            "demoFifteen": "starting",
             "demoExperiment": "starting",
             "demoStart": "starting",
             "demoMonitor": "starting",
@@ -419,6 +463,14 @@ class DemoController:
         payload = {k: req[k] for k in identity} if catalog else keys
         if immediate:
             payload = True
+        if op == "demoFifteen":
+            payload = (
+                req["modelDigest"],
+                immediate,
+                bool(view.get("resumeExits")),
+                req.get("strategySha256"),
+                req.get("strategyLimit"),
+            )
         self.pending = (
             op,
             (payload, target, req.get("reviewSha256"), public_input)
@@ -454,6 +506,13 @@ class DemoController:
             demo_vault.delete()
             self._marker(False)
             return _resting(self.conn)
+        if op == "demoFifteen":
+            digest, immediate, resume, policy, seats = keys
+            if bool(self.session.snapshot().get("resumeExits")) != resume:
+                _refuse()
+            return self.session.fifteen_minute(
+                self.cancelled, digest, fast_finish=immediate, policy_digest=policy, seats=seats
+            )
         if op in ("demoThree", "resumeThreeExits"):
             if self.session.snapshot()["resumeExits"] != (op == "resumeThreeExits"):
                 _refuse()
@@ -533,6 +592,16 @@ class DemoController:
                             # 不等常规空闲周期，也不绕过回执/只读故障各自的退避。
                             fast = self.view.get("scanWaiting") and not self.view.get("pending")
                             delay = min(delay, 0.75 if fast else 1.5)
+                        if (
+                            delay
+                            and self.view.get("nextFifteenAt")
+                            and self.view["state"] == "running"
+                        ):
+                            remaining = self.view["nextFifteenAt"] - self.session.timeline_ms()
+                            if -1000 <= remaining < 15000:
+                                delay = min(delay, max(0.2, (remaining - 6200) / 1000))
+                            elif self.view.get("fifteenQueue") and not self.view.get("pending"):
+                                delay = min(delay, 0.55)
                         point = self.view.get("assessment")
                         if (
                             delay

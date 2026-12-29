@@ -47,6 +47,10 @@
       model.demo.mode.action
     }
     private var ready: Bool {
+      if model.demo.mode == .fifteen && action == .three {
+        if status?.startedAt == nil && (library.busy || library.state?.choice?.digest != model.demo.nextStrategy?.digest) { return false }
+        return !desk.busy && model.demo.allows(action, at: model.now, modelReady: model.modelReady)
+      }
       if action == .three && status?.startedAt == nil && status?.resumeExits != true && model.demo.useCatalog {
         guard !library.busy, let pick = library.state?.choice, pick.digest == model.demo.nextStrategy?.digest
         else { return false }
@@ -77,7 +81,7 @@
         }
         if canChooseMode { modePanel }
         if !hasSession { setup }
-        if action == .three && canChooseMode && status?.startedAt == nil {
+        if model.demo.mode == .three && action == .three && canChooseMode && status?.startedAt == nil {
           explorationSettings
         }
         if let status, let account = status.account, status.verified, status.source == .official {
@@ -93,6 +97,9 @@
         exports
       }
       .fixedSize(horizontal: false, vertical: true)
+      .onChange(of: desk.info?.deployment?.usable(at: model.now)?.digest, initial: true) { _, digest in
+        model.demo.deploymentDigest = digest
+      }
       .onChange(of: library.expanded) { _, _ in scrollToTop() }
       .onChange(of: library.state?.token, initial: true) { _, _ in
         model.demo.nextStrategy = library.state?.choice.map { RunStrategy($0) }
@@ -173,7 +180,7 @@
     private var modePanel: some View {
       Panel("运行模式") {
         Picker("运行模式", selection: Binding(
-          get: { model.demo.mode == .three ? DemoSessionControls.Mode.experiment : model.demo.mode },
+          get: { [.three, .fifteen].contains(model.demo.mode) ? DemoSessionControls.Mode.experiment : model.demo.mode },
           set: { model.demo.mode = $0 }
         )) {
           Text("仅观察专户").tag(DemoSessionControls.Mode.monitor)
@@ -185,18 +192,42 @@
         .pickerStyle(.segmented).labelsHidden().controlSize(.large)
         .disabled(model.disabled || status?.processing == true)
         .accessibilityIdentifier("demo.mode")
-        if model.demo.mode == .experiment || model.demo.mode == .three {
+        if [.experiment, .three, .fifteen].contains(model.demo.mode) {
           HStack(spacing: 16) {
             Text("预测时效").fontWeight(.medium)
             Picker("预测时效", selection: $model.demo.mode) {
               Text("24 小时").tag(DemoSessionControls.Mode.experiment)
               Text("180 秒").tag(DemoSessionControls.Mode.three)
+              Text("15 分钟").tag(DemoSessionControls.Mode.fifteen)
             }.pickerStyle(.segmented).labelsHidden().controlSize(.large).frame(maxWidth: 320)
               .accessibilityIdentifier("demo.horizon")
               .disabled(model.disabled || status?.processing == true)
             Spacer(minLength: 0)
           }
-          if status?.resumeExits != true { experimentModel }
+          if model.demo.mode == .fifteen {
+            if let package = desk.info?.deployment?.usable(at: model.now) {
+              Text(package.build + " · " + package.coverage)
+              if status?.startedAt == nil {
+                if let plan = model.demo.nextStrategy, plan.rule.intent, plan.rule.horizons?.contains(900) == true {
+                  Text(plan.label + " · " + plan.fingerprint)
+                  Picker("本场席位上限", selection: $model.demo.positionLimit) {
+                    ForEach(1...plan.rule.maxPositions, id: \.self) { n in Text("\(n) 席").tag(n) }
+                  }.pickerStyle(.segmented).frame(maxWidth: 420).accessibilityIdentifier("demo.intent.limit")
+                  Text(plan.rule.thresholds).font(.callout)
+                  if let until = plan.rule.validUntilMs {
+                    Text("策略有效至北京 " + DemoSessionStatus.beijingTime(until) + "，须同时满足模型有效期。")
+                  }
+                } else {
+                  Button("打开策略中心，安装并选择支持 900 秒的意图策略") { library.expanded = true; scrollToTop() }
+                }
+              } else if let plan = status?.intentPolicy {
+                Text("本场已冻结 · " + plan.allocation)
+              }
+              Text("预测与行情均按实际到达时间核验，回执迟到不补单。扣费后可能亏损。").foregroundStyle(.secondary)
+            } else if status?.resumeExits != true {
+              Text("请到更新中心 → ProvMO → 检查模拟部署，安装有效的 15 分钟预测包。")
+            }
+          } else if status?.resumeExits != true { experimentModel }
         } else if !hasSession {
           Label(action == .start ? "使用本机 ProvMO 0.1 复算历史样本，不提交委托。" : "只记录专户变化，不调用模型或提交委托。",
             systemImage: "lock").font(.callout).foregroundStyle(.secondary)
@@ -476,7 +507,10 @@
       VStack(alignment: .leading, spacing: 4) {
         HStack(spacing: 10) {
           Text(status?.title ?? "等待后台核实").font(.title2.weight(.semibold))
-          if status?.threeMinute == true {
+          if status?.horizonSeconds == 900 {
+            Tag(name: "ProvMO · 15 分钟", tint: Style.violet)
+            if let plan = status?.intentPolicy { Tag(name: plan.allocation) }
+          } else if status?.threeMinute == true {
             Tag(name: "ProvMO 0.1 · 180 秒", tint: Style.violet)
             Tag(name: status?.strategy?.allocation ?? "内置组合 · 55/45")
           } else if let name = status?.model {
@@ -560,6 +594,9 @@
           : "收尾尚未完成。请验证原专户，核实挂单与持仓。"
       }
       if status.state == .ended { return "本次会话已结束。记录保存在「模拟盘观察」。再次启动前请验证连接。" }
+      if status.horizonSeconds == 900 {
+        return status.experimentMessage ?? "15 分钟独立模拟探索，同向且风险核验通过时续持。"
+      }
       if status.threeMinute == true {
         if status.state == .blocked { return "已阻止新增，请核对专户、原委托和连接状态。" }
         if status.resumeExits == true {
@@ -608,6 +645,9 @@
       if !configured { return "先设置模拟盘 API。验证通过后自动监测专户，模型需单独确认。" }
       if !status.verified { return "已保存凭据。请先验证模拟专户身份、权限及连接。" }
       if action == .monitor { return "启动后记录专户变化。两种时效的模拟委托均需另行确认。" }
+      if action == .three && model.demo.mode == .fifteen {
+        return "请核对模拟部署、900 秒意图策略、专户和席位。按合约独立核验，允许空仓。"
+      }
       if action == .three {
         if status.startedAt != nil { return "请先结束当前会话，再验证同一模拟账户。" }
         if model.demo.useCatalog && library.busy { return "正在核实本机策略，请稍候。" }

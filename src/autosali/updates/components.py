@@ -5,20 +5,17 @@ import re
 from autosali.settings import Rejected
 from autosali.strategies.contract import encode, matches, semver
 
-from .payload import decode, require, sha, trusted
+from .payload import decode, fields, require, sha, trusted
 
 INDEX = "autosali.components.v1"
 PROTOCOL = "1.0.0"
+OBSERVATION_PROTOCOL = "1.1.0"
 LIMIT = 128 * 1024
 MAX_PACKAGE = {"model": 2 * 1024 * 1024, "strategy": 4096}
 ROOT = {"model": "releases/components-v1", "strategy": "strategies/components-v1"}
 LABEL = {"model": "ProvMO-Models-SHA256", "strategy": "AutoSali-Parameters-SHA256"}
 CHANGED = "组件目录回退、版本被替换或确认已过期，请重新检查"
 BAD = "组件目录或包格式不符"
-
-
-def fields(obj, *keys):
-    require(type(obj) is dict and obj.keys() == set(keys), "组件字段缺失或包含未知字段")
 
 
 def number(value, minimum, maximum):
@@ -35,17 +32,33 @@ def pin(message, kind):
     return lines[0]
 
 
-def negotiate(manifest):
+def negotiate(manifest, *, reader=PROTOCOL):
     lo, hi = semver(manifest.get("minProtocol")), semver(manifest.get("beforeProtocol"))
     require(lo < hi, "组件协议范围无效")
-    require(lo <= semver(PROTOCOL) < hi, "当前组件协议不在适用范围内")
+    require(lo <= semver(reader) < hi, "当前组件协议不在适用范围内")
 
 
 def validate(kind, manifest):
-    negotiate(manifest)
-    if kind == "model":
-        from .data_model import validate_heads
+    from autosali.abi.contracts import INTENT, PREDICTION
 
+    if kind == "strategy" and manifest.get("schema") == INTENT:
+        from autosali.strategies.intent import Policy
+
+        return Policy.parse(manifest)
+    if kind == "model" and manifest.get("schema") == PREDICTION:
+        from autosali.abi.prediction import Specification
+
+        return Specification.parse(manifest)
+    if kind == "model":
+        from .data_model import FLEXIBLE, validate_heads
+
+        flexible = manifest.get("schema") == FLEXIBLE
+        negotiate(manifest, reader=OBSERVATION_PROTOCOL if flexible else PROTOCOL)
+        if flexible:
+            require(
+                semver(manifest["minProtocol"]) >= semver(OBSERVATION_PROTOCOL),
+                "多周期模型须声明最低协议 1.1.0",
+            )
         return validate_heads(manifest)
     from autosali.strategies.parameters import Parameters
 
@@ -122,4 +135,15 @@ def verify(raw, entry, kind):
 
     fields(obj, "manifest", "weights", "vectors")
     require(encode(manifest) == encode(obj["manifest"]), CHANGED)
-    return load(entry["digest"], manifest["version"], spec, obj["weights"], obj["vectors"])
+    from autosali.abi import prediction
+
+    if isinstance(spec, prediction.Specification):
+        return prediction.load(entry, spec, obj)
+    return load(
+        entry["digest"],
+        manifest["version"],
+        spec,
+        obj["weights"],
+        obj["vectors"],
+        manifest.get("defaultHorizonSeconds", 180),
+    )

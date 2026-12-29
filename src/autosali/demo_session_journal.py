@@ -194,6 +194,14 @@ class Journal:
             **(
                 {
                     "runContract": run["experimentSha256"],
+                    **(
+                        {
+                            "fifteenDigest": run.get("modelDigest"),
+                            "intentRecordDigest": run.get("intentRecordDigest"),
+                        }
+                        if run.get("horizon_seconds") == 900
+                        else {}
+                    ),
                     "runStrategy": run.get("strategySha256"),
                     "runLimit": run.get("strategyLimit"),
                     "featureSha256": run.get("featureSha256"),

@@ -22,7 +22,14 @@ def fixture(channel):
     from autosali.updates.model_source import ModelSource
 
     sys.path.insert(0, str(ROOT / "tests"))
-    from test_components import RULE, ModelGit, extended_package, package, strategy_git
+    from test_components import (
+        RULE,
+        ModelGit,
+        extended_package,
+        multi_package,
+        package,
+        strategy_git,
+    )
 
     root = Path.cwd()
     assert root.name.startswith("components-check-") and (root / "ComponentCheck").is_file()
@@ -35,7 +42,34 @@ def fixture(channel):
         raise AssertionError("离线阶段禁止访问发布源")
 
     with pytest.MonkeyPatch.context() as patch:
-        if rev == "offline":
+        if rev in ("replay", "deployment"):
+            folder = (
+                Path((root / ("historical" if rev == "replay" else "deployment")).read_text())
+                / "mirror"
+            )
+
+            def replay_read(host, path, accept, limit, **kwargs):
+                assert host == "api.github.com"
+                raw = (folder / (path.split("/")[-1] or "ProvMO")).read_bytes()
+                assert len(raw) <= limit
+                return raw
+
+            patch.setattr(ModelSource, "__init__", lambda self: None)
+            patch.setattr(ModelSource, "_read", staticmethod(replay_read))
+        elif rev == "official":
+            from autosali.strategies import source
+
+            folder = Path((root / "official").read_text())
+
+            def strategy_read(url, limit):
+                if url != source.HEAD:
+                    assert url.startswith("https://raw.githubusercontent.com/provestx/AutoSali/")
+                raw = (folder / url.split("/")[-1]).read_bytes()
+                assert len(raw) <= limit
+                return raw
+
+            patch.setattr(source, "_get", strategy_read)
+        elif rev == "offline":
             patch.setattr(ModelSource, "_read", offline)
             patch.setattr("autosali.strategies.source._get", offline)
         elif rev == "legacy" and channel == "strategies":
@@ -64,11 +98,22 @@ def fixture(channel):
 
             patch.setattr(ModelSource, "_read", staticmethod(read))
         else:
-            assert rev in ("1", "2")
-            ModelGit(*[package(), extended_package()][: int(rev)], revision=int(rev)).attach(patch)
+            from test_intent_abi import example
+
+            assert rev in ("1", "2", "3", "4", "5", "6")
+            models = [
+                package(),
+                extended_package(),
+                multi_package(),
+                multi_package("9.1.1", periods=(900,), intercept=207),
+                json.loads(example(1)[0]),
+                json.loads(example(2)[0]),
+            ]
+            ModelGit(*models[: int(rev)], revision=int(rev)).attach(patch)
             strategy_git(
                 patch,
                 *[RULE, replace(RULE, version="8.9.0", stopLossBps=32)][: int(rev)],
+                *[example(n)[1] for n in range(1, int(rev) - 3)],
                 revision=int(rev),
             )
         return (updates if channel == "updates" else strategies).main()
@@ -121,14 +166,20 @@ def run():
             unified.BUILD: os.getenv("TEST_PROVMO_UNIFIED"),
         }
         legacy = all(folders.values())
+        if path := os.getenv("AUTOSALI_TEST_DEPLOYMENT"):
+            (root / "deployment").write_text(path)
+        if path := os.getenv("AUTOSALI_TEST_HISTORICAL"):
+            (root / "historical").write_text(path)
+        if path := os.getenv("AUTOSALI_TEST_STRATEGY"):
+            (root / "official").write_text(path)
         if legacy:
             (root / "legacy.json").write_text(json.dumps(folders))
         subprocess.run(
-            [binary, root, *(["--legacy"] if legacy else [])],
+            [binary, root, *(["--legacy"] if legacy else []), *sys.argv[1:]],
             cwd=root,
             env=env,
             check=True,
-            timeout=100,
+            timeout=180,
         )
 
 

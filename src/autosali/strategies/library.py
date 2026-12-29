@@ -297,6 +297,20 @@ class StrategyLibrary:
         require(target and target.compatible, "策略不存在或与当前软件不兼容")
         return target
 
+    def policy(self, digest=None, *, resume=False):
+        """仅允许已确认安装的策略。新场次绑定当前偏好，恢复按原始摘要。"""
+        from .intent import Policy
+
+        with self._locked() as (_, state, rules):
+            selected = state["selected"]
+            if digest is None:
+                digest = selected
+            require(digest and (resume or digest == selected), CHANGED)
+            rule = rules.get(digest)
+            require(type(rule) is Policy and digest in state["installed"], "请先安装并选择意图策略")
+            require(rule.digest == digest and rule.compatible, CHANGED)
+            return rule
+
     def freeze(
         self, *, identity, view, confirmed, risk_verified, horizon_seconds, resume_record=None
     ):

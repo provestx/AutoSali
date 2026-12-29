@@ -56,6 +56,13 @@ def change(state, symbol, updates):
         if plan.identity != identity:
             raise Rejected(UNVERIFIED)
         limit = plan.positions
+    if state.get("intentRecord"):
+        from .demo_fifteen import restore_policy
+
+        if record:
+            raise Rejected(UNVERIFIED)
+        restore_policy(state["intentRecord"], state["fifteen"])
+        limit = state["intentRecord"]["limit"]
     if len(book) > limit:
         raise Rejected(NO_CAPACITY)
     return {

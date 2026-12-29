@@ -31,6 +31,11 @@ LEGACY = (
     ),
 )
 EXAMPLES = {
+    "954a193302ff51dfea747aa53b7ba86c8d7c49fdefab82583ebb0b372a2f915a",
+    "3d06a717270b9eada9492b9fe6f5e00ca846e1c3a4d1eecd21e38a75fbbdddff",
+    "6c7b7c6325e696774d81eeeebe0b556cc82d66ddfa46de71c6cb460670e9b4e9",
+    "a62ad280ec75de01582e1bbd5fc07b3a5c59b556348cbe8156e918387705a197",
+    "28b11c78b7386b11c8d56d674adee19bbb1ca44d5d061667a6577a927d47e038",
     "fd63a3ccfeecf414af7765942a479710477df63c3cc13ceb7fb6f5dc2df23ed8",
     "371e114d9382a9a7f89ac5d674b3aa5a8a568ae14958d422dea453933f8872ff",
 }
@@ -137,7 +142,14 @@ def verify(args):
     return {
         "ok": True,
         "code": "OK",
-        "protocol": protocol.PROTOCOL,
+        "protocol": "1.2.0"
+        if any(
+            row["manifest"]["schema"] in {"autosali.intent.v1", "provmo.forecast.v1"}
+            for row in index["entries"]
+        )
+        else protocol.OBSERVATION_PROTOCOL
+        if kind == "model"
+        else protocol.PROTOCOL,
         "kind": kind,
         "revision": index["revision"],
         "entries": len(index["entries"]),

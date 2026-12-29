@@ -3,10 +3,12 @@
 import os
 from contextlib import suppress
 
+from autosali.abi.contracts import PREDICTION
 from autosali.local import exclusive, private
 from autosali.strategies.contract import encode, fields, matches
 
 from . import components, simulation, unified
+from .data_model import FLEXIBLE, OBSERVATION, OFFLINE
 from .model_source import ModelSource
 from .payload import decode, read, require, sha, version
 
@@ -18,7 +20,15 @@ OPS = (
     "withdrawComponent",
 )
 DAMAGED = "已安装的模型副本损坏，请重新核对并修复"
-KEYS = ("modelCatalog", "modelPackages", "researchModel", "priorResearch", "simulation", "unified")
+KEYS = (
+    "researchHorizons",
+    "modelCatalog",
+    "modelPackages",
+    "researchModel",
+    "priorResearch",
+    "simulation",
+    "unified",
+)
 
 
 def current(state):
@@ -63,8 +73,14 @@ def _cached(home, entry):
     return components.verify(read(path, entry["bytes"]), entry, "model")
 
 
-def active(home):
-    """在采集开始时固定整份双时效快照。进程内推理不再读目录或网络。"""
+def _preference(state, key, default):
+    prefs = state.get("researchHorizons", {})
+    require(type(prefs) is dict and prefs.keys() <= state.get("modelPackages", {}).keys(), DAMAGED)
+    return prefs.get(key, default)
+
+
+def active(home, *, planning=False):
+    """采集开始时同时固定模型副本和观察周期。进程内不读取最新偏好。"""
     marker = home / "updates" / "state.json"
     if not os.path.lexists(marker):
         return None
@@ -80,7 +96,15 @@ def active(home):
     matches(packages[key], "[0-9a-f]{40}")
     entries = _entries(home, state)
     require(key in entries, DAMAGED)
-    return _cached(home, entries[key])
+    from autosali.abi.prediction import Predictor
+
+    selected = _cached(home, entries[key])
+    if planning:
+        require(isinstance(selected, Predictor), "所选模型不支持完整预测接口")
+        return selected
+    if isinstance(selected, Predictor):
+        return None
+    return selected.observing(_preference(state, key, selected.observation))
 
 
 def _publish(home, name, raw):
@@ -149,9 +173,15 @@ def report(home, state):
             damaged = False
             if key in packages and not reason:
                 try:
-                    _cached(home, entry)
+                    model = _cached(home, entry)
+                    if m["schema"] != PREDICTION:
+                        model.observing(_preference(state, key, model.observation))
                 except (OSError, ValueError, TypeError, KeyError, ArithmeticError, RecursionError):
                     damaged = True
+            horizons = [] if reason else [h["horizonSeconds"] for h in m["heads"]]
+            observation = (
+                _preference(state, key, m.get("defaultHorizonSeconds", 180)) if not reason else None
+            )
             rows.append(
                 {
                     "version": m["version"],
@@ -162,7 +192,15 @@ def report(home, state):
                     "damaged": damaged,
                     "legacy": False,
                     "reason": reason,
-                    "horizons": [] if reason else [h["horizonSeconds"] for h in m["heads"]],
+                    "schema": m["schema"] if not reason else None,
+                    "horizons": horizons,
+                    "observationHorizons": []
+                    if m.get("schema") == PREDICTION
+                    else [h for h in horizons if h in OBSERVATION],
+                    "offlineHorizons": horizons
+                    if m.get("schema") == PREDICTION
+                    else [h for h in horizons if h in OFFLINE],
+                    "observation": observation,
                     "runtime": None if reason else m["runtime"],
                     "minProtocol": None if reason else m["minProtocol"],
                     "beforeProtocol": None if reason else m["beforeProtocol"],
@@ -182,7 +220,12 @@ def report(home, state):
         "previous": prior,
         "rows": rows,
         "issue": issue,
-        "protocol": components.PROTOCOL,
+        "protocol": components.OBSERVATION_PROTOCOL,
+        "capabilities": {
+            "observation": sorted(OBSERVATION),
+            "offline": sorted(OFFLINE),
+            "hourly": [86400],
+        },
         "revision": revision,
     }
 
@@ -210,7 +253,16 @@ def execute(manager, request):
         message = f"模型目录第 {index['revision']} 版，{len(entries)} 项中 {count} 项兼容。安装后请单独选择。"
         manager.commit("model", message, modelCatalog=ref)
         return message, None
-    fields(request, "channel", "op", "confirmed", "token", "digest")
+    choosing = op == "selectComponent" and "horizonSeconds" in request
+    fields(
+        request,
+        "channel",
+        "op",
+        "confirmed",
+        "token",
+        "digest",
+        *(["horizonSeconds"] if choosing else []),
+    )
     require(request["confirmed"] is True and request["token"] == token(state), components.CHANGED)
     key = request["digest"]
     matches(key, "[0-9a-f]{64}")
@@ -248,8 +300,9 @@ def execute(manager, request):
     require(op != "rollbackComponent" or key == state.get("priorResearch"), components.CHANGED)
     with exclusive(home, unified.LOCK):
         before = current(state)
-        require(before != key, components.CHANGED)
+        require(before != key or choosing, components.CHANGED)
         if key in (unified.PACKAGE, simulation.PACKAGE):
+            require(not choosing, "历史版本的研究周期不可修改")
             require(state.get("model") in (None, unified.PIN), "请先核对本机 Daily 版本")
             _legacy(home, key)
             values = {
@@ -260,8 +313,21 @@ def execute(manager, request):
         else:
             entries = _entries(home, state)
             require(key in entries and key in state.get("modelPackages", {}), DAMAGED)
-            _cached(home, entries[key])
+            model = _cached(home, entries[key])
+            planning = entries[key]["manifest"]["schema"] == PREDICTION
+            previous = None if planning else _preference(state, key, model.observation)
             values = {"researchModel": key, "simulation": None}
+            if choosing:
+                require(entries[key]["manifest"]["schema"] == FLEXIBLE, components.CHANGED)
+                selected = model.observing(request["horizonSeconds"]).observation
+                require(before != key or selected != previous, components.CHANGED)
+                values["researchHorizons"] = {**state.get("researchHorizons", {}), key: selected}
+                if before == key:
+                    message = f"下次研究采集使用 {selected} 秒。当前采集和模拟策略保持原快照。"
+                    manager.commit("model", message, **values)
+                    return message, None
+            elif not planning:
+                model.observing(previous)
         message = "已核验并切换研究模型。已有采集保持原快照，模拟委托权限不变。"
         manager.commit("model", message, **values, priorResearch=before, simulationOffer=None)
     return message, None

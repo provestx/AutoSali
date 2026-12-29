@@ -6,6 +6,40 @@ import XCTest
 final class DemoSessionTests: XCTestCase {
   private let time = 1_800_000_000_000
 
+  func testFifteenRequiresFreshIndependentConsent() throws {
+    let revision = String(repeating:"d",count:32), digest = String(repeating:"a",count:64)
+    let funds: [String: Any] = ["source":"okx_demo","equity":"1000","available":"1000",
+      "upl":"0","openOrders":0,"stops":0,"positions":[]]
+    let value = try status(["account":funds,"lastAccountAt":time,"orderAccess":false,
+      "environment":"demo","sessionId":"fifteen","revision":revision,"pending":false,
+      "hasPosition":false,"threeContract":DemoSessionStatus.exploreContract,
+      "canFifteen":true,"canThree":false])
+    var controls = DemoSessionControls()
+    controls.receive(value, at: time)
+    controls.mode = .fifteen
+    XCTAssertFalse(controls.allows(.three, at:time, modelReady:true))
+    controls.deploymentDigest = digest
+    XCTAssertFalse(controls.allows(.three, at: time, modelReady: true))
+    let plan = try JSONDecoder().decode(RunStrategy.self, from: Data(#"{"rule":{"allowExtrapolation":true,"beforeProtocol":"2.0.0","comparisonBps":10,"coverCosts":false,"engine":"direction-mean.v1","floorBps":0,"horizonSeconds":900,"horizons":[900],"id":"example-only","longProbBps":5000,"maxPositions":5,"minProtocol":"1.2.0","modelCapability":"provmo.forecast.v1","rebalanceEvery":1,"risk":"isolated-net-no-add-reduce-only.v1","schema":"autosali.intent.v1","shortProbBps":5000,"stopLossBps":30,"symbols":[],"tailBps":100,"takeProfitBps":60,"targetBps":400,"universe":"okx-demo-linear-usdt-swaps","validFromMs":1796083200000,"validUntilMs":1806537600000,"version":"43.0.1"},"limit":1,"digest":"47ab8274c8cce7b8953c5258dec541a5a1b4ab2704921b1886ea50f5305faaf1"}"#.utf8))
+    controls.nextStrategy = plan
+    controls.positionLimit = 5
+    controls.prepare(.three,at:time,modelReady:false)
+    let superseded = try XCTUnwrap(controls.confirming)
+    controls.positionLimit = 3
+    XCTAssertNil(controls.confirm(superseded,at:time,modelReady:false))
+    controls.prepare(.three,at:time,modelReady:false)
+    let first = try XCTUnwrap(controls.confirming)
+    let request = try XCTUnwrap(controls.confirm(first,at:time,modelReady:false))
+    let body = try JSONSerialization.jsonObject(with:request.encode(revision:revision)) as? [String:Any]
+    XCTAssertEqual(body?["op"] as? String,"demoFifteen")
+    XCTAssertEqual(body?["modelDigest"] as? String,digest)
+    XCTAssertEqual(body?["contract"] as? String,DemoSessionStatus.fifteenContract)
+    XCTAssertNil(body?["strategyId"])
+    XCTAssertEqual(body?["strategySha256"] as? String,plan.digest)
+    XCTAssertEqual(body?["strategyLimit"] as? Int,3)
+    XCTAssertNil(controls.confirm(first,at:time,modelReady:false))
+  }
+
   func testShanghaiDisplaysExactMillisecondsAndMarksMissingTimes() {
     XCTAssertEqual(DemoSessionStatus.eventTime(time + 123), "2027-01-15 16:00:00.123 北京时间")
     XCTAssertEqual(DemoSessionStatus.eventTime(time + 1), "2027-01-15 16:00:00.001 北京时间")

@@ -119,10 +119,11 @@ NAMES = {
 def exit_signal(frozen, net, average, mark):
     """成交均价到标记价的方向收益，含边界，不按杠杆放大，也不抵扣费用。"""
     from .strategies.contract import require
+    from .strategies.intent import Policy
     from .strategies.parameters import Parameters
     from .strategies.portfolio import ExitRule
 
-    if not frozen or not isinstance(frozen.rule, (ExitRule, Parameters)):
+    if not frozen or not isinstance(frozen.rule, (ExitRule, Parameters, Policy)):
         return None
     require(
         all(type(x) is Decimal and x.is_finite() for x in (net, average, mark))

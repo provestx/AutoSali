@@ -41,6 +41,14 @@
           button = "恢复收尾"
           break
         }
+        if let digest = proposal.fifteenDigest {
+          title = "启动 15 分钟官方模拟探索？"
+          let plan = proposal.strategy
+          let summary = plan.map { $0.allocation + " · " + $0.fingerprint + "\n" + $0.rule.thresholds } ?? ""
+          detail = summary + "\n只用 OKX 模拟资金，按本场上限选择符合签名模型与策略的合约。BTC 原生，其他目标逐币使用自身行情，外推未经原生训练。按最小张数、逐仓净仓执行，保护与预算须通过。不得加仓，反向、过期或复核失败时只减仓。费用可能超过收益。\n模型摘要 " + digest
+          button = "确认启动模拟探索"
+          break
+        }
         let rule: String
         if let strategy = proposal.strategy {
           let digest = String(strategy.digest.prefix(12))

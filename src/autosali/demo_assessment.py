@@ -85,7 +85,7 @@ def evaluate(
                 row = new = xp.shadow_prediction(
                     home, rows, received, fixture=journal.fixture, clock=api.account_clock
                 )
-                if research_model is not None:
+                if research_model is not None and 86400 in research_model.horizons:
                     # 只取旧读取器已逐根核验的小时线，结果仅附于旁路记录。
                     try:
                         volumes = [x[5] for x in sorted(rows, key=lambda x: int(x[0]))]
