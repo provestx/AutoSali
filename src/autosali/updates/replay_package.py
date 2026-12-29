@@ -15,12 +15,15 @@ from .model_source import API, JSON, SOURCE, ModelSource
 from .payload import decode, fields, read, require, trusted, version
 from .replay_contract import LIMIT, MAX_ROW, MODE
 
+DEPLOYMENT_INDEXES = frozenset({"provmo.simulation.bcd.index.v2"})
+INCOMPATIBLE = "当前部署需要新的模型运行时，未找到签名指定且可用的兼容版本"
 OPS = {"checkReplay", "importReplay", "runReplay", "revertReplay"}
 ERROR = "历史包复算失败。请核对权重、历史月份、连续分钟线和就绪时间"
 
 
 def discover(source, *, download=False, deployment=False):
     require(source.identity() is True, SOURCE)
+    options = []
     if deployment:
         items = decode(source._read(API, "/releases?per_page=20", JSON, 512 * 1024))
         options = [
@@ -39,6 +42,10 @@ def discover(source, *, download=False, deployment=False):
         )
     else:
         release = source._json("/releases/latest")
+    return _release(source, release, deployment, download, options)
+
+
+def _release(source, release, deployment, download, options, *, pin=None):
     tag = release.get("tag_name")
     require(
         isinstance(tag, str)
@@ -55,7 +62,7 @@ def discover(source, *, download=False, deployment=False):
     oid = ref["object"]["sha"]
     require(re.fullmatch("[0-9a-f]{40}", oid), SOURCE)
     commit, tree = verified_commit(source._json("/commits/" + oid))
-    require(commit == oid, SOURCE)
+    require(commit == oid and (not pin or commit == pin["commit"]), SOURCE)
     for part in ("releases", "simulation"):
         child = source._tree(tree).get(part)
         require(
@@ -75,7 +82,10 @@ def discover(source, *, download=False, deployment=False):
     child = revisions.get(revision)
     require(child and child["type"] == "tree" and child["mode"] == "040000", SOURCE)
     source._files = source._tree(child["sha"])
-    index = decode(source._blob(source._file("current.json", 8192)))
+    raw_index = source._blob(source._file("current.json", 8192))
+    if pin:
+        trusted(raw_index, pin.get("index_sha256"))
+    index = decode(raw_index)
     stem = f"ProvMO-{v}-simulation-r{revision}"
     name = stem + ".zip"
     files = index["files"]
@@ -93,12 +103,31 @@ def discover(source, *, download=False, deployment=False):
     )
     if deployment:
         require(
-            index["schema"] == "provmo.simulation.bcd.index.v2"
+            type(index["revision"]) is int
             and index["revision"] == revision
             and index["environment"] == "okx-demo"
             and index["realtime_inference"] is True,
             MODE,
         )
+        if index["schema"] not in DEPLOYMENT_INDEXES:
+            # 只沿已签名索引明确锚定的上一发行退一步。签名、散列或有效期失败均不降级。
+            rollback = index.get("rollback")
+            require(
+                options
+                and re.fullmatch(r"provmo\.simulation\.bcd\.index\.v[1-9][0-9]*", index["schema"])
+                and isinstance(rollback, dict)
+                and re.fullmatch("[a-f0-9]{40}", rollback.get("commit", "")),
+                INCOMPATIBLE,
+            )
+            previous = [
+                r
+                for r in options
+                if r.get("target_commitish") == rollback["commit"]
+                and r["tag_name"].startswith("v" + v + "-r")
+                and int(r["tag_name"].rsplit("-r", 1)[1]) < revision
+            ]
+            require(len(previous) == 1, INCOMPATIBLE)
+            return _release(source, previous[0], True, download, [], pin=rollback)
     else:
         require(
             index["schema"] == "provmo.simulation.bcd.index.v1"
