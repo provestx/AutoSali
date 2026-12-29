@@ -182,6 +182,13 @@ def check_v3(obj):
 def checked_entry(entry, *, signed=False):
     fields(entry, "rule", "digest", "bytes")
     number(entry["bytes"], 1, 1024)
+    if not signed and type(entry["rule"]) is dict:
+        from .parameters import SCHEMA, Parameters
+
+        if entry["rule"].get("schema") == SCHEMA:
+            rule = Parameters.parse(entry["rule"])
+            require(encode(rule.entry()) == encode(entry), INVALID)
+            return rule
     if not signed and type(entry["digest"]) is str and entry["digest"] in PROFILES:
         profile = PROFILES[entry["digest"]]
         require(encode(profile.entry()) == encode(entry), INVALID)
@@ -245,6 +252,12 @@ class Selection:
     positions: int
 
     def __post_init__(self):
+        from .parameters import Parameters
+
+        if type(self.rule) is Parameters:
+            require(self.rule.compatible, INVALID)
+            number(self.positions, 1, self.rule.maxPositions)
+            return
         require(
             any(
                 type(self.rule) is type(r) and self.rule.digest == r.digest

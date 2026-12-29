@@ -34,7 +34,7 @@ from autosali.local import (
 from autosali.settings import Rejected
 from autosali.store import select_path
 
-from . import simulation, unified
+from . import model_library, simulation, unified
 from .archive import SOFTWARE_PATHS
 from .delivery import fetch, verify_model_access
 from .incremental import SOURCE, SoftwarePlan, checked_files, software_version
@@ -185,7 +185,9 @@ class Manager:
             *self.state.get("events", []),
         ][:40]
         state = {**self.state, **values, "events": events}
-        atomic(self.index, json.dumps(state, ensure_ascii=False).encode())
+        raw = json.dumps(state, ensure_ascii=False).encode()
+        require(len(raw) <= 131072, "本机更新状态超限，已保留原状态")
+        atomic(self.index, raw)
         self.state = state
 
     def report(self, *, sample=None):
@@ -239,6 +241,7 @@ class Manager:
             data.get("previousModel")
             or (self.state.get("model") and not self.state.get("previousModel"))
         )
+        data["components"] = model_library.report(self.home, self.state)
         return data
 
     def load_model(self, token, *, sample=None):
@@ -452,6 +455,8 @@ class Manager:
         op = request["op"]
         channel = request["channel"]
         require(channel in ("model", "software"))
+        if channel == "model" and op in model_library.OPS:
+            return model_library.execute(self, request)
         if channel == "model" and op == "checkSimulation":
             require(set(request) <= {"channel", "op", "confirmed"})
             return simulation.check_update(self)

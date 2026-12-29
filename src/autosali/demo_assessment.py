@@ -40,7 +40,20 @@ class Window:
 CURRENT = Window("ProvMO 0.1", HOUR, 25, DAY, HOUR)
 
 
-def evaluate(api, journal, home, account, at, *, pending, holding, plan, active, on_fault=None):
+def evaluate(
+    api,
+    journal,
+    home,
+    account,
+    at,
+    *,
+    pending,
+    holding,
+    plan,
+    active,
+    on_fault=None,
+    research_model=None,
+):
     """本轮只读取已确认行情和刚完成对账的专户。旧输入不重新发报。"""
     t = xp.shadow_target(at)
     daily = t % DAY == 0
@@ -72,6 +85,16 @@ def evaluate(api, journal, home, account, at, *, pending, holding, plan, active,
                 row = new = xp.shadow_prediction(
                     home, rows, received, fixture=journal.fixture, clock=api.account_clock
                 )
+                if research_model is not None:
+                    # 只取旧读取器已逐根核验的小时线，结果仅附于旁路记录。
+                    try:
+                        volumes = [x[5] for x in sorted(rows, key=lambda x: int(x[0]))]
+                        result = research_model.score(86400, row["inputCloses"], volumes)
+                        issued = api.account_clock()
+                        if row["generatedAt"] <= issued < t:
+                            new["componentShadow"] = dict(result, generatedAtMs=issued)
+                    except (ValueError, ArithmeticError, KeyError, TypeError, IndexError):
+                        new["componentRejected"] = True
             if row is None:
                 point.update(status="daily_wait", reason="日频信号尚未核实，等待完整行情，不提交。")
             else:

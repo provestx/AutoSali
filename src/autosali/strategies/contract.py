@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING
 from autosali.updates.payload import decode, require, sha, version
 
 if TYPE_CHECKING:
+    from .parameters import Parameters
     from .portfolio import FiveRule
 
 APP = installed_version("autosali")
@@ -133,7 +134,7 @@ def verify_content(raw, rule, *, signed=True):
 class FrozenStrategy:
     """由会话持有，评估时不再读取策略目录、偏好或网络。"""
 
-    rule: "Rule | FiveRule"
+    rule: "Rule | FiveRule | Parameters"
     positions: int = 1
 
     def __post_init__(self):
@@ -146,6 +147,13 @@ class FrozenStrategy:
             Selection(self.rule, self.positions)
 
     @property
+    def risk_slots(self):
+        from .parameters import Parameters
+
+        # 新参数可收紧执行器的席位上限，预算依旧按本次确认席位分摊。
+        return self.positions if type(self.rule) is Parameters or self.rule.maxPositions == 5 else 1
+
+    @property
     def view(self):
         return {
             **self.rule.entry(),
@@ -154,7 +162,10 @@ class FrozenStrategy:
 
     @property
     def identity(self):
+        from .parameters import Parameters
+
         return {
+            **({"strategyProtocol": self.rule.schema} if type(self.rule) is Parameters else {}),
             **({"strategyLimit": self.positions} if self.rule.schema != PACK else {}),
             "strategyId": self.rule.id,
             "strategyVersion": self.rule.version,

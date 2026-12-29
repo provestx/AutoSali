@@ -2621,6 +2621,9 @@ async def test_finder_fresh_session(pg_db, venues, clock, tmp_path, monkeypatch,
 def test_three_interrupted_empty_keeps_original_window(
     pg_db, venues, clock, tmp_path, monkeypatch, state
 ):
+    # 先按原读取器核验真实包，再注入故障场景信号，避免改变校验向量。
+    verified = three.load(tmp_path)
+    monkeypatch.setattr(three, "load", lambda _: verified)
     monkeypatch.setattr(three, "score", lambda *a: (0.50, 0))
     venues.products = venues.products[:1]
     with closing(DemoSession(pg_db[0], KEYS, home=tmp_path)) as s:
@@ -3491,6 +3494,9 @@ def test_finish_unknown_while_algo_down(pg_db, venues, clock, tmp_path):
 def test_external_close_after_lost_exit(pg_db, venues, clock, tmp_path, monkeypatch, case):
     """模拟只减仓超时，原号 51603，用户独立平仓后重启。"""
     venues.products = venues.products[:1]
+    # 先按原读取器核验真实包，再注入故障场景信号，避免改变校验向量。
+    verified = three.load(tmp_path)
+    monkeypatch.setattr(three, "load", lambda _: verified)
     monkeypatch.setattr(three, "score", lambda *_: (0.375, -45.0))
     venues.data["trade/orders-history"] = []
     with closing(DemoSession(pg_db[0], KEYS, home=tmp_path)) as s:

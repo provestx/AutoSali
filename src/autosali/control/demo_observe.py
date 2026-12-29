@@ -236,7 +236,7 @@ def _event(key, at, row):
 
         strategy = from_fields(row)
         rule = strategy.rule
-        if rule.version in ("0.4.0", "0.3.0"):
+        if "strategyProtocol" not in row and rule.version in ("0.4.0", "0.3.0"):
             title = {
                 "conservative": "保守对照",
                 "balanced": "均衡实验",

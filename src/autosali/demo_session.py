@@ -143,6 +143,7 @@ class DemoSession:
         self._research = None
         self._stack = ExitStack()
         self._model_locked = False
+        self._research_model = None
         self._lock = RLock()
         self._active = Event()
         self._binding = None
@@ -690,11 +691,16 @@ class DemoSession:
 
     def _pin_model(self):
         from .local import exclusive
-        from .updates import unified
+        from .updates import model_library, unified
 
         if self._home is not None and not self._model_locked:
             self._stack.enter_context(exclusive(self._home, unified.LOCK))
             self._model_locked = True
+            try:
+                self._research_model = model_library.active(self._home)
+            except (ValueError, OSError, KeyError, TypeError, RecursionError):
+                # 研究对照不可用时不影响保护或旧模型。
+                self._research_model = None
             if unified.state(self._home) == unified.PACKAGE:
                 self._view["unifiedBuild"] = unified.BUILD
                 self._view["unifiedSha256"] = unified.PACKAGE
@@ -1137,11 +1143,7 @@ class DemoSession:
         scan.waiting = []
         refresh = False
         attempts = 0
-        attempt_limit = (
-            max(2, self._capacity)
-            if self._strategy and self._strategy.rule.maxPositions == 5
-            else 2
-        )
+        attempt_limit = max(2, self._strategy.risk_slots) if self._strategy else 2
         for row in candidates:
             symbol = row["instId"]
             if not active():
@@ -1400,6 +1402,7 @@ class DemoSession:
             pending=self._state["pending"],
             holding=self._state["holding"],
             plan=self._plan,
+            research_model=self._research_model,
             active=active,
             on_fault=self._fault,
         )
@@ -3628,6 +3631,7 @@ class DemoSession:
         self._fixture_offset = 0
         self._stack.close()
         self._model_locked = False
+        self._research_model = None
 
     def close(self):
         self.request_pause()
