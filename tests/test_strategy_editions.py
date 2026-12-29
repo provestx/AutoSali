@@ -50,6 +50,10 @@ def test_two_editions_and_no_implicit_authority(tmp_path, monkeypatch):
         state = store.execute(lib.action("select", state, plan))
         frozen = store.freeze(identity=identity, **lib.GATE)
         assert frozen.rule == checked_entry(plan.entry()) == plan
+        data = contract.encode(plan.entry()["rule"])
+        contract.verify_pack(data, plan)
+        with pytest.raises(Rejected):
+            contract.verify_content(data, plan)
         assert from_fields(frozen_fields(frozen)) == frozen
         with pytest.raises(Rejected):
             checked_entry(replace(plan, longProbBps=5001).entry())
@@ -90,3 +94,12 @@ def test_upgrade_preserves_original_files_and_checks_signed_source(tmp_path, mon
     updated = store.execute(lib.action("install", modern, CURRENT[0]))
     assert updated["rows"][0]["sourceDigest"] == EXIT_PRESETS[0].digest
     assert path.read_bytes() == before
+
+
+def test_old_baseline_cannot_be_resumed_as_new_authorization(tmp_path):
+    original = FrozenStrategy(BASELINE).identity
+    gate = dict(lib.GATE, view=dict(lib.GATE["view"], startedAt=10, threeMinute=True))
+    with pytest.raises(Rejected):
+        library.StrategyLibrary(tmp_path).freeze(
+            identity=original, resume_record={"startedAt": 10, "strategy": original}, **gate
+        )

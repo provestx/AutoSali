@@ -282,6 +282,7 @@ class StrategyLibrary:
         matches(digest, "[0-9a-f]{64}")
         with self._locked() as (_, state, rules):
             require(resume_record is not None or digest == state["selected"], CONFIRM)
+            require(digest in rules, CHANGED)
             require(digest == BASELINE.digest or digest in state["installed"], CHANGED)
             frozen = FrozenStrategy(rules[digest], identity.get("strategyLimit", 1))
             require(frozen.rule.compatible and frozen.identity == identity, CHANGED)
