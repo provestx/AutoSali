@@ -32,7 +32,8 @@
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 208), alignment: .leading)]) {
           ForEach(assets.currencies.sorted { $0.ccy < $1.ccy }) { item in
             VStack(alignment: .leading, spacing: 3) {
-              amount(item.ccy + "  ·  " + (item.eqUsd ?? "—") + " USD").fontWeight(.semibold)
+              let usd = item.eqUsd ?? "—"
+              amount("\(item.ccy)  ·  \(usd) USD").fontWeight(.semibold)
               amount("余额 " + (item.cashBal ?? "—"))
               amount("权益 " + (item.eq ?? "—")).foregroundStyle(.secondary)
               amount("可用 " + (item.availBal ?? "—")).foregroundStyle(.secondary)
@@ -42,7 +43,8 @@
         if !positions.isEmpty {
           Divider()
           ForEach(positions.sorted { $0.instId < $1.instId }) { item in
-            Text(item.instId + "   ·   " + item.ownership + "   ·   名义 " + (item.notionalUsd ?? "—") + " USD")
+            let usd = item.notionalUsd ?? "—"
+            Text(verbatim: "\(item.instId)   ·   \(item.ownership)   ·   名义 \(usd) USD")
               .font(.callout.monospacedDigit())
           }
         }

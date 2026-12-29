@@ -34,7 +34,7 @@
     func currentVersion(_ channel: Channel) -> String {
       channel == .software
         ? (info?.software ?? Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString")
-          as? String ?? "0.5.36") : (current?.manifest.version ?? "未安装")
+          as? String ?? "0.6.1") : (current?.manifest.version ?? "未安装")
     }
     func refresh() {
       #if !AUTOSALI_MAC_CHECK
@@ -177,8 +177,11 @@
           software ? "核对兼容性并备份。新版安装在相邻目录，原目录保留。" : "历史资料与双周期候选单独校验。安装不启动策略。"
         ) {
           HStack {
-            Image(systemName: software ? "shippingbox.fill" : "cube.transparent.fill")
-              .font(.title).foregroundStyle(software ? Style.teal : Style.violet)
+            if software {
+              AutoSaliLogo(size: 42)
+            } else {
+              Image(systemName: "cube.transparent.fill").font(.title).foregroundStyle(Style.violet)
+            }
             VStack(alignment: .leading, spacing: 4) {
               Text(title + "  " + desk.currentVersion(channel)).font(.title3.weight(.semibold))
               Text(software ? "provestx/AutoSali · main" : "provestx/ProvMO · main").font(
@@ -187,9 +190,12 @@
             }
             Spacer()
             Button("检查版本") { desk.send(UpdateRequest(op: "check", channel: channel)) }
+              .buttonStyle(.borderedProminent).controlSize(.large)
           }
-          Label("发现新版后，确认一次即可自动下载、校验 SHA-256 并安装。", systemImage: "checkmark.shield")
-            .font(.caption).foregroundStyle(.secondary)
+          Label(software
+            ? "确认后自动下载变更文件，核对完整包，并用本机工具准备兼容版本。"
+            : "确认后核对模型包来源与 SHA-256，再安装到本机。", systemImage: "checkmark.shield")
+            .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
           if !software {
             HStack {
               Text("ProvMO 0.1 · 24 小时 / 180 秒 · 实验 r1")

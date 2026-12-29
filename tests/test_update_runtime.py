@@ -214,8 +214,7 @@ def test_startup_relay_only_displays_known_phases(tmp_path):
 def test_preparation_requires_trusted_build_scripts_and_package_registry(tmp_path):
     for name in (
         "macos/Package.swift",
-        "macos/Scripts/build-mac.sh",
-        "macos/Scripts/make-icon.swift",
+        *runtime.BUILD_TOOLS,
         "pyproject.toml",
         "uv.lock",
     ):
@@ -239,7 +238,7 @@ def test_mac_preflight_uses_installed_helper_and_only_builds_after_sync(tmp_path
     helper.write_bytes(BOOT.read_bytes())
     steps = []
     monkeypatch.setattr(runtime, "sys", SimpleNamespace(platform="darwin"))
-    monkeypatch.setattr(runtime, "verify_build_inputs", lambda current, target: None)
+    monkeypatch.setattr(runtime, "verify_build_inputs", lambda current, target, baseline: None)
     monkeypatch.setattr(
         runtime,
         "run_step",
@@ -258,9 +257,9 @@ def test_mac_preflight_uses_installed_helper_and_only_builds_after_sync(tmp_path
     ]
     steps.clear()
     helper.write_bytes(b"changed")
-    with pytest.raises(Rejected, match="构建入口"):
-        runtime.prepare_release(tmp_path, "0.5.4", lambda message: None)
-    assert not steps
+    runtime.prepare_release(tmp_path, "0.6.1", lambda message: None)
+    assert steps[1] == (["/bin/bash", BOOT, "prepare"], tmp_path, 1080)
+    assert steps[2] == (tmp_path / "macos", True, "0.6.1")
 
 
 def test_native_cache_is_for_target_version_and_requires_signature(tmp_path, monkeypatch):
@@ -269,6 +268,8 @@ def test_native_cache_is_for_target_version_and_requires_signature(tmp_path, mon
     def build(args, cwd, timeout, error):
         commands.append(args[0])
         if args[0] == "/bin/bash":
+            assert args == ["/bin/bash", ROOT / "macos/Scripts/build-mac.sh", "--prepare"]
+            assert cwd == tmp_path
             app = tmp_path / f".build/pack.{len(commands)}/AutoSali.app/Contents"
             (app / "MacOS").mkdir(parents=True)
             (app / "MacOS/AutoSali").write_bytes(b"fixture")
@@ -338,3 +339,91 @@ def test_native_macro_diagnostic_is_sanitized(tmp_path, capsys):
             failure.value
         )
         assert capsys.readouterr() == ("", "")
+
+
+def test_compatible_update_can_change_tools_but_not_run_them(tmp_path):
+    from autosali.updates.payload import manifest
+
+    current = tmp_path / "installed"
+    future = tmp_path / "future"
+    inputs = (*runtime.BUILD_TOOLS, "macos/Package.swift", "pyproject.toml", "uv.lock")
+    files = {name: (ROOT / name).read_bytes() for name in inputs}
+    for name, content in files.items():
+        path = current / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
+    (current / "SHA256SUMS").write_bytes(manifest(files))
+    baseline = sha(manifest(files))
+    shutil.copytree(current, future)
+    for name in runtime.BUILD_TOOLS:
+        (future / name).write_text("exit 31\n")
+    spec = future / "pyproject.toml"
+    compatible = (
+        spec.read_text()
+        .replace("prepare-with = [1]", "prepare-with = [1, 2]")
+        .replace("line-length = 100", "line-length = 90")
+        .replace("pytest>=8.3", "pytest>=8.4")
+        .replace("--strict-markers", "--strict-config")
+    )
+    spec.write_text(compatible)
+    runtime.verify_build_inputs(current, future, baseline)
+    with pytest.raises(Rejected, match="清单已变化"):
+        runtime.verify_build_inputs(current, future, "f" * 64)
+    with pytest.raises(Rejected, match="构建入口"):
+        runtime.verify_build_inputs(current, future, None)
+    for profile in ("[2]", "[true]", '"1"'):
+        spec.write_text(compatible.replace("[1, 2]", profile))
+        with pytest.raises(Rejected, match="其他构建工具"):
+            runtime.verify_build_inputs(current, future, baseline)
+    spec.write_text(
+        compatible.replace('build-backend = "hatchling.build"', 'build-backend = "new"')
+    )
+    with pytest.raises(Rejected, match="构建入口"):
+        runtime.verify_build_inputs(current, future, baseline)
+    spec.write_text(compatible)
+    (current / "macos/Scripts/make-icon.swift").write_text("changed")
+    with pytest.raises(Rejected, match="本机构建工具已变化"):
+        runtime.verify_build_inputs(current, future, baseline)
+
+
+def test_mac_builder_uses_installed_icon_tool_and_new_artwork(tmp_path):
+    # 仅模拟系统构建命令，实际执行随本版发布的 Bash 脚本，核对工具和资源的归属。
+    mac = tmp_path / "future version" / "macos"
+    resource = mac / "Sources/AutoSaliCore/Resources"
+    resource.mkdir(parents=True)
+    scripts = mac / "Scripts"
+    scripts.mkdir()
+    for name in ("build-mac.sh", "make-icon.swift"):
+        (scripts / name).write_text("must not run")
+    (scripts / "Info.plist").write_bytes(b"future plist")
+    (resource / "review.json").write_bytes(b"{}")
+    (resource / "AutoSali.png").write_bytes(b"future logo")
+    binary = mac / ".build/release/AutoSali"
+    binary.parent.mkdir(parents=True)
+    binary.write_text("fixture")
+    commands = tmp_path / "fixtures"
+    commands.mkdir()
+    for name, body in {
+        "uname": "echo Darwin",
+        "swift": 'echo "$PWD/.build/release"',
+        "xcrun": 'printf "%s\\n" "$@" > "$PWD/icon.args"',
+        "iconutil": "exit 0",
+        "codesign": "exit 0",
+        "plutil": "exit 0",
+    }.items():
+        cmd = commands / name
+        cmd.write_text("#!/bin/bash\n" + body + "\n")
+        cmd.chmod(0o700)
+    subprocess.run(
+        ["/bin/bash", ROOT / "macos/Scripts/build-mac.sh", "--prepare"],
+        cwd=mac,
+        env={"PATH": f"{commands}:/usr/bin:/bin"},
+        check=True,
+        capture_output=True,
+        timeout=10,
+    )
+    args = (mac / "icon.args").read_text().splitlines()
+    assert args[:2] == ["swift", str(ROOT / "macos/Scripts/make-icon.swift")]
+    artwork = Path(args[-1])
+    assert artwork.is_relative_to(mac / ".build")
+    assert artwork.read_bytes() == b"future logo"

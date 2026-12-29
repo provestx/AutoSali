@@ -5,6 +5,7 @@ from collections import Counter, defaultdict
 from math import log, sqrt
 
 from . import DAY, STEP, SWAPS
+from .schedule import CONTRACT, LEAD, clock_valid, timing
 from .tape import GRID
 
 
@@ -26,7 +27,7 @@ def bins(sample):
 
 def grouped(pairs):
     groups = defaultdict(Counter)
-    for sample, pred, label in pairs:
+    for sample, pred, label, state in pairs:
         p = pred["pUp"]
         y = int(label["labelUp"])
         direct = pred["direction"] == "up"
@@ -45,7 +46,7 @@ def grouped(pairs):
             "instId": sample["instId"],
             "source": sample["marketSource"],
             "input": sample["inputSpec"],
-            "latency": "late" if pred["generatedAtMs"] > sample["scheduledAtMs"] else "on_time",
+            "latency": state,
             "confidence": "weak" if abs(p - 0.5) < 0.05 else "strong",
             "past180": trend,
             "volatility": vol,
@@ -55,6 +56,10 @@ def grouped(pairs):
         for field, value in {"all": "all", **attrs}.items():
             key = (
                 pred["modelId"],
+                pred["modelVersion"],
+                pred["weightsSha256"],
+                sample.get("inputVersion", "legacy"),
+                sample["trigger"],
                 label["labelSpec"],
                 sample["inputSpec"],
                 sample["marketSource"],
@@ -79,6 +84,10 @@ def grouped(pairs):
                 zip(
                     (
                         "modelId",
+                        "modelVersion",
+                        "weightsSha256",
+                        "inputVersion",
+                        "trigger",
                         "labelSpec",
                         "inputSpec",
                         "marketSource",
@@ -114,15 +123,7 @@ def grouped(pairs):
     return out
 
 
-def summary(rows, start, cutoff):
-    samples = {r["sampleId"]: r for r in rows if r["type"] == "sample"}
-    preds = {r["predictionId"]: r for r in rows if r["type"] == "prediction"}
-    labels = {}
-    for r in rows:
-        if r["type"] == "label":
-            k = (r["sampleId"], r["labelSpec"])
-            if labels.get(k, {}).get("revision", 0) < r["revision"]:
-                labels[k] = r
+def coverage(samples, labels, start, cutoff):
     report = {}
     for sym in SWAPS:
         day = [
@@ -137,11 +138,11 @@ def summary(rows, start, cutoff):
         due = [s for s in ok if s["scheduledAtMs"] + STEP <= cutoff]
         counts = Counter(labels.get((s["sampleId"], GRID), {}).get("status", "pending") for s in ok)
         fb = sum(s["fallback"] for s in ok)
-        elapsed = min(480, max(0, (cutoff - start) // STEP + 1))
+        elapsed = elapsed_grids(start, cutoff)
         report[sym] = {
             "planned": 480,
             "elapsed": elapsed,
-            "downtime": elapsed - len(grid),
+            "downtime": max(0, elapsed - len({s["scheduledAtMs"] for s in grid})),
             "startup": len(day) - len(grid),
             "skipped": sum(s["status"] == "skipped" for s in grid),
             "failed": sum(s["status"] == "failed" for s in grid),
@@ -162,15 +163,218 @@ def summary(rows, start, cutoff):
                 for s in ok
             ),
         }
-    pairs = [
-        (samples[l["sampleId"]], preds[l["predictionId"]], l)
-        for l in labels.values()
-        if l["status"] == "mature" and l["sampleId"] in samples and l["predictionId"] in preds
-    ]
+    return report
+
+
+RESEARCH = {"sample", "plan", "candidate_input", "prediction", "seal", "label"}
+
+
+def elapsed_grids(start, cutoff):
+    return min(DAY // STEP, max(0, (cutoff + LEAD - start) // STEP + 1))
+
+
+def quantiles(values):
+    """按最近秩计算，保留相对目标的负延迟。"""
+    values = sorted(values)
+    return {f"p{p}": values[(len(values) * p - 1) // 100] if values else None for p in (50, 95, 99)}
+
+
+def count_grids(grids):
+    counts = Counter()
+    reasons = Counter()
+    delays = defaultdict(list)
+    targets, complete = set(), set()
+    for plan, sample, pred, receipt, label, candidate, state in grids:
+        t = plan["scheduledAtMs"]
+        targets.add(t)
+        counts["recorded"] += 1
+        if sample.get("reason"):
+            reasons[sample["reason"]] += 1
+        if not pred:
+            # 离线截点可能切在样本写入与预测写入之间。
+            if sample["status"] == "ok":
+                counts["unsealed"] += 1
+                counts["pending"] += 1
+            else:
+                counts[sample["status"]] += 1
+            continue
+        counts[state] += 1
+        delays["generationFromCutoff"].append(pred["generatedAtMs"] - plan["cutoffMs"])
+        delays["generationFromTarget"].append(pred["generatedAtMs"] - t)
+        if receipt:
+            delays["sealFromTarget"].append(receipt["sealedAtMs"] - t)
+            delays["commit"].append(receipt["sealedAtMs"] - pred["writtenAtMs"])
+        status = label.get("status", "pending")
+        counts["missing" if status == "invalid" else status] += 1
+        if status == "mature":
+            delays["availabilityFromEnd"].append(label["availableAtMs"] - t - STEP)
+        elif label.get("reason"):
+            reasons[label["reason"]] += 1
+        if state != "on_time":
+            continue
+        if status == "mature":
+            counts["completePairs"] += 1
+            complete.add(t)
+        if (
+            candidate
+            and candidate["status"] == "ready"
+            and candidate["legs"][SWAPS[0]]["barIds"][-31:] == sample["barIds"]
+        ):
+            counts["pairedInputs"] += 1
+            counts["pairedMature"] += status == "mature"
     return {
-        "coverage": report,
-        "pendingLabels": sum(l["status"] == "pending" for l in labels.values()),
-        "metrics": grouped(pairs),
+        "recorded": counts["recorded"],
+        "distinctTargets": len(targets),
+        "onTime": counts["on_time"],
+        "late": counts["late"],
+        "unsealed": counts["unsealed"],
+        "invalidClock": counts["invalid_clock"],
+        "skipped": counts["skipped"],
+        "failed": counts["failed"],
+        "mature": counts["mature"],
+        "pending": counts["pending"],
+        "missing": counts["missing"],
+        "completePairs": counts["completePairs"],
+        "completeTargets": len(complete),
+        "pairedInputs": counts["pairedInputs"],
+        "pairedMature": counts["pairedMature"],
+        "challengerPairs": 0,
+        "reasons": dict(reasons),
+        "latencyMs": {
+            k: quantiles(delays[k])
+            for k in (
+                "generationFromCutoff",
+                "generationFromTarget",
+                "sealFromTarget",
+                "commit",
+                "availabilityFromEnd",
+            )
+        },
+    }
+
+
+def summary(rows, start, cutoff):
+    """仅以截止时可见的事件计算，目标日按计划时间划分。"""
+    by_type = defaultdict(dict)
+    labels = {}
+    for r in rows:
+        if r["writtenAtMs"] > cutoff or r["type"] not in RESEARCH:
+            continue
+        sid = r["sampleId"]
+        if r["type"] != "label":
+            by_type[r["type"]][sid] = r
+            continue
+        key = sid, r["labelSpec"]
+        if (r["availableAtMs"] or 0) <= cutoff and r["revision"] > labels.get(key, {}).get(
+            "revision", 0
+        ):
+            labels[key] = r
+
+    samples = {
+        k: r for k, r in by_type["sample"].items() if start <= r["scheduledAtMs"] < start + DAY
+    }
+    groups = defaultdict(list)
+    keys, states = set(), {}
+    duplicates = legacy = 0
+    for sid, s in samples.items():
+        if s["trigger"] != "grid" or s.get("clockContract") != CONTRACT:
+            legacy += s["trigger"] == "grid"
+            continue
+        plan = by_type["plan"].get(sid)
+        if not plan:
+            continue
+        group = tuple(
+            plan[k]
+            for k in (
+                "instId",
+                "marketSource",
+                "modelId",
+                "modelVersion",
+                "weightsSha256",
+                "inputVersion",
+            )
+        )
+        k = (*group, plan["scheduledAtMs"])
+        if k in keys:
+            duplicates += 1
+            continue
+        keys.add(k)
+        pred = by_type["prediction"].get(sid)
+        receipt = by_type["seal"].get(sid)
+        state = timing(s, pred, receipt)
+        clock = plan["clock"] or {}
+        if (
+            pred
+            and receipt
+            and (not clock.get("readyUtcNs") or not clock_valid(clock, plan["cutoffMs"]))
+        ):
+            state = "invalid_clock"
+        states[sid] = state
+        groups[group].append(
+            (
+                plan,
+                s,
+                pred,
+                receipt,
+                labels.get((sid, GRID), {}),
+                by_type["candidate_input"].get(sid),
+                state,
+            )
+        )
+    elapsed = elapsed_grids(start, cutoff)
+    grids = list(itertools.chain.from_iterable(groups.values()))
+    audit = {
+        "contract": CONTRACT,
+        "leadMs": LEAD,
+        "planned": DAY // STEP * len(SWAPS),
+        "elapsed": elapsed * len(SWAPS),
+        "unobserved": max(0, elapsed * len(SWAPS) - len({(k[0], k[-1]) for k in keys})),
+        "duplicates": duplicates,
+        "legacy": legacy,
+        "startup": sum(s["trigger"] == "startup" for s in samples.values()),
+        "native": sum(s["inputSpec"] == "native" for s in samples.values()),
+        "attempted": len(grids) + duplicates,
+        **count_grids(grids),
+        "groups": [
+            dict(
+                zip(
+                    (
+                        "instId",
+                        "marketSource",
+                        "modelId",
+                        "modelVersion",
+                        "weightsSha256",
+                        "inputVersion",
+                    ),
+                    key,
+                    strict=True,
+                )
+            )
+            | count_grids(items)
+            for key, items in sorted(groups.items())
+        ],
+    }
+    strict, diagnostics = [], []
+    for (sid, spec), label in labels.items():
+        pred = by_type["prediction"].get(sid)
+        if not (
+            sid in samples
+            and pred
+            and label["status"] == "mature"
+            and pred["predictionId"] == label["predictionId"]
+        ):
+            continue
+        state = states.get(sid, "outside_grid")
+        group = strict if state == "on_time" and spec == GRID else diagnostics
+        group.append((samples[sid], pred, label, state))
+    return {
+        "coverage": coverage(samples, labels, start, cutoff),
+        "clockAudit": audit,
+        "pendingLabels": sum(
+            l["status"] == "pending" and sid in samples for (sid, _), l in labels.items()
+        ),
+        "metrics": grouped(strict),
+        "diagnosticMetrics": grouped(diagnostics),
         "comparison": "55/45 + same-direction >10bp, flat otherwise, 10bp once per round trip, no compounding; shadow only",
         "pairing": "same sampleId, input, source and labelSpec; A only",
         "eligibility": "not_assessed",

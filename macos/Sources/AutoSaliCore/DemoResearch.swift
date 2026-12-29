@@ -151,10 +151,10 @@ public enum DemoResearch {
       guard let percent = value as? Int, DemoSessionStatus.percentages.contains(percent),
         percent == 0 || event["sizingSha256"] as? String == DemoSessionStatus.sizingContract else { return false }
     }
-    let hasExits = event["strategyVersion"] as? String == "4.0.0"
+    let version = event["strategyVersion"] as? String
+    let hasExits = version == "4.0.0" || version == StrategyEdition.current.version
     if hasExits {
-      guard event["strategyLimit"] != nil, event["strategyLongProbBps"] != nil,
-        event["strategyMin"] as? String == "0.5.28", event["strategyMax"] as? String == "0.6.0"
+      guard event["strategyLimit"] != nil, event["strategyLongProbBps"] != nil
       else { return false }
     } else if event["strategyTakeProfitBps"] != nil || event["strategyStopLossBps"] != nil
       || event["experimentSha256"] as? String == DemoSessionStatus.exitContract
@@ -168,18 +168,19 @@ public enum DemoResearch {
       let contract = event["experimentSha256"] as? String
       if event["strategyLongProbBps"] != nil || event["strategyShortProbBps"] != nil {
         guard let id = event["strategyId"] as? String, let plan = RunStrategy.fivePreset(id),
+          RunStrategy.matchesProfile(id: id, version: version, minApp: event["strategyMin"] as? String,
+            maxApp: event["strategyMax"] as? String, digest: digest, exits: hasExits),
           event["strategyLongProbBps"] as? Int == plan.long,
           event["strategyShortProbBps"] as? Int == 10000 - plan.long,
           event["strategyFloor"] as? Int == plan.floor,
           event["strategyLong"] == nil, event["strategyShort"] == nil else { return false }
         if hasExits {
-          guard let exits = RunStrategy.exitPreset(id), digest == exits.digest,
+          guard let exits = RunStrategy.exitPreset(id),
             event["strategyTakeProfitBps"] as? Int == exits.profit,
             event["strategyStopLossBps"] as? Int == exits.loss,
             contract == nil || contract == DemoSessionStatus.exitContract else { return false }
         } else {
-          guard digest == plan.digest, event["strategyVersion"] as? String == "3.0.0",
-            contract == nil || contract == DemoSessionStatus.fiveContract else { return false }
+          guard contract == nil || contract == DemoSessionStatus.fiveContract else { return false }
         }
       } else {
         guard count <= 3, contract == nil || contract == DemoSessionStatus.multiContract ||

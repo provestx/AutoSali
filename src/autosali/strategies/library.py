@@ -22,9 +22,10 @@ from .contract import (
     matches,
     semver,
 )
-from .portfolio import INDEX_V2, INDEX_V3, INDEX_V4
+from .portfolio import INDEX_V2, INDEX_V3, INDEX_V4, ORIGINS, PROFILES
 from .portfolio import directory as catalog
 
+PROFILE_FILE = "library-0.6.json"
 FILE = "library.json"
 PORTFOLIO_FILE = "library-v2.json"
 EXIT_FILE = "library-v4.json"
@@ -76,31 +77,30 @@ def _commit(folder, state):
             f.flush()
             os.fsync(f.fileno())
             index = (state["release"] or {}).get("manifest", {})
-            os.replace(
-                temp,
-                folder
-                / {INDEX_V4: EXIT_FILE, INDEX_V3: FIVE_FILE, INDEX_V2: PORTFOLIO_FILE}.get(
-                    index.get("schema"), FILE
-                ),
+            name = {INDEX_V4: EXIT_FILE, INDEX_V3: FIVE_FILE, INDEX_V2: PORTFOLIO_FILE}.get(
+                index.get("schema"), FILE
             )
+            os.replace(temp, folder / (PROFILE_FILE if state["schema"] == 2 else name))
         finally:
             temp.unlink(missing_ok=True)
 
 
 def _rules(state):
     fields(state, "schema", "release", "installed", "selected", "previous")
-    require(type(state["schema"]) is int and state["schema"] == 1, STORAGE)
+    require(type(state["schema"]) is int and state["schema"] in (1, 2), STORAGE)
     release = state["release"]
     rules = {BASELINE.digest: BASELINE}
     if release is not None:
         fields(release, "manifest", "commit")
         matches(release["commit"], "[a-f0-9]{40}")
         rules = catalog(release["manifest"])
+    if state["schema"] == 2:
+        rules = {key: rule for key, rule in PROFILES.items() if ORIGINS[key].digest in rules}
     require(type(state["installed"]) is dict, STORAGE)
     for digest, commit in state["installed"].items():
         require(digest in rules and digest != BASELINE.digest, STORAGE)
         matches(commit, "[a-f0-9]{40}")
-    installed = {BASELINE.digest} | state["installed"].keys()
+    installed = state["installed"].keys() | ({BASELINE.digest} & rules.keys())
     for key in ("selected", "previous"):
         require(state[key] is None or state[key] in installed, STORAGE)
     return rules
@@ -124,6 +124,7 @@ def _report(state):
                 compatible=rule.compatible,
                 newerAvailable=newer,
                 commit=None if built_in else origin or release["commit"],
+                **({"sourceDigest": ORIGINS[digest].digest} if digest in ORIGINS else {}),
             )
         )
     return {
@@ -148,6 +149,12 @@ class StrategyLibrary:
         fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         try:
             fcntl.flock(fd, fcntl.LOCK_EX)
+            modern = semver(APP) >= (0, 6, 0)
+            if modern and os.path.lexists(folder / PROFILE_FILE):
+                state = _load(folder / PROFILE_FILE)
+                require(state.get("schema") == 2, STORAGE)
+                yield folder, state, _rules(state)
+                return
             # 各代目录分别落盘。更新失败或软件回退不破坏旧选择。
             for file, schema in (
                 (EXIT_FILE, INDEX_V4),
@@ -163,7 +170,12 @@ class StrategyLibrary:
                     break
             else:
                 state = _load(folder / FILE)
+            require(state.get("schema") == 1, STORAGE)
             rules = _rules(state)
+            if modern:
+                # 只继承已核验的目录。旧安装和偏好不能替代新身份的单独确认。
+                state = dict(state, schema=2, installed={}, selected=None, previous=None)
+                rules = _rules(state)
             yield folder, state, rules
         finally:
             os.close(fd)
@@ -201,7 +213,7 @@ class StrategyLibrary:
                     old, new = current["manifest"], release["manifest"]
                     require(new == old or new["revision"] > old["revision"], CHANGED)
                     # 已发布版本不可覆盖或移除，旧会话仍可按摘要恢复。
-                    require(rules.keys() <= catalog(new).keys(), CHANGED)
+                    require(catalog(old).keys() <= catalog(new).keys(), CHANGED)
                 state["release"] = release
             else:
                 target = self._target(request, state, rules)
@@ -270,6 +282,7 @@ class StrategyLibrary:
         matches(digest, "[0-9a-f]{64}")
         with self._locked() as (_, state, rules):
             require(resume_record is not None or digest == state["selected"], CONFIRM)
+            require(digest in rules, CHANGED)
             require(digest == BASELINE.digest or digest in state["installed"], CHANGED)
             frozen = FrozenStrategy(rules[digest], identity.get("strategyLimit", 1))
             require(frozen.rule.compatible and frozen.identity == identity, CHANGED)

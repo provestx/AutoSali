@@ -61,7 +61,7 @@ def test_finder_starts_only_verified_installed_release(tmp_path, monkeypatch):
     agent = Manager(home, base)
     assert agent.report()["desktop"]
     assert desktop.next_release(home, base) is None
-    new = "0.6.0"
+    new = "0.7.0"
     folder = versions / ("AutoSali-" + new)
     folder.mkdir()
     data = {

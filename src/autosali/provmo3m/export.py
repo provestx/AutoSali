@@ -13,12 +13,29 @@ from zipfile import ZIP_DEFLATED, ZipFile
 
 from .. import demo_history, demo_three
 from ..updates import unified
-from . import DAY, MINUTE, PRODUCTS, ROOT, SCHEMA, STEP, dayof, digest, encode, missing, now
-from .metrics import summary
+from . import (
+    DAY,
+    MINUTE,
+    PRODUCTS,
+    PUBLIC,
+    ROOT,
+    SCHEMA,
+    STEP,
+    SWAPS,
+    dayof,
+    digest,
+    encode,
+    missing,
+    now,
+)
+from .metrics import RESEARCH, summary
+from .schedule import CONTRACT, LEAD
 from .tape import FEATURE, FIELDS, checked, database
 
 CONFIG = {
     "gridMs": STEP,
+    "clockContract": CONTRACT,
+    "leadMs": LEAD,
     "historySeconds": 180,
     "requiredHistory": 144,
     "minSigmaBp": "0.01",
@@ -72,14 +89,28 @@ def interval(day):
 
 
 def snapshots(db, start, end, through, stream):
-    # 补齐跨日回放所需的前 33 分钟行情及次日同一样本的标签和端点。按 eventId 合并多份日包。
+    # UTC 零点的计划会提前一天写入。补齐关联前序事件、端点及迟到的分钟修订。
     if stream == "market":
-        query = """SELECT body,sha FROM event WHERE stream=? AND at>=? AND at<? ORDER BY rowid"""
-        args = (stream, start - 33 * MINUTE, end + 6 * MINUTE)
-    elif stream == "labels":
+        # 分别走时间和合约索引。去重、排序只涉及行号，避免历日行情正文进入临时排序表。
+        query = """SELECT body,sha FROM event WHERE rowid IN (
+          SELECT rowid FROM event WHERE stream=? AND at>=? AND at<?
+          UNION ALL
+          SELECT rowid FROM event WHERE kind='bar1m' AND symbol IN (?,?)
+          AND src IN (?, 'replay') AND k>=? AND k<?) ORDER BY rowid"""
+        args = (
+            stream,
+            start - 65 * MINUTE,
+            end + 6 * MINUTE,
+            *SWAPS,
+            PUBLIC,
+            start - 62 * MINUTE,
+            end + STEP,
+        )
+    elif stream in ("events", "labels"):
         query = """SELECT body,sha FROM event WHERE stream=? AND (at>=? AND at<? OR ref IN
-         (SELECT ref FROM event WHERE kind='sample' AND at>=? AND at<?)) ORDER BY rowid"""
-        args = (stream, start, end, start, end)
+         (SELECT ref FROM event WHERE kind='sample' AND (at>=? AND at<? OR k>=? AND k<?)))
+         ORDER BY rowid"""
+        args = (stream, start, end, start, end, start, end)
     else:
         query = "SELECT body,sha FROM event WHERE stream=? AND at>=? AND at<? ORDER BY rowid"
         args = (stream, start, end)
@@ -147,7 +178,7 @@ def build(db, day, revision, through, z, demo):
             observed.add(r["instId"])
         if r["type"] == "instrument":
             products[r["instId"]] = {k: r[k] for k in ("tickSize", "lotSize", "ctVal", "ctValCcy")}
-        if r["type"] in ("sample", "prediction", "label"):
+        if r["type"] in RESEARCH:
             rows.append(r)
         if r["type"] == "health":
             statuses[r["status"]] += 1
@@ -161,7 +192,9 @@ def build(db, day, revision, through, z, demo):
                 out, snapshots(db, start, end, through, stream), observe, start, end
             )
         streams.append(dict(path=name, **entry))
-    if not totals:
+    if not totals and not any(
+        r["type"] == "plan" and start <= r["scheduledAtMs"] < end for r in rows
+    ):
         raise ValueError("所选 UTC 日暂无记录")
     local = write_member(
         demo, snapshots(db, start, end, through, "demo"), lambda r: None, start, end
@@ -197,7 +230,7 @@ def build(db, day, revision, through, z, demo):
             cutoffMs=through,
             exportRevision=revision,
             previousDay=dayof(previous) if previous else None,
-            scope="UTC writtenAtMs; market includes 33min pre-roll and 6min tail; cross-day label revisions by sampleId",
+            scope="UTC writtenAtMs + sampleId context, 65min pre-roll, 6min tail and bar revisions. clockAudit by scheduledAtMs",
             coverageBySession=sessions,
             sessions=sorted(sessions),
             softwareBuild=version("autosali"),
@@ -234,6 +267,7 @@ def build(db, day, revision, through, z, demo):
             demoIncluded=False,
             trainingEligible=False,
             independentEligible=False,
+            independent=False,
             **conf,
         )
     )
@@ -308,7 +342,8 @@ def save(home, day, dest):
     start = interval(day)
     with closing(database(home, True)) as db:
         if not db.execute(
-            "SELECT 1 FROM event WHERE at>=? AND at<? LIMIT 1", (start, start + DAY)
+            "SELECT 1 FROM event WHERE at>=? AND at<? OR kind='plan' AND k>=? AND k<? LIMIT 1",
+            (start, start + DAY, start, start + DAY),
         ).fetchone():
             raise FileNotFoundError
         with db:
@@ -343,6 +378,25 @@ def save(home, day, dest):
             demo.replace(local / "demo.jsonl")
             os.link(out, dest)
         return {
+            "clock": {
+                key: manifest["clockAudit"][key]
+                for key in (
+                    "recorded",
+                    "onTime",
+                    "late",
+                    "failed",
+                    "skipped",
+                    "unsealed",
+                    "invalidClock",
+                    "pending",
+                    "missing",
+                    "completePairs",
+                    "mature",
+                    "unobserved",
+                    "distinctTargets",
+                    "pairedInputs",
+                )
+            },
             "revision": revision,
             "cutoff": cutoff,
             "samples": manifest["counts"].get("sample", 0),

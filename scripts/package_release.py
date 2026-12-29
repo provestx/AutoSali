@@ -29,6 +29,8 @@ STANDALONE = {
 DATA = {
     "macos/Scripts/DMGLauncher.m",
     "macos/Sources/AutoSaliCore/Resources/review.json",
+    "macos/Sources/AutoSaliCore/Resources/AutoSali.png",
+    "macos/Scripts/AutoSali.svg",
     "macos/Scripts/Info.plist",
     "src/autosali/okx/reviewed_notices.json",
 }

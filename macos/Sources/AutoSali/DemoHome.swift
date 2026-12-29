@@ -1,6 +1,7 @@
 #if os(macOS)
   import AutoSaliCore
   import Charts
+  import Combine
   import Foundation
   import SwiftUI
 
@@ -121,9 +122,7 @@
 
   extension View {
     fileprivate func fundCard() -> some View {
-      padding(.horizontal, 14).padding(.vertical, 9)
-        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color.primary.opacity(0.08)))
+      padding(.horizontal, 15).padding(.vertical, 11).panelSurface()
     }
   }
 
@@ -228,10 +227,16 @@
 
     private func budget(_ name: String, _ value: String, _ limit: String) -> some View {
       VStack(alignment: .leading, spacing: 3) {
-        Text(name + " / 上限").font(.caption).foregroundStyle(.secondary)
+        Text(name + " / 上限").font(.callout).foregroundStyle(.secondary)
         let pair = Style.decimal(value) + " / " + Style.decimal(limit)
         Text(pair).lineLimit(1).minimumScaleFactor(0.8).help(pair)
           .font(.callout.weight(.medium).monospacedDigit())
+        if let used = Double(value), let cap = Double(limit), used.isFinite, cap.isFinite,
+          used >= 0, cap > 0 {
+          ProgressView(value: min(used, cap), total: cap)
+            .tint(used > cap ? Style.loss : Style.teal)
+            .accessibilityLabel(name)
+        }
       }.accessibilityElement(children: .combine)
     }
 
@@ -294,7 +299,11 @@
       }.monospacedDigit().textSelection(.enabled)
     }
     private func compact(_ item: Leg) -> some View {
-      VStack(alignment: .leading, spacing: 5) {
+      let notional = item.notional ?? "未知"
+      let margin = item.margin ?? "未知"
+      let deadline = status.rolling ? "复评" : "到期"
+      let time = DemoSessionStatus.beijingTime(item.exitAt)
+      return VStack(alignment: .leading, spacing: 5) {
         HStack {
           Text(item.instId).bold()
           direction(item)
@@ -302,11 +311,11 @@
           Spacer()
           pnl(item)
         }
-        Text("名义 " + (item.notional ?? "未知") + " · 占用 " + (item.margin ?? "未知") + " USDT")
+        Text(verbatim: "名义 \(notional) · 占用 \(margin) USDT")
         HStack {
           protection(item)
           Spacer()
-          Text((status.rolling ? "复评 " : "到期 ") + DemoSessionStatus.beijingTime(item.exitAt) + " 北京时间")
+          Text(verbatim: "\(deadline) \(time) 北京时间")
         }
         Text(item.receipt ?? "回执待核实").fontWeight(.medium)
         Divider()
@@ -337,33 +346,51 @@
           ScanCountdown(next: next, offset: status.serverOffsetMs ?? 0).equatable()
         }
         if let scan = status.threeScan {
-          HStack(spacing: 22) {
-            number("覆盖", "\(scan.scanVisited)/\(scan.scanEligible)", .primary)
-            number("有效", "\(scan.scanPredicted)", Style.teal)
-            number("缺数", "\(scan.gaps)", scan.gaps > 0 ? Style.amber : .primary)
-            number(scan.scanDone == nil ? "待扫" : "未覆盖", "\(scan.scanRemaining)", .primary)
-          }
-          if scan.scanEligible > 0 {
-            ProgressView(value: Double(scan.scanVisited), total: Double(scan.scanEligible))
-              .accessibilityLabel("本轮扫描进度").tint(Style.teal)
-          }
-          if let n = scan.scanPublicExcluded, n > 0 {
-            DisclosureGroup("公开合约筛除 · \(n) 币") {
-              ForEach(status.publicDetails, id: \.self) { line in Text(line).font(.caption).textSelection(.enabled) }
-            }
-          }
-          Text(scan.gapSummary ?? "暂无缺数分类").fontWeight(.medium).monospacedDigit()
-          Text(
-            "本轮 " + DemoSessionStatus.beijingTime(scan.scanAt)
-              + (scan.scanDone.map { " 至 " + String(DemoSessionStatus.beijingTime($0).suffix(8)) }
-                ?? (status.state == .running ? " · 扫描中" : " · 已中断"))
-          )
-          .font(.callout.monospacedDigit()).foregroundStyle(.secondary)
+          scanCounts(scan)
+          scanDetails(scan)
         } else {
           Text(status.state == .running ? "等待当前市场清单与行情" : "尚无扫描记录")
         }
       }.accessibilityIdentifier("demo.scan")
     }
+
+    private func scanCounts(_ scan: DemoSessionStatus.MarketScan) -> some View {
+      let pending = scan.scanDone == nil ? "待扫" : "未覆盖"
+      let gapColor: Color = scan.gaps > 0 ? Style.amber : .primary
+      return HStack(spacing: 22) {
+        number("覆盖", "\(scan.scanVisited)/\(scan.scanEligible)", .primary)
+        number("有效", String(scan.scanPredicted), Style.teal)
+        number("缺数", String(scan.gaps), gapColor)
+        number(pending, String(scan.scanRemaining), .primary)
+      }
+    }
+
+    @ViewBuilder private func scanDetails(_ scan: DemoSessionStatus.MarketScan) -> some View {
+      if scan.scanEligible > 0 {
+        ProgressView(value: Double(scan.scanVisited), total: Double(scan.scanEligible))
+          .accessibilityLabel("本轮扫描进度").tint(Style.teal)
+      }
+      if let n = scan.scanPublicExcluded, n > 0 {
+        DisclosureGroup("公开合约筛除 · \(n) 币") {
+          ForEach(status.publicDetails, id: \.self) { line in
+            Text(line).font(.caption).textSelection(.enabled)
+          }
+        }
+      }
+      Text(scan.gapSummary ?? "暂无缺数分类").fontWeight(.medium).monospacedDigit()
+      Text(scanPeriod(scan)).font(.callout.monospacedDigit()).foregroundStyle(.secondary)
+    }
+
+    private func scanPeriod(_ scan: DemoSessionStatus.MarketScan) -> String {
+      let start = DemoSessionStatus.beijingTime(scan.scanAt)
+      if let end = scan.scanDone {
+        let finish = DemoSessionStatus.beijingTime(end).suffix(8)
+        return "本轮 \(start) 至 \(finish)"
+      }
+      let state = status.state == .running ? "扫描中" : "已中断"
+      return "本轮 \(start) · \(state)"
+    }
+
     private func number(_ name: String, _ value: String, _ color: Color) -> some View {
       VStack(alignment: .leading, spacing: 3) {
         Text(name).font(.callout).foregroundStyle(.secondary)
@@ -471,6 +498,10 @@
   }
 
   @MainActor struct DemoEquity: View, Equatable {
+    private final class Selection: ObservableObject {
+      @Published var time: Date?
+    }
+    @StateObject private var selection = Selection()
     let status: DemoSessionStatus
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
       lhs.status.verified == rhs.status.verified && lhs.status.source == rhs.status.source
@@ -488,15 +519,37 @@
           let low = series.map(\.value).min()!
           let high = series.map(\.value).max()!
           let pad = max(0.01, (high - low) * 0.12)
-          Chart(series) { point in
-            LineMark(
-              x: .value("时间", point.date), y: .value("权益", point.value),
-              series: .value("区间", point.segment)
-            )
-            .foregroundStyle(Style.teal).lineStyle(StrokeStyle(lineWidth: 2, lineJoin: .round))
-            PointMark(x: .value("时间", point.date), y: .value("权益", point.value))
-              .symbolSize(8).foregroundStyle(Style.teal)
+          let highlight = selection.time.flatMap { time in
+            series.min { abs($0.date.timeIntervalSince(time)) < abs($1.date.timeIntervalSince(time)) }
           }
+          if let sample = highlight ?? series.last {
+            HStack {
+              Text(highlight == nil ? "最近快照" : "选中快照").foregroundStyle(.secondary)
+              Text(ShanghaiClock.short(sample.date))
+              Text(Style.money(sample.value) + " USDT").fontWeight(.semibold)
+              Spacer()
+              if highlight != nil {
+                Button("回到最新") { selection.time = nil }.buttonStyle(.link)
+              }
+            }.monospacedDigit()
+          }
+          Chart {
+            ForEach(series) { point in
+              LineMark(
+                x: .value("时间", point.date), y: .value("权益", point.value),
+                series: .value("区间", point.segment)
+              )
+              .foregroundStyle(Style.teal).lineStyle(StrokeStyle(lineWidth: 2, lineJoin: .round))
+              PointMark(x: .value("时间", point.date), y: .value("权益", point.value))
+                .symbolSize(8).foregroundStyle(Style.teal)
+            }
+            if let highlight {
+              RuleMark(x: .value("时刻", highlight.date)).foregroundStyle(Color.secondary.opacity(0.4))
+              PointMark(x: .value("时刻", highlight.date), y: .value("权益", highlight.value))
+                .foregroundStyle(Style.teal).symbolSize(52)
+            }
+          }
+          .chartXSelection(value: $selection.time)
           .chartYScale(domain: (low - pad)...(high + pad))
           .chartYAxis { AxisMarks(position: .leading, values: .automatic(desiredCount: 4)) }
           .chartXAxis {
@@ -512,7 +565,7 @@
               }
             }
           }
-          .frame(height: 150)
+          .frame(height: 166)
           .accessibilityLabel("模拟专户权益，单位 USDT，按真实时刻绘制")
         }
       }

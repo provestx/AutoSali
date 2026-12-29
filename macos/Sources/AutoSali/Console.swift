@@ -246,33 +246,6 @@
     @EnvironmentObject var model: ConsoleModel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    // 同一窗口只挂一个旧式 Alert，避免外层离线确认遮住内层模拟会话确认。
-    private enum Prompt: Identifiable {
-      case offline(Checkpoint)
-      case demo(DemoSessionControls.Confirmation)
-      var id: UUID {
-        switch self {
-        case .offline(let checkpoint): return checkpoint.id
-        case .demo(let proposal): return proposal.id
-        }
-      }
-    }
-
-    private var prompt: Binding<Prompt?> {
-      Binding {
-        if let checkpoint = model.pending { return .offline(checkpoint) }
-        return model.demo.confirming.map(Prompt.demo)
-      } set: { value in
-        guard value == nil else { return }
-        if model.pending != nil {
-          model.pending = nil
-        } else {
-          // 系统可能先收起窗口再调用按钮。一次性授权由按钮回调消费或取消。
-          model.demo.confirming = nil
-        }
-      }
-    }
-
     private var version: String {
       Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "开发版"
     }
@@ -282,7 +255,7 @@
 
     private func navigationItem(_ item: Page) -> some View {
       Label {
-        Text(item.rawValue)
+        Text(item.rawValue).fontWeight(model.page == item ? .semibold : .regular)
       } icon: {
         Image(systemName: item.icon)
           .symbolRenderingMode(.monochrome)
@@ -294,18 +267,14 @@
       NavigationSplitView {
         VStack(spacing: 0) {
           HStack(spacing: 11) {
-            Image(systemName: "waveform.path.ecg").font(.system(size: 21, weight: .bold))
-              .frame(width: 37, height: 37).foregroundStyle(.white)
-              .background(
-                LinearGradient(
-                  colors: [Style.teal, Style.ink], startPoint: .topLeading,
-                  endPoint: .bottomTrailing), in: RoundedRectangle(cornerRadius: 11))
+            AutoSaliLogo(size: 46)
             VStack(alignment: .leading, spacing: 3) {
-              Text("AutoSali").font(.system(size: 19, weight: .bold, design: .rounded))
-              Text("全球站  /  " + version).font(.caption).foregroundStyle(.secondary)
+              Text("AutoSali").font(.system(size: 21, weight: .bold, design: .rounded))
+                .foregroundStyle(Style.ink)
+              Text("v" + version).font(.callout.monospacedDigit()).foregroundStyle(.secondary)
             }
-            Spacer()
-          }.padding(16)
+            Spacer(minLength: 0)
+          }.padding(.horizontal, 17).padding(.vertical, 18)
             .overlay { WindowDragHandle().accessibilityHidden(true) }
             .help("拖动此处移动窗口")
           List(selection: $model.page) {
@@ -322,7 +291,7 @@
                 }
               }
             }
-          }.listStyle(.sidebar).environment(\.defaultMinListRowHeight, 31)
+          }.listStyle(.sidebar).environment(\.defaultMinListRowHeight, 34)
           Divider()
           VStack(alignment: .leading, spacing: 9) {
             HStack {
@@ -332,11 +301,14 @@
             }
             Label("仅虚拟资金 · 实盘禁用", systemImage: "lock.fill")
               .foregroundStyle(.secondary).font(.callout)
-          }.padding(16)
-        }.navigationSplitViewColumnWidth(min: 180, ideal: 204, max: 240)
+            Text("Powered by ProvMO 0.x")
+              .font(.system(size: 11, weight: .medium, design: .rounded))
+              .foregroundStyle(Style.navigationIcon).padding(.top, 3)
+          }.padding(.horizontal, 17).padding(.vertical, 14)
+        }.navigationSplitViewColumnWidth(min: 195, ideal: 218, max: 255)
       } detail: {
         VStack(spacing: 0) {
-          DemoSessionRibbon()
+          if model.connected { DemoSessionRibbon() }
           if let note = model.notice {
             HStack {
               Image(systemName: "info.circle")
@@ -346,51 +318,61 @@
                 model.notice = nil
               } label: {
                 Image(systemName: "xmark")
-              }.buttonStyle(.plain).help("关闭提示")
+              }.buttonStyle(.plain).help("关闭提示").accessibilityLabel("关闭提示")
             }.padding(.horizontal, 24).padding(.vertical, 10).background(
               Color.accentColor.opacity(0.09))
           }
           if !model.connected {
             HStack {
-              Label("本机后台未连接 · 无法核实模拟会话", systemImage: "externaldrive")
+              Label("后台未连接 · 模拟盘操作已停用", systemImage: "externaldrive.badge.exclamationmark")
+                .foregroundStyle(Style.amber)
               Spacer()
+              Button("重试连接") { Task { await model.refresh(manual: true) } }
               Button("连接说明") {
                 model.notice = "请从访达重新打开完整安装的 AutoSali。源码版可运行 start.command。旧版只读专户不能启动模拟交易。"
               }
             }.font(.callout).padding(.horizontal, 24).padding(.vertical, 10)
               .background(Color.orange.opacity(0.10))
           }
-          ScrollView {
-            VStack(alignment: .leading, spacing: 19) {
-              switch model.page ?? .demoSession {
-              case .demoSession: DemoSessionPage(desk: model.desk)
-              case .demoObserve: DemoObservePage(load: { try await Client().demoObserve($0) })
-              case .scanner: ScannerPage()
-              case .safety: ProtectionPage()
-              case .executions: DemoObservePage(focus: .executions) { try await Client().demoObserve($0) }
-              case .funds: DemoObservePage(focus: .funds) { try await Client().demoObserve($0) }
-              case .overview: Overview()
-              case .pool: PoolView()
-              case .orders: OrdersView()
-              case .risk: RiskView()
-              case .study: ResearchView()
-              case .versions: VersionsView()
-              case .logs: LogsView()
-              case .provmo: ProvMOPage(desk: model.desk)
-              case .updates: UpdateCenter(desk: model.desk)
-              }
-            }.frame(maxWidth: model.page == .demoSession ? .infinity : 1450, alignment: .leading).padding(24)
+          ScrollViewReader { proxy in
+            ScrollView {
+              VStack(alignment: .leading, spacing: 19) {
+                switch model.page ?? .demoSession {
+                case .demoSession:
+                  DemoSessionPage(desk: model.desk) {
+                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
+                      proxy.scrollTo("session.top", anchor: .top)
+                    }
+                  }
+                case .demoObserve: DemoObservePage(load: { try await Client().demoObserve($0) })
+                case .scanner: ScannerPage()
+                case .safety: ProtectionPage()
+                case .executions: DemoObservePage(focus: .executions) { try await Client().demoObserve($0) }
+                case .funds: DemoObservePage(focus: .funds) { try await Client().demoObserve($0) }
+                case .overview: Overview()
+                case .pool: PoolView()
+                case .orders: OrdersView()
+                case .risk: RiskView()
+                case .study: ResearchView()
+                case .versions: VersionsView()
+                case .logs: LogsView()
+                case .provmo: ProvMOPage(desk: model.desk)
+                case .updates: UpdateCenter(desk: model.desk)
+                }
+              }.frame(maxWidth: 1420, alignment: .leading).padding(.horizontal, 24).padding(.vertical, 20)
+            }
+            #if AUTOSALI_MAC_CHECK
+              .onAppear { [page = model.page] in MacCheck.presented = page }
+            #endif
           }
-          #if AUTOSALI_MAC_CHECK
-            .onAppear { [page = model.page] in MacCheck.presented = page }
-          #endif
           // 只在用户切换页面时重置滚动位置，刷新快照时保留焦点和展开状态。
           .id(model.page ?? .demoSession)
         }
-        .background(Color(nsColor: .windowBackgroundColor))
+        .background(Style.canvas)
         .navigationTitle("AutoSali · " + (model.page ?? .demoSession).rawValue)
         .toolbar {
           ToolbarItemGroup(placement: .primaryAction) {
+            if model.busy { ProgressView().controlSize(.small).accessibilityLabel("操作进行中") }
             if [.overview, .pool, .orders, .study, .risk].contains(model.page ?? .demoSession) {
               Picker("研究区间", selection: $model.period) {
                 Text("前段").tag("前段")
@@ -409,11 +391,11 @@
               Task { await model.refresh(manual: true) }
             } label: {
               Image(systemName: "arrow.clockwise")
-            }.help("刷新状态  ⌘R")
+            }.help("刷新状态  ⌘R").accessibilityLabel("刷新状态")
           }
         }
       }
-      .tint(Style.teal)
+      .tint(Style.copper)
       .animation(
         reduceMotion || model.page == .demoSession ? nil : .easeOut(duration: 0.18),
         value: model.notice)
@@ -435,17 +417,16 @@
             do { try await Task.sleep(for: .seconds(delay)) } catch { return }
           }
         }
-        .alert(item: prompt) { item in
-          switch item {
-          case .demo(let proposal): return demoConfirmation(proposal)
-          case .offline(let checkpoint):
-            return Alert(
-              title: Text("再次确认离线操作"), message: Text(checkpoint.detail),
-              primaryButton: .destructive(Text("确认执行")) {
-                model.perform(.confirm(checkpoint.token))
-              },
-              secondaryButton: .cancel(Text("取消")))
-          }
+        .sheet(item: $model.demo.confirming, onDismiss: { model.demo.cancel() }) { proposal in
+          SessionConsent(proposal: proposal).environmentObject(model)
+        }
+        .alert(item: $model.pending) { checkpoint in
+          Alert(
+            title: Text("再次确认离线操作"), message: Text(checkpoint.detail),
+            primaryButton: .destructive(Text("确认执行")) {
+              model.perform(.confirm(checkpoint.token))
+            },
+            secondaryButton: .cancel(Text("取消")))
         }
       #endif
     }

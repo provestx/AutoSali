@@ -45,7 +45,7 @@ import Foundation
             Button("委托与成交") { model.page = .executions }.keyboardShortcut("4")
             Button("持仓与收尾") { model.page = .safety }.keyboardShortcut("5")
             Button("资金复盘") { model.page = .funds }.keyboardShortcut("6")
-            Button("刷新状态") { Task { await model.refresh() } }.keyboardShortcut("r")
+            Button("刷新状态") { Task { await model.refresh(manual: true) } }.keyboardShortcut("r")
             Divider()
             Button("将窗口移到屏幕中央") { NSApp.mainWindow?.center() }
           }

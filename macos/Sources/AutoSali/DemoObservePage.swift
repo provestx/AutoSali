@@ -79,8 +79,9 @@
         .disabled(progress.exporting || status?.runExportID == nil)
         if let notice = progress.notice {
           Text(notice).font(.callout).fixedSize(horizontal: false, vertical: true)
-        } else if status?.runExportID == nil {
-          Text("启动会话后可导出本机记录。").font(.caption).foregroundStyle(.secondary)
+        } else {
+          Text(status?.runExportID == nil ? "启动会话后可导出本机记录。" : "北京时间 · 本次会话 · JSONL")
+            .font(.caption).foregroundStyle(.secondary)
         }
       }
     }
@@ -164,6 +165,7 @@
     }
 
     private func refresh(_ request: RequestKey) async {
+      replay.failed = false
       #if AUTOSALI_MAC_CHECK
         // 独立外观验收不能接触用户的管理套接字。
         replay.failed = true
@@ -210,7 +212,8 @@
         }
         if replay.failed {
           Panel("暂时无法核实会话") {
-            Text("请检查本机后台与会话记录。连接恢复前不展示账户金额。")
+            Label("请检查本机后台与会话记录。连接恢复前不展示账户金额。", systemImage: "wifi.exclamationmark")
+            Button("重试读取") { replay.revision += 1 }
             if !replay.selected.isEmpty {
               Button("返回最新会话") { replay.select("") }
             }
@@ -317,11 +320,15 @@
           "最近事件 \(DemoTime.stamp(session.lastAt))    距查询 \(DemoTime.age(session.lastAt, at: data.at))"
         )
         if !replay.selected.isEmpty {
-          Label("正在复盘指定会话，自动刷新已暂停。", systemImage: "pause.circle")
-            .foregroundStyle(Style.violet)
+          HStack {
+            Label("正在复盘指定会话，自动刷新已暂停。", systemImage: "pause.circle")
+              .foregroundStyle(Style.violet)
+            Button("跟随最新会话") { replay.select("") }.buttonStyle(.link)
+          }
         }
       }
       .font(.callout.monospacedDigit()).foregroundStyle(.secondary)
+      .padding(16).frame(maxWidth: .infinity, alignment: .leading).panelSurface()
     }
 
     private func metrics(_ data: DemoObservation) -> some View {
@@ -345,6 +352,7 @@
           Text("尚无已核实的账户快照。缺失读数显示为「—」。")
         }
       }.font(.caption).foregroundStyle(.secondary)
+        .padding(16).frame(maxWidth: .infinity, alignment: .leading).panelSurface()
     }
 
     private func results(_ totals: [DemoObservation.CoinResult]) -> some View {
@@ -460,8 +468,8 @@
               }
             }.fixedSize()
           }
-          TextField("在本页查合约、编号或原因", text: $replay.search)
-            .textFieldStyle(.roundedBorder)
+          FilterField(prompt: "在本页查合约、编号或原因", text: $replay.search)
+          Text("第 \(replay.cursors.count + 1) 页").font(.callout.monospacedDigit()).foregroundStyle(.secondary)
           Button("较新") { _ = replay.cursors.popLast() }.disabled(replay.cursors.isEmpty)
           Button("较早") {
             guard let last = data.events.last else { return }
@@ -511,7 +519,7 @@
         }
         Text(event.detail).fixedSize(horizontal: false, vertical: true)
         if trading && !event.tradeSummary.isEmpty {
-          Text(event.tradeSummary).font(.callout.monospacedDigit())
+          Text(event.tradeSummary).font(.callout.monospacedDigit()).lineSpacing(3)
             .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
         }
         Text("落账 \(DemoTime.stamp(event.at))")
@@ -536,7 +544,7 @@
             .monospacedDigit()
         }
         facts(event.facts.filter { !featured || !$0.isHeadline })
-      }.font(.callout).padding(.top, 5).textSelection(.enabled)
+      }.font(.callout).quietGroup().padding(.top, 5).textSelection(.enabled)
     }
 
     var body: some View {

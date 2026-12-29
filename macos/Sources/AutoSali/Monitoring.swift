@@ -46,6 +46,9 @@
               .semibold
             )
             .monospacedDigit()
+            if chosen != nil {
+              Button("回到期末") { selection.highlight = nil }.buttonStyle(.link)
+            }
           }
           Spacer()
           Picker("曲线", selection: $selection.drawdown) {
@@ -111,7 +114,7 @@
           Metric(name: "最大回撤", value: Style.percent(c.drawdown), caption: "按分钟权益计算")
           Metric(name: "开仓成交", value: "\(c.trades) 笔", caption: "其中 \(c.partial) 笔部分成交")
           Metric(name: "累计手续费", value: Style.money(c.fees), caption: "USDT · 模型估算")
-        }
+        }.padding(16).panelSurface()
         Panel("组合路径", "初始权益 10,000 USDT。曲线为抽样数据，最大回撤按完整分钟数据计算。") {
           EquityChart(points: c.curve ?? []).id(study.period + c.id)
         }
@@ -206,7 +209,7 @@
         }
       }
       HStack {
-        TextField("搜索合约", text: $filters.query).textFieldStyle(.roundedBorder).frame(maxWidth: 230)
+        FilterField(prompt: "搜索合约", text: $filters.query).frame(maxWidth: 230)
         Toggle("只看突破", isOn: $filters.searchOnly)
         Spacer()
         Picker("排序", selection: $filters.side) {
@@ -219,7 +222,10 @@
         if live && current == nil {
           Label("名单、行情或评分尚未就绪。请查看总览中的检查结果。", systemImage: "clock").foregroundStyle(.secondary)
         } else if filtered.isEmpty {
-          Text("没有匹配的合约").foregroundStyle(.secondary)
+          HStack {
+            Text("没有匹配的合约").foregroundStyle(.secondary)
+            Button("清除筛选") { filters.query = ""; filters.searchOnly = false }
+          }
         } else {
           Grid(alignment: .leading, horizontalSpacing: 19, verticalSpacing: 13) {
             GridRow {
@@ -270,8 +276,7 @@
     var body: some View {
       Heading(title: "委托与成交", detail: "\(model.period) · \(model.group) · 仅显示最近的离线回放明细，金额以 USDT 计")
       HStack {
-        TextField("查找合约或编号", text: $filters.query).textFieldStyle(.roundedBorder).frame(
-          maxWidth: 240)
+        FilterField(prompt: "查找合约或编号", text: $filters.query).frame(maxWidth: 240)
         Toggle("只看有成交的委托", isOn: $filters.filledOnly)
         Spacer()
       }
@@ -282,7 +287,15 @@
         return matches && (!filters.filledOnly || Decimal(string: row.qty) != .zero)
       }
       if records.isEmpty {
-        ContentUnavailableView("无匹配记录", systemImage: "tray")
+        ContentUnavailableView {
+          Label("无匹配记录", systemImage: "tray")
+        } description: {
+          Text("请检查所选研究区间、组合和筛选条件。")
+        } actions: {
+          if !filters.query.isEmpty || filters.filledOnly {
+            Button("清除筛选") { filters.query = ""; filters.filledOnly = false }
+          }
+        }
       } else {
         Panel("最近记录  ·  \(records.count)", "展开可核对委托编号、手续费与成交后净仓。") {
           LazyVStack(alignment: .leading, spacing: 13) {

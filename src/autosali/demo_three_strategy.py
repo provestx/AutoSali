@@ -163,12 +163,20 @@ def frozen_fields(frozen):
 
 def from_fields(row):
     from .strategies.contract import ENGINE, PACK, FrozenStrategy, Rule, require
-    from .strategies.portfolio import ENGINE_V2, EXIT_PRESETS, FIVE_PRESETS, PACK_V2, PRESETS
+    from .strategies.portfolio import (
+        ENGINE_V2,
+        EXIT_PRESETS,
+        FIVE_PRESETS,
+        PACK_V2,
+        PRESETS,
+        PROFILES,
+        ExitRule,
+    )
 
-    plan = next(
+    plan = PROFILES.get(row["strategySha256"]) or next(
         (r for r in (*FIVE_PRESETS, *EXIT_PRESETS) if row["strategySha256"] == r.digest), None
     )
-    if plan not in EXIT_PRESETS:
+    if not isinstance(plan, ExitRule):
         require(
             "strategyTakeProfitBps" not in row and "strategyStopLossBps" not in row,
             "策略退出条件不符",

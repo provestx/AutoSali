@@ -2,7 +2,23 @@ import Foundation
 
 /// 只调用随安装包提供的本地导出器，不继承凭据或代理变量。
 public enum ProvMOArchive {
+  public struct ClockSummary: Decodable, Sendable {
+    public let recorded, distinctTargets, unobserved, onTime, late, failed, skipped: Int
+    public let unsealed, invalidClock, pending, missing, mature, completePairs, pairedInputs: Int
+
+    public var consistent: Bool {
+      let counts = [recorded, distinctTargets, unobserved, onTime, late, failed, skipped,
+                    unsealed, invalidClock, pending, missing, mature, completePairs, pairedInputs]
+      guard counts.allSatisfy({ (0...1_000_000).contains($0) }) else { return false }
+      let issued = onTime + late + unsealed + invalidClock
+      return recorded == issued + skipped + failed && issued == mature + pending + missing
+        && completePairs <= min(onTime, mature) && pairedInputs <= onTime
+        && distinctTargets <= min(480, recorded) && unobserved <= 960
+    }
+  }
+
   public struct Report: Decodable, Sendable {
+    public let clock: ClockSummary?
     public let samples, pending, revision, cutoff, quotes, validQuotes: Int
   }
   public static func utcDay(_ date: Date) -> String {
@@ -39,7 +55,8 @@ public enum ProvMOArchive {
       if p.terminationStatus == 2 { throw ClientError.rejected("所选 UTC 日尚无记录，或保存目录不可用。") }
       guard p.terminationStatus == 0, data.count < 4096 else { throw ClientError.mismatch }
       let report = try JSONDecoder().decode(Report.self, from: data)
-      guard report.revision > 0, report.samples >= 0, report.pending >= 0, report.quotes >= 0,
+      guard report.clock?.consistent != false, report.revision > 0, report.samples >= 0,
+            report.pending >= 0, report.quotes >= 0,
             report.validQuotes >= 0, report.validQuotes <= report.quotes,
             report.cutoff > 0, FileManager.default.fileExists(atPath: destination.path)
       else { throw ClientError.mismatch }

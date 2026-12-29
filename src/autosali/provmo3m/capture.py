@@ -15,9 +15,10 @@ from .. import demo_three as three
 from ..okx.wire import ORIGIN, number, timestamp
 from ..okx.ws import DirectConnection
 from ..updates import unified
-from . import MINUTE, NS, PRODUCTS, PUBLIC, STEP, SWAPS, clocks, now
+from . import MINUTE, NS, PRODUCTS, PUBLIC, SWAPS, clocks, now
 from .bridge import Bridge, select
 from .evidence import Books, uid
+from .schedule import Schedule, clock_valid
 from .tape import Tape, database
 
 URL = "wss://ws.okx.com/ws/v5/public"
@@ -184,7 +185,7 @@ class Recorder:
                     if self.done.is_set():
                         return
                     try:
-                        rows, recv = public(client, GET[1], instId=s, bar="1m", limit="40")
+                        rows, recv = public(client, GET[1], instId=s, bar="1m", limit="65")
                         if not rows:
                             raise ValueError
                         self.enqueue("bars", s, rows, recv, uid())
@@ -226,14 +227,7 @@ class Recorder:
         )
 
     def clock_failure(self, at):
-        sample = self.clock_value
-        if (
-            not sample
-            or not 0 <= at - sample["sampledAtMs"] <= 120000
-            or abs(sample["offsetMs"]) + sample["uncertaintyMs"] > 1000
-        ):
-            return "clock"
-        return None
+        return None if clock_valid(self.clock_value, at) else "clock"
 
     def consume(self, tape, bridge, item):
         op, *args = item
@@ -255,7 +249,9 @@ class Recorder:
                 self.last_ready[sym + "/1m"] = valid[-1]["readyUtcNs"]
         elif op == "clock":
             self.clock_value = args[0]
-            if not args[0]:
+            if self.clock_value:
+                self.clock_value["readyUtcNs"] = str(clocks()[0])
+            else:
                 tape.health("clock_unavailable")
         elif op == "startup":
             at = now()
@@ -280,6 +276,7 @@ class Recorder:
                 else three.PIN,
             )
         wall, mono = clocks()
+        schedule = Schedule(wall // NS)
         tick = (wall // (1000 * NS) + 1) * 1000
         next_pulse = tick + MINUTE
         Thread(target=lambda: asyncio.run(self.stream()), daemon=True, name="provmo-books").start()
@@ -288,15 +285,15 @@ class Recorder:
             stamp, m = clocks()
             at = stamp // NS
             jump = abs((stamp - wall) - (m - mono)) > 100 * NS
-            if jump or at - tick > 1500:
-                self.books.reset(PRODUCTS)
-                tape.health("clock_jump" if jump else "scheduler_gap", fromMs=tick, toMs=at)
-                if jump:
-                    self.clock_value = {}
-                    wall, mono = stamp, m
-                tick = max(tick, at // 1000 * 1000 + 1000)
             try:
-                with db:
+                with tape.batch():
+                    if jump or at - tick > 1500:
+                        self.books.reset(PRODUCTS)
+                        tape.health("clock_jump" if jump else "scheduler_gap", fromMs=tick, toMs=at)
+                        if jump:
+                            self.clock_value = {}
+                            wall, mono = stamp, m
+                        tick = max(tick, at // 1000 * 1000 + 1000)
                     if at >= next_pulse:
                         self.pulse(tape, "heartbeat")
                         next_pulse = at + MINUTE
@@ -306,13 +303,6 @@ class Recorder:
                             self.done.set()
                     if at >= tick:
                         tape.quotes(tick)
-                        if tick % STEP == 0:
-                            for s in SWAPS:
-                                tape.grid(
-                                    s,
-                                    tick,
-                                    failed=self.clock_failure(tick),
-                                )
                         tape.settle()
                         tick += 1000
                     for _ in range(64):
@@ -329,6 +319,8 @@ class Recorder:
                             db.execute("RELEASE projection")
                             self.dropped += 1
                             tape.health("invalid_" + item[0])
+                if not self.done.is_set():
+                    schedule.issue(tape, self, at)
                 if self.q.empty():
                     self.done.wait(0.05)
             except (sqlite3.Error, OSError):

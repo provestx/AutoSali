@@ -235,7 +235,17 @@ def _event(key, at, row):
         from autosali.demo_three_strategy import from_fields
 
         strategy = from_fields(row)
-        add("冻结策略", strategy.rule.id + " " + strategy.rule.version)
+        rule = strategy.rule
+        if rule.version in ("0.4.0", "0.3.0"):
+            title = {
+                "conservative": "保守对照",
+                "balanced": "均衡实验",
+                "explore": "探索实验",
+                "aggressive": "激进探索",
+            }[rule.id]
+            add("冻结策略", title + " · " + rule.version.removesuffix(".0"))
+        else:
+            add("冻结策略", rule.id + " " + rule.version)
         add("本场币种上限", str(strategy.positions))
         if "strategyTakeProfitBps" in row:
             add("策略止盈（基点）", str(strategy.rule.takeProfitBps))

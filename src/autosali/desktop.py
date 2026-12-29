@@ -12,7 +12,7 @@ from autosali.local import VERSION, managed
 from autosali.settings import Rejected
 from autosali.updates.manager import Manager, atomic, inventory
 from autosali.updates.payload import decode, read, require, sha, version
-from autosali.updates.runtime import run_step
+from autosali.updates.runtime import INSTALLED, run_step
 
 
 def next_release(home, root):
@@ -68,7 +68,7 @@ def native_app(mac, *, cache, release=VERSION):
     print("启动阶段：构建和签名 Mac 界面（最多 300 秒）", flush=True)
     prior = set(mac.glob(".build/pack.*/AutoSali.app"))
     run_step(
-        ["/bin/bash", "Scripts/build-mac.sh"],
+        ["/bin/bash", INSTALLED / "macos/Scripts/build-mac.sh", "--prepare"],
         mac,
         300,
         "原生应用构建或签名失败，请检查开发工具和可用空间",

@@ -736,19 +736,8 @@ extension DemoSessionTests {
     XCTAssertFalse(buttons.allows(.three,at:time,modelReady:true))
     buttons.nextStrategy=strategy
     buttons.prepare(.three,at:time,modelReady:true)
-    let stale=try XCTUnwrap(buttons.confirming)
-    buttons.useCatalog=false
-    XCTAssertNil(buttons.confirm(stale,at:time,modelReady:true))
-    buttons.useCatalog=true
-    buttons.prepare(.three,at:time,modelReady:true)
-    let proposal=try XCTUnwrap(buttons.confirming)
-    XCTAssertEqual(proposal.strategy,strategy)
-    let request=try XCTUnwrap(buttons.confirm(proposal,at:time,modelReady:true))
-    let body=try XCTUnwrap(JSONSerialization.jsonObject(with:request.encode(revision:rev)) as? [String:Any])
-    XCTAssertEqual(body["contract"] as? String,DemoSessionStatus.catalogContract)
-    XCTAssertEqual(body["strategySha256"] as? String,rev+rev)
-    XCTAssertNil(body["rule"])
-    XCTAssertNil(buttons.confirm(proposal,at:time,modelReady:true))
+    XCTAssertTrue(strategy.valid)
+    XCTAssertNil(buttons.confirming, "旧策略可回查，但不能用于新场次")
   }
 }
 
@@ -786,9 +775,21 @@ extension DemoSessionTests {
     }
   }
 
-  private func verifyChoice(_ name: String, _ p: Int, _ floor: Int, _ digest: String, _ revision: String, five: Bool = false, exits: Bool = false) throws {
+  func testCurrentAndPreviousProfiles() throws {
+    XCTAssertEqual(StrategyEdition.allCases.map(\.title), ["当次 0.4", "上次 0.3"])
+    for edition in StrategyEdition.allCases {
+      for id in ["conservative", "balanced", "explore", "aggressive"] {
+        let plan = try XCTUnwrap(RunStrategy.fivePreset(id))
+        let digest = try XCTUnwrap(edition.digest(id))
+        try verifyChoice(id, plan.long, plan.floor, digest, String(repeating: "a", count: 32),
+          five: true, exits: edition == .current, edition: edition)
+      }
+    }
+  }
+
+  private func verifyChoice(_ name: String, _ p: Int, _ floor: Int, _ digest: String, _ revision: String, five: Bool = false, exits: Bool = false, edition: StrategyEdition? = nil) throws {
     let maximum = five ? 5 : 3
-    let version = exits ? "4.0.0" : five ? "3.0.0" : "2.0.0"
+    let version = edition?.version ?? (exits ? "4.0.0" : five ? "3.0.0" : "2.0.0")
     var rule: [String: Any] = five ? [
       "id": name, "version": version, "engine": "autosali.direction.3m.v3", "schema": "autosali.strategy.v3",
       "minApp":"0.5.16","maxAppExclusive":"0.6.0","horizonSeconds":180,"comparisonBps":10,
@@ -806,11 +807,25 @@ extension DemoSessionTests {
       rule["takeProfitBps"] = levels.profit
       rule["stopLossBps"] = levels.loss
     }
+    if edition != nil {
+      rule["minApp"] = "0.6.0"
+      rule["maxAppExclusive"] = "0.7.0"
+    }
     let row: [String: Any] = [
       "digest": digest, "rule": rule, "installed": true, "compatible": true,
       "newerAvailable": false, "bytes": 252
     ]
     let entry = try JSONDecoder().decode(StrategyEntry.self, from: JSONSerialization.data(withJSONObject: row))
+    XCTAssertFalse(entry.selectable, "无来源时只能回查")
+    if edition != nil {
+      var sourced = row
+      sourced["sourceDigest"] = exits ? RunStrategy.exitPreset(name)?.digest : RunStrategy.fivePreset(name)?.digest
+      let matched = try JSONDecoder().decode(StrategyEntry.self, from: JSONSerialization.data(withJSONObject: sourced))
+      XCTAssertTrue(matched.selectable)
+      sourced["sourceDigest"] = digest
+      let wrong = try JSONDecoder().decode(StrategyEntry.self, from: JSONSerialization.data(withJSONObject: sourced))
+      XCTAssertFalse(wrong.selectable)
+    }
     let plan = RunStrategy(entry)
     XCTAssertTrue(plan.valid)
     XCTAssertFalse(plan.selecting(maximum+1).valid)
@@ -841,6 +856,11 @@ extension DemoSessionTests {
       controls.useCatalog = true
       controls.nextStrategy = plan
       XCTAssertEqual(controls.positionLimit, maximum == 5 ? 5 : 1)
+      guard let edition else {
+        XCTAssertFalse(controls.allows(.three, at: time, modelReady: true))
+        continue
+      }
+      XCTAssertTrue(plan.label.hasSuffix(edition.rawValue))
       controls.positionLimit = limit % maximum + 1
       controls.prepare(.three, at: time, modelReady: true)
       let prior = try XCTUnwrap(controls.confirming)
@@ -858,6 +878,10 @@ extension DemoSessionTests {
       XCTAssertNil(controls.confirm(prior, at: time, modelReady: true))
       controls.prepare(.three, at: time, modelReady: true)
       let proposal = try XCTUnwrap(controls.confirming)
+      XCTAssertEqual(proposal.remainingSeconds(at: time), 60)
+      XCTAssertEqual(proposal.remainingSeconds(at: time+59999), 1)
+      XCTAssertEqual(proposal.remainingSeconds(at: time+60000), 0)
+      XCTAssertEqual(proposal.remainingSeconds(at: time-1), 0)
       XCTAssertEqual(proposal.strategy?.capacity, limit)
       if maximum == 5 {
         XCTAssertTrue(proposal.publicInput)

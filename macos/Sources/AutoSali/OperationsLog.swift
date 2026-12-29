@@ -6,7 +6,7 @@
   import UniformTypeIdentifiers
 
   @MainActor enum OperationsLog {
-    #if AUTOSALI_MAC_CHECK
+    #if AUTOSALI_MAC_CHECK || STRATEGY_WINDOW
       static let journal = OperationsAudit(root: nil)
     #else
       static let journal = OperationsAudit(root: Client.location())

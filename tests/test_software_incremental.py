@@ -38,7 +38,7 @@ def update(tmp_path, monkeypatch, github_record):
     (home / "settings").write_bytes(b"private")
     remote = tmp_path / "repo"
     remote.mkdir()
-    new = {**release("0.5.99"), "docs/new.md": b"new"}
+    new = {**release("0.6.99"), "docs/new.md": b"new"}
     write_files(remote, new)
 
     def git(*args):
@@ -55,15 +55,15 @@ def update(tmp_path, monkeypatch, github_record):
     git("add", ".")
     git("commit", "-m", "本地测试")
     commit = git("rev-parse", "HEAD")
-    raw = package("AutoSali-0.5.99", {**new, SOURCE: commit})
+    raw = package("AutoSali-0.6.99", {**new, SOURCE: commit})
     tag = {
         "schema": "autosali.release.v1",
-        "version": "0.5.99",
+        "version": "0.6.99",
         "commit": commit.decode().strip(),
         "bytes": len(raw),
         "sha256": sha(raw),
     }
-    git("tag", "-a", "v0.5.99", "-m", json.dumps(tag))
+    git("tag", "-a", "v0.6.99", "-m", json.dumps(tag))
     github_record(remote)
     monkeypatch.setitem(delivery.REMOTE, "software", remote.as_uri())
     monkeypatch.setattr(manager, "prepare_release", lambda *a: None)
@@ -80,7 +80,7 @@ def update(tmp_path, monkeypatch, github_record):
         backups=backups,
         waits=waits,
         steps=steps,
-        target=tmp_path / "AutoSali-0.5.99",
+        target=tmp_path / "AutoSali-0.6.99",
     )
 
 
@@ -122,12 +122,12 @@ def test_only_changed_objects_requested_and_removed_files_absent(update, monkeyp
     monkeypatch.setattr(manager, "reuse_file", reuse)
     app.execute(install(offer))
     assert requests == [
-        ["refs/heads/main", "refs/tags/v0.5.99:refs/tags/v0.5.99"],
+        ["refs/heads/main", "refs/tags/v0.6.99:refs/tags/v0.6.99"],
         sorted(map(blob_id, changed.values())),
     ]
     assert set(reused) == update.new.keys() - changed.keys()
     _, files = checked_files(update.target)
-    assert package("AutoSali-0.5.99", files) == update.raw
+    assert package("AutoSali-0.6.99", files) == update.raw
     assert not (update.target / "docs/old.md").exists()
     assert not (update.target / "personal.conf").exists()
     assert (app.root / "personal.conf").read_bytes() == (app.home / "settings").read_bytes()
@@ -160,7 +160,7 @@ def test_invalid_baseline_never_reused_or_registered_for_rollback(update, monkey
     monkeypatch.setattr(manager, "reuse_file", lambda *a: pytest.fail("复用了异常文件"))
     app.execute(install(offer))
     assert app.state["previousSoftware"] is None
-    assert package("AutoSali-0.5.99", checked_files(update.target)[1]) == update.raw
+    assert package("AutoSali-0.6.99", checked_files(update.target)[1]) == update.raw
     if failure == "content":
         assert path.read_bytes() == b"bad"
 
@@ -193,7 +193,7 @@ def test_only_capability_error_falls_back_to_fresh_complete_download(update, mon
     app.execute(install(offer))
     first, chunk, fallback = roots
     assert first == chunk and first != fallback
-    assert package("AutoSali-0.5.99", checked_files(update.target)[1]) == update.raw
+    assert package("AutoSali-0.6.99", checked_files(update.target)[1]) == update.raw
     assert not update.waits and len(update.backups) == 1
     assert any("完整读取" in step for step in update.steps)
 
@@ -226,7 +226,7 @@ def test_tag_change_during_retry_aborts_before_backup(update, monkeypatch):
 
     def change(args, kw):
         if "--no-write-fetch-head" in args and not update.waits:
-            update.git("tag", "-fa", "v0.5.99", "-m", json.dumps({**update.tag, "bytes": 7}))
+            update.git("tag", "-fa", "v0.6.99", "-m", json.dumps({**update.tag, "bytes": 7}))
             raise subprocess.CalledProcessError(128, args, stderr=b"fatal: early EOF")
 
     trace_git(monkeypatch, change)
@@ -303,8 +303,9 @@ def test_failed_preflight_preserves_active_version_and_backup(update, monkeypatc
     _, offer = app.execute(CHECK)
     before = app.index.read_bytes()
 
-    def prepare(target, release, progress):
-        assert target == update.target and release == "0.5.99" and target.exists()
+    def prepare(target, release, progress, baseline):
+        assert baseline == inventory(app.root)
+        assert target == update.target and release == "0.6.99" and target.exists()
         assert "installed" not in Manager(app.home, app.root).state
         (target / ".venv").mkdir()
         if failure == "timeout":

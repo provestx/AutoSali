@@ -17,6 +17,8 @@ from autosali.strategies.contract import BASELINE, INDEX, FrozenStrategy, Rule, 
 from autosali.strategies.library import StrategyLibrary
 from autosali.updates.payload import decode, sha
 
+pytestmark = pytest.mark.usefixtures("historical_strategy_client")
+
 BALANCED = replace(BASELINE, id="balanced", longPercent=54, shortPercent=46, floorBps=5)
 EXPLORE = replace(BASELINE, id="explore", longPercent=52, shortPercent=48, floorBps=0)
 RULES = [BASELINE, BALANCED, EXPLORE]

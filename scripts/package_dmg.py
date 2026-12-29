@@ -93,7 +93,9 @@ def main():
         )
         icons = temp / "AppIcon.iconset"
         icons.mkdir()
-        run("xcrun", "swift", artwork, icons)
+        logo = temp / "AutoSali.png"
+        logo.write_bytes(items["macos/Sources/AutoSaliCore/Resources/AutoSali.png"])
+        run("xcrun", "swift", artwork, icons, logo)
         run("iconutil", "-c", "icns", "-o", icon, icons)
         volume = temp / "volume"
         app = stage(volume, package, binary, icon)

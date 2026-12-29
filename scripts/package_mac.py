@@ -13,6 +13,7 @@ RESOURCE = "Sources/AutoSaliCore/Resources/review.json"
 def package(mac: Path, destination: Path) -> str:
     names = ["Package.swift", "README.md", "verify.command"]
     include = {"Scripts/build-mac.sh", "Scripts/verify.sh", "Scripts/Info.plist", RESOURCE}
+    include.update({"Sources/AutoSaliCore/Resources/AutoSali.png", "Scripts/AutoSali.svg"})
     for folder in ("Scripts", "Sources", "Tests"):
         for path in (mac / folder).rglob("*.swift"):
             include.add(path.relative_to(mac).as_posix())
@@ -48,7 +49,7 @@ def package(mac: Path, destination: Path) -> str:
     with ZipFile(destination, "x") as archive:
         for name, data in payload.items():
             # 固定包内时间，避免两次打包的差异来自机器时钟。
-            info = ZipInfo(f"AutoSali-Mac-0.5.36/{name}", date_time=(2026, 12, 26, 16, 46, 0))
+            info = ZipInfo(f"AutoSali-Mac-0.6.1/{name}", date_time=(2026, 12, 26, 16, 46, 0))
             info.create_system = 3
             mode = 0o755 if name.endswith((".sh", ".command")) else 0o644
             info.external_attr = (stat.S_IFREG | mode) << 16
@@ -57,5 +58,5 @@ def package(mac: Path, destination: Path) -> str:
 
 
 if __name__ == "__main__":
-    output = ROOT / "dist" / "AutoSali-Mac-0.5.36.zip"
+    output = ROOT / "dist" / "AutoSali-Mac-0.6.1.zip"
     print(package(ROOT / "macos", output), output.name)

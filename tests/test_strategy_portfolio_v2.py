@@ -7,6 +7,8 @@ from autosali.settings import Rejected
 from autosali.strategies.contract import Rule, catalog
 from autosali.strategies.portfolio import INDEX_V2, PRESETS, Selection, check_v2
 
+pytestmark = pytest.mark.usefixtures("historical_strategy_client")
+
 
 def test_separate_strategy_versions():
     index = {"schema": INDEX_V2, "revision": 2, "entries": [r.entry() for r in (*RULES, *PRESETS)]}

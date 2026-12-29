@@ -12,8 +12,17 @@ from unittest.mock import patch
 
 from autosali.strategies import source
 from autosali.strategies.__main__ import main
-from autosali.strategies.contract import BASELINE, INDEX, encode, verify_pack
-from autosali.strategies.portfolio import INDEX_V4, PIN_V4, directory
+from autosali.strategies.contract import BASELINE, INDEX, encode, verify_content
+from autosali.strategies.portfolio import (
+    EXIT_PRESETS,
+    FIVE_PRESETS,
+    INDEX_V2,
+    INDEX_V3,
+    INDEX_V4,
+    PIN_V4,
+    PRESETS,
+    directory,
+)
 from autosali.updates.payload import decode, read, require, sha
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -44,7 +53,7 @@ def validate(folder):
         name = f"{rule.id}/{rule.version}.json"
         path = folder / name
         require(not path.parent.is_symlink() and path.stat().st_mode & 0o111 == 0)
-        verify_pack(read(path, source.MAX_PACK), rule)
+        verify_content(read(path, source.MAX_PACK), rule)
         files.add(name)
     require(not folder.is_symlink() and not (folder / "manifest.json").stat().st_mode & 0o111)
     require(
@@ -80,7 +89,20 @@ def fixture(folder):
         )
     else:
         files = example()
+        entries = decode(files["manifest.json"])["entries"]
         message = "AutoSali-Strategies-SHA256: " + sha(files["manifest.json"])
+        for rev, schema, plans in (
+            (2, INDEX_V2, PRESETS),
+            (3, INDEX_V3, FIVE_PRESETS),
+            (4, INDEX_V4, EXIT_PRESETS),
+        ):
+            entries.extend(plan.entry() for plan in plans)
+            raw = encode({"schema": schema, "revision": rev, "entries": entries})
+            message += f"\nAutoSali-Strategies-V{rev}-SHA256: " + sha(raw)
+            files["manifest.json"] = raw
+            for rule in plans:
+                files[f"{rule.id}/{rule.version}.json"] = encode(asdict(rule))
+        directory(decode(raw))
     head = "1" * 40
     record = {
         "name": source.BRANCH,
@@ -97,7 +119,12 @@ def fixture(folder):
     }
     urls = {
         source.HEAD: encode(record),
-        **{source._base(head, exits=bool(folder)) + "/" + k: v for k, v in files.items()},
+        **{source._base(head, exits=True) + "/" + k: v for k, v in files.items()},
+        **{
+            source._base(head, five=True) + "/" + k: v
+            for k, v in files.items()
+            if k.endswith("/3.0.0.json")
+        },
     }
     with patch.object(source, "_get", lambda url, limit: urls[url]):
         sys.argv = [sys.argv[0]]
@@ -120,6 +147,7 @@ def verify(window, folder):
         if window:
             sources += [
                 MAC / "Sources/AutoSali/Elements.swift",
+                MAC / "Sources/AutoSali/OperationsLog.swift",
                 MAC / "Sources/AutoSali/StrategyLibraryView.swift",
             ]
         subprocess.run(

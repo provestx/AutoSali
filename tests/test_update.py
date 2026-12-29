@@ -47,7 +47,7 @@ def release(tag):
     return files
 
 
-def candidate(tmp_path, tag="0.5.99", change=None):
+def candidate(tmp_path, tag="0.6.99", change=None):
     files = {**release(tag), "SOURCE_COMMIT.txt": b"1" * 40 + b"\n"}
     if change:
         change(files)
@@ -68,7 +68,7 @@ def test_repository_versions_agree():
     assert version("1.10") > version("1.9.9")
 
 
-def publish_tag(remote, folder, number="0.5.99", **changes):
+def publish_tag(remote, folder, number="0.6.99", **changes):
     revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=remote)
     raw = write(
         folder, "AutoSali-" + number, {**release(number), "SOURCE_COMMIT.txt": revision}
@@ -103,7 +103,7 @@ def publish_tag(remote, folder, number="0.5.99", **changes):
 def test_no_checkout_git_update_and_offline(tmp_path, monkeypatch, github_record):
     remote = tmp_path / "模拟 远端"
     remote.mkdir()
-    manager.write_files(remote, release("0.5.99"))
+    manager.write_files(remote, release("0.6.99"))
 
     def git(*args):
         return subprocess.run(["git", *args], cwd=remote, capture_output=True, check=True)
@@ -117,10 +117,10 @@ def test_no_checkout_git_update_and_offline(tmp_path, monkeypatch, github_record
         delivery.fetch("software")
     published = publish_tag(remote, tmp_path / "trusted")
     offer = delivery.fetch("software")
-    assert offer["version"] == "0.5.99"
+    assert offer["version"] == "0.6.99"
     data = delivery.fetch("software", offer)
     assert data == published and sha(data) == offer["digest"] and len(data) == offer["bytes"]
-    assert software(data, sha(data), local.VERSION)[0] == "0.5.99"
+    assert software(data, sha(data), local.VERSION)[0] == "0.6.99"
     with pytest.raises(Rejected, match="远程版本"):
         delivery.fetch("software", {**offer, "commit": "0" * 40})
     with pytest.raises(Rejected, match="远程版本"):
@@ -147,7 +147,7 @@ def test_conflicting_archive_and_integrity(tmp_path):
     with pytest.raises(Rejected, match="不一致"):
         software(data + b"broken", sha(data), local.VERSION)
     with pytest.raises(Rejected, match="相同"):
-        software(data, sha(data), "0.6.0")
+        software(data, sha(data), "0.7.0")
     raw = io.BytesIO()
     with ZipFile(raw, "w") as z:
         z.writestr("../start.command", b"bad")
@@ -175,11 +175,11 @@ def test_software_recovery(tmp_path, monkeypatch, github_record, via_git):
         root = installed(tmp_path)
         old_hash = inventory(root)
         agent = Manager(home, root)
-        target = tmp_path / "AutoSali-0.5.99"
+        target = tmp_path / "AutoSali-0.6.99"
         action = {"op": "install", "channel": "software", "confirmed": True}
         remote = tmp_path / "AutoSali"
         remote.mkdir()
-        manager.write_files(remote, release("0.5.99"))
+        manager.write_files(remote, release("0.6.99"))
         for args in (["init", "-b", "main"], ["add", "."], ["commit", "-m", "candidate"]):
             subprocess.run(
                 ["git", "-c", "user.name=test", "-c", "user.email=test@example.invalid", *args],
@@ -201,7 +201,7 @@ def test_software_recovery(tmp_path, monkeypatch, github_record, via_git):
         else:
             monkeypatch.setitem(delivery.REMOTE, "software", (tmp_path / "unavailable").as_uri())
             agent = Manager(home, root)
-            action.update(file=str(tmp_path / "trusted/AutoSali-0.5.99.zip"))
+            action.update(file=str(tmp_path / "trusted/AutoSali-0.6.99.zip"))
             with pytest.raises(Rejected, match="摘要"):
                 agent.execute({**action, "file": str(candidate(tmp_path))})
         with pytest.raises(Rejected, match="确认"):
@@ -220,7 +220,7 @@ def test_software_recovery(tmp_path, monkeypatch, github_record, via_git):
             assert not target.exists() and inventory(root) == old_hash
         agent.execute(action)
         assert target.exists() and inventory(root) == old_hash
-        assert Manager(home, root).report()["installed"] == "0.5.99"
+        assert Manager(home, root).report()["installed"] == "0.6.99"
         if via_git:
             assert (target / "SOURCE_COMMIT.txt").read_text().strip() == offer["commit"]
         assert len(list((home / "backups").glob("*.dump"))) == 2
@@ -404,7 +404,8 @@ def test_model_trust_compatibility_and_independent_revert(tmp_path):
 
 
 def test_release_has_no_embedded_model():
-    assert sorted(p.name for p in RES.iterdir() if p.is_file()) == ["review.json"]
+    assert sorted(p.name for p in RES.iterdir() if p.is_file()) == ["AutoSali.png", "review.json"]
+    assert (RES / "AutoSali.png").read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
     assert not (ROOT / "research").exists()
     assert delivery.REMOTE == {
         "software": "https://github.com/provestx/AutoSali.git",
@@ -587,7 +588,7 @@ def test_verified_github_release_only(field, value, monkeypatch):
     [
         {"sha256": "0" * 64},
         {"bytes": 1},
-        {"version": "0.6.0"},
+        {"version": "0.7.0"},
         {"bytes": True},
         {"url": "untrusted"},
     ],
@@ -595,7 +596,7 @@ def test_verified_github_release_only(field, value, monkeypatch):
 def test_software_tag_refuses_modified_update(tmp_path, monkeypatch, github_record, change):
     remote = tmp_path / "remote"
     remote.mkdir()
-    manager.write_files(remote, release("0.5.99"))
+    manager.write_files(remote, release("0.6.99"))
     for step in (["init", "-b", "main"], ["add", "."], ["commit", "-m", "test"]):
         subprocess.run(
             ["git", "-c", "user.name=test", "-c", "user.email=test@example.invalid", *step],
@@ -610,4 +611,4 @@ def test_software_tag_refuses_modified_update(tmp_path, monkeypatch, github_reco
     with pytest.raises(Rejected, match="发布摘要"):
         _, offer = agent.execute({"op": "check", "channel": "software"})
         agent.execute({"op": "install", "channel": "software", "confirmed": True, "offer": offer})
-    assert not (tmp_path / "AutoSali-0.5.99").exists() and not (tmp_path / "pg16").exists()
+    assert not (tmp_path / "AutoSali-0.6.99").exists() and not (tmp_path / "pg16").exists()
