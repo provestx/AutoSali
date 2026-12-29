@@ -3,6 +3,37 @@ import Foundation
 import XCTest
 
 final class ReleaseTests: XCTestCase {
+  func testOnlyConfirmedPreparedSoftwareCanChainIntoActivation() throws {
+    func result(_ version: String, enabled: Bool = true, ok: Bool = true) throws -> UpdateReply {
+      let payload = Data("""
+        {"ok":\(ok),"state":{"software":"0.6.2","installed":"\(version)","canActivate":\(enabled),
+        "events":[],"running":true,"canRevertModel":false}}
+        """.utf8)
+      return try JSONDecoder().decode(UpdateReply.self, from: payload)
+    }
+    var request = UpdateRequest(op: "install", channel: .software)
+    let state = try result("0.6.3")
+    XCTAssertNil(state.nextStep(after: request))
+    request.confirmed = true
+    XCTAssertNil(state.nextStep(after: request))
+    request.restart = true
+    let restart = try XCTUnwrap(state.nextStep(after: request))
+    XCTAssertEqual(restart.op, "activate")
+    XCTAssertEqual(restart.target, "0.6.3")
+    XCTAssertTrue(restart.confirmed)
+    XCTAssertNil(state.nextStep(after: restart))
+    XCTAssertNil(try result("0.6.3", ok: false).nextStep(after: request))
+    XCTAssertNil(try result("0.6.3", enabled: false).nextStep(after: request))
+    XCTAssertNil(try result("0.6.2").nextStep(after: request))
+    request.offer = try JSONDecoder().decode(Offer.self, from: Data(
+      #"{"version":"0.6.4","commit":"new"}"#.utf8))
+    XCTAssertNil(state.nextStep(after: request))
+    var model = UpdateRequest(op: "install", channel: .model)
+    model.confirmed = true
+    model.restart = true
+    XCTAssertNil(state.nextStep(after: model))
+  }
+
   func testWindowReadinessOnlyWritesFreshLocalToken() throws {
     let fm = FileManager.default
     let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)

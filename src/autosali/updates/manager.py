@@ -343,6 +343,7 @@ class Manager:
             require(sys.platform == "darwin", "此入口仅支持本机 Mac")
             parent = versions()
             require(parent.resolve() == parent, "应用目录含链接，未写入")
+            parent.parent.parent.mkdir(parents=True, exist_ok=True)
             private(parent.parent)
             private(parent)
         dest = parent / ("AutoSali-" + release)
