@@ -29,48 +29,28 @@
     @ObservedObject var desk: ReleaseDesk
     var body: some View {
       VStack(alignment: .leading, spacing: 18) {
-        if desk.info?.unifiedReady == true {
-          HStack {
-            Label("ProvMO 0.1 · 双周期 r1 已核验", systemImage: "checkmark.seal.fill")
-              .font(.headline).foregroundStyle(Style.teal)
-            Spacer()
-            Text("在模拟盘会话页选择 24 小时或 180 秒").foregroundStyle(.secondary)
-          }.padding(14).panelSurface()
-        }
+        Heading(title: "ProvMO", detail: "一份模型，两个预测时效")
+        UpdateControls(desk: desk, channel: .model)
         if let card = desk.current {
-          HStack {
-            Heading(
-              title: "ProvMO  " + card.manifest.version,
-              detail: "未来 24 小时上涨概率  /  池化二元逻辑回归  /  L2 正则化")
-            Tag(name: "仅离线研究", tint: Style.violet)
-            Tag(name: "已校验本机副本")
+          DisclosureGroup("历史复算资料 · 只读") {
+            VStack(alignment: .leading, spacing: 14) {
+              Text("原有日频资料仅供离线复核，不切换当前预测模型。").foregroundStyle(.secondary)
+              Picker("历史资料", selection: $desk.selected) {
+                Text("资料卡").tag(0)
+                Text("特征与权重").tag(1)
+                Text("样本与验证").tag(2)
+                Text("历史对比").tag(3)
+              }.pickerStyle(.segmented).labelsHidden()
+              switch desk.selected {
+              case 1: CoefficientsView(card: card, offset: $desk.offset)
+              case 2:
+                ReplayView(card: card, desk: desk)
+                EvaluationView(card: card, split: $desk.split)
+              case 3: ComparisonView(card: card, previous: desk.previous)
+              default: ModelSummary(card: card, path: desk.info?.modelPath)
+              }
+            }.padding(.top, 10)
           }
-          Picker("模型信息", selection: $desk.selected) {
-            Text("模型卡").tag(0)
-            Text("特征与权重").tag(1)
-            Text("样本与验证").tag(2)
-            Text("版本与更新").tag(3)
-          }.pickerStyle(.segmented).labelsHidden()
-          switch desk.selected {
-          case 1: CoefficientsView(card: card, offset: $desk.offset)
-          case 2:
-            ReplayView(card: card, desk: desk)
-            EvaluationView(card: card, split: $desk.split)
-          case 3:
-            UpdateControls(desk: desk, channel: .model)
-            ComparisonView(card: card, previous: desk.previous)
-          default: ModelSummary(card: card, path: desk.info?.modelPath)
-          }
-        } else {
-          Heading(title: "ProvMO", detail: "本机离线研究  /  模型与软件分别更新")
-          Panel(desk.info?.damaged == true ? "模型校验未通过" : "可选的原版 Daily 历史资料") {
-            Text(desk.info?.unifiedReady == true
-              ? "双周期模型已就绪。仅在需要完整历史复算时另行检查 Daily 历史资料。"
-              : "下方可安装双周期。仅在需要完整历史复算时另行检查 Daily 历史资料。")
-            Text("安装后可核对权重、评估与历史样本。模型不会启用策略或发送订单。")
-              .foregroundStyle(.secondary)
-          }
-          UpdateControls(desk: desk, channel: .model)
         }
       }.onAppear { desk.refresh() }
     }

@@ -45,13 +45,17 @@ def private(path):
     return path
 
 
+class Busy(Rejected):
+    """另一个进程仍持有本机锁。"""
+
+
 @contextmanager
 def exclusive(home, name):
     with (home / name).open("a") as fh:
         try:
             fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            raise Rejected("已有本机服务或维护任务，请先退出原应用或停止原后台") from None
+            raise Busy("已有本机服务或维护任务，请先退出原应用或停止原后台") from None
         yield
 
 
@@ -184,13 +188,22 @@ def cluster(home, *, maintenance=False):
 def child(role):
     dsn = setting("DSN")
     home = directory()
-    if role in ("public", "account"):
+    if role in ("public", "account", "standalone"):
         keys = None
         if role == "account":
             from .vault import keychain, load
 
             keys = load(keychain())
-        asyncio.run(serve(dsn, home / "history", home / "reports", keys=keys, managed=True))
+        asyncio.run(
+            serve(
+                dsn,
+                home / "history",
+                home / "reports",
+                keys=keys,
+                managed=True,
+                reopenable=role == "standalone",
+            )
+        )
     elif role == "observer":
         from .observer import observe
 
@@ -222,7 +235,7 @@ def connected(home):
 
 
 @contextmanager
-def services(home, dsn, mode, *, market=True, quiet=False):
+def services(home, dsn, mode, *, market=True, quiet=False, reopenable=False):
     if mode not in ("public", "account"):
         raise Rejected("不支持此启动模式")
     env = {k: v for k, v in os.environ.items() if not k.startswith((PREFIX, LEGACY, "PG"))}
@@ -242,7 +255,7 @@ def services(home, dsn, mode, *, market=True, quiet=False):
         )
 
     try:
-        launch(mode)
+        launch("standalone" if reopenable and mode == "public" else mode)
         deadline = time.monotonic() + 60
         while time.monotonic() < deadline:
             if procs[0].poll() is not None:
@@ -303,18 +316,31 @@ def run(mode):
     from . import desktop
 
     finder = mode == "desktop"
-    if finder:
-        selected = desktop.next_release(home, Path.cwd())
+    if finder or mode == "public":
+        selected = desktop.next_release(home, Path.cwd(), source=not finder)
         if selected:
             print("启动阶段：切换已核验版本", flush=True)
             os.chdir(selected)
             os.execv("/bin/bash", ["/bin/bash", "scripts/mac.sh", "desktop"])
-    with exclusive(home, "service.lock"):
+    with desktop.launch_slot(home, mode) as reopen:
+        if reopen:
+            print("启动阶段：重新打开现有后台的管理窗口", flush=True)
+            app = desktop.native_app(Path.cwd() / "macos", cache=True)
+            subprocess.run(["/usr/bin/open", app], check=True)
+            return
         if connected(home):
             raise Rejected("本机管理服务正在运行，请先关闭原服务")
+        if mode == "public" and sys.platform == "darwin":
+            try:
+                desktop.align_launcher(home, Path.cwd())
+            except (OSError, KeyError, ValueError, TypeError):
+                print("暂未关联应用图标，已保留原安装记录。继续打开当前版本。", flush=True)
         app = None
         if mode != "backup":
-            app = desktop.native_app(Path.cwd() / "macos", cache=finder)
+            app = desktop.native_app(
+                Path.cwd() / "macos",
+                cache=finder or (mode == "public" and Path("SHA256SUMS").is_file()),
+            )
         if finder:
             print("启动阶段：核对数据库和备份", flush=True)
         with cluster(home) as dsn:
@@ -323,7 +349,9 @@ def run(mode):
                 return
             if finder:
                 print("启动阶段：等待本机管理服务就绪", flush=True)
-            with services(home, dsn, "public" if finder else mode, quiet=finder) as procs:
+            with services(
+                home, dsn, "public" if finder else mode, quiet=finder, reopenable=mode == "public"
+            ) as procs:
                 if finder:
                     print("启动阶段：打开管理窗口", flush=True)
                     return desktop.show(home, app, procs)

@@ -1,4 +1,4 @@
-"""本机双通道更新。软件并排安装，模型只切换本机离线副本，两者均不启动下载的代码。"""
+"""本机双通道更新。软件并排安装，模型只切换本机离线副本，安装和重新打开分两次本机请求执行。"""
 
 import fcntl
 import json
@@ -28,6 +28,7 @@ from autosali.local import (
     local_name,
     managed,
     private,
+    versions,
     write_marker,
 )
 from autosali.settings import Rejected
@@ -209,6 +210,9 @@ class Manager:
                 data[field] = target["version"]
                 if field == "installed":
                     data["installedPath"] = target["path"]
+                    data["canActivate"] = target.get("managed") is True and version(
+                        target["version"]
+                    ) > version(VERSION)
         for field in ("model", "previousModel"):
             if token := self.state.get(field):
                 try:
@@ -321,7 +325,7 @@ class Manager:
         except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
             return SoftwarePlan()
 
-    def install(self, raw, pin, offer, *, plan=None):
+    def install(self, raw, pin, offer, *, plan=None, for_restart=False):
         release, files = software(raw, pin, VERSION)
         require(
             release == offer["version"]
@@ -334,7 +338,15 @@ class Manager:
             not installed or version(installed["version"]) <= version(VERSION),
             "请先打开已安装的新版或回退",
         )
-        dest = self.root.parent / ("AutoSali-" + release)
+        parent = self.root.parent
+        if for_restart:
+            require(sys.platform == "darwin", "此入口仅支持本机 Mac")
+            parent = versions()
+            require(parent.resolve() == parent, "应用目录含链接，未写入")
+            parent.parent.parent.mkdir(parents=True, exist_ok=True)
+            private(parent.parent)
+            private(parent)
+        dest = parent / ("AutoSali-" + release)
         require(not os.path.lexists(dest), "目标目录已存在，未覆盖")
         previous = None
         if plan is None or plan.baseline:
@@ -346,7 +358,7 @@ class Manager:
         self.progress("正在备份并核对本机数据库")
         saved = snapshot(self.home)
         self.progress("正在写入独立目录并逐文件复验")
-        with tempfile.TemporaryDirectory(dir=self.root.parent, prefix=".AutoSali-") as stage:
+        with tempfile.TemporaryDirectory(dir=parent, prefix=".AutoSali-") as stage:
             source = private(Path(stage) / "data")
             write_files(source, files, prior=self.root, reused=plan.reused if plan else ())
             checksum = inventory(source)
@@ -355,22 +367,29 @@ class Manager:
             # 虚拟环境和 Swift 构建记录包含绝对路径。先就位，核验后才原子登记启动目标。
             source.rename(dest)
             try:
-                prepare_release(dest, release, self.progress, previous["hash"] if previous else None)
+                prepare_release(
+                    dest, release, self.progress, previous["hash"] if previous else None
+                )
                 require(inventory(dest) == checksum, "准备期间新版文件变化，未切换启动版本")
                 if previous:
                     require(
                         inventory(self.root) == previous["hash"], "准备期间旧版文件变化，请重新检查"
                     )
+                record = {"version": release, "path": str(dest), "hash": checksum}
+                if for_restart:
+                    record["managed"] = True
                 self.commit(
                     "software",
                     f"已并排安装 {release} · 备份 {saved.name}",
                     previousSoftware=previous,
                     softwareSummary=None,
-                    installed={"version": release, "path": str(dest), "hash": checksum},
+                    installed=record,
                 )
             except BaseException:
                 dest.rename(source)
                 raise
+        if for_restart:
+            return f"已备份并安装 {release}，准备切换。"
         if managed(self.root):
             return f"已安装 {release}。退出后从“应用程序”重新打开 AutoSali 即可。原版本仍保留。"
         return f"已安装 {release}。停止后台后从新目录打开 start.command。原版本仍保留。"
@@ -461,6 +480,11 @@ class Manager:
             self.commit(channel, message, **values)
             return message, info
         require(request.get("confirmed") is True, "请先确认本机操作")
+        if op == "activate" and channel == "software":
+            from .restart import activate
+
+            require(set(request) == {"op", "confirmed", "channel", "target"})
+            return activate(self, request["target"]), None
         if op == "locate" and channel == "software":
             path = Path(request["file"]).resolve()
             require(
@@ -539,4 +563,6 @@ class Manager:
         self.progress("正在核对 SHA-256、格式、用途和版本兼容性")
         if channel == "model":
             return self.import_model(raw, pin, offer=offer), None
+        if request.get("restart") is True:
+            return self.install(raw, pin, offer, plan=plan, for_restart=True), None
         return self.install(raw, pin, offer, plan=plan), None

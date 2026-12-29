@@ -2,31 +2,127 @@
 
 import fcntl
 import json
+import os
 import platform
 import socket
 import subprocess
+import tempfile
 import time
+from contextlib import ExitStack, contextmanager
+from pathlib import Path
 from uuid import uuid4
 
-from autosali.local import VERSION, managed
+from autosali.local import VERSION, Busy, exclusive, managed, private, versions
 from autosali.settings import Rejected
-from autosali.updates.manager import Manager, atomic, inventory
+from autosali.updates.archive import package
+from autosali.updates.incremental import checked_files
+from autosali.updates.manager import Manager, atomic, inventory, write_files
 from autosali.updates.payload import decode, read, require, sha, version
 from autosali.updates.runtime import INSTALLED, run_step
 
 
-def next_release(home, root):
+def service_request(home, request):
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+        client.settimeout(3)
+        client.connect(str(home / "control.sock"))
+        client.sendall(json.dumps(request).encode() + b"\n")
+        with client.makefile("rb") as stream:
+            reply = decode(stream.readline(4096))
+        require(isinstance(reply, dict) and reply.get("ok") is True, "无法确认原后台状态")
+        return reply
+
+
+@contextmanager
+def launch_slot(home, mode, *, timeout=25):
+    """保留服务锁的唯一所有者。重开同版常驻窗口，短暂退出中只等待。"""
+    interactive = mode in ("desktop", "public")
+    deadline = time.monotonic() + timeout
+    waiting = False
+    with ExitStack() as stack:
+        while True:
+            try:
+                stack.enter_context(exclusive(home, "service.lock"))
+            except Busy:
+                if not interactive:
+                    raise
+            else:
+                yield False
+                return
+            try:
+                info = service_request(home, {"op": "updateStatus"})
+            except (OSError, ValueError):
+                info = {}
+            if (
+                info.get("version") == VERSION
+                and info.get("reopenable") is True
+                and info.get("stopping") is False
+            ):
+                yield True
+                return
+            if time.monotonic() >= deadline:
+                raise Rejected("原后台仍在运行或维护中。请回到原窗口完成任务，或稍后重试。")
+            if not waiting:
+                print("启动阶段：等待原后台完成退出", flush=True)
+                waiting = True
+            time.sleep(0.4)
+
+
+def verified_target(item):
+    number = item["version"]
+    version(number)
+    folder = versions()
+    dest = folder / ("AutoSali-" + number)
+    require(
+        str(dest) == item["path"] and dest.resolve() == dest and not dest.is_symlink(),
+        "启动入口与安装记录不一致，请在原窗口的更新中心继续切换",
+    )
+    require(inventory(dest) == item["hash"], "新版文件校验失败，保留原版和备份")
+    return dest
+
+
+def next_release(home, root, *, source=False):
     """不扫描目录挑选最新版。只信任已确认、在应用私有目录中安装并通过复验的目标。"""
-    require(managed(root), "请从已安装的 AutoSali 打开")
+    if not source:
+        require(managed(root), "请从已安装的 AutoSali 打开")
     item = Manager(home, root).state.get("installed")
+    if source and (not item or item.get("managed") is not True):
+        return None
     if not item or version(item["version"]) <= version(VERSION):
         return None
-    dest = root.parent / ("AutoSali-" + item["version"])
-    require(
-        str(dest) == item["path"] and not dest.is_symlink() and inventory(dest) == item["hash"],
-        "新版本目录与已核实的安装记录不同，已停止启动",
-    )
-    return dest
+    return verified_target(item)
+
+
+def align_launcher(home, root):
+    """旧更新器把新版放在源码旁。仅为已有访达入口登记同一份已确认的正式发布。"""
+    if managed(root) or not versions().is_dir() or not (home / "updates/state.json").is_file():
+        return
+    with exclusive(home, "update.lock"):
+        agent = Manager(home, root)
+        item = agent.state.get("installed")
+        if not item or item.get("version") != VERSION or item.get("path") != str(root):
+            return
+        name = "AutoSali-" + VERSION
+        require(root.name == name and root.resolve() == root)
+        digest, files = checked_files(root)
+        offer = agent.state.get("softwareOffer")
+        require(digest == item["hash"] and isinstance(offer, dict) and offer["version"] == VERSION)
+        require(files["SOURCE_COMMIT.txt"] == (offer["commit"] + "\n").encode())
+        raw = package(name, files)
+        require(sha(raw) == offer["digest"] and len(raw) == offer["bytes"])
+        parent = versions()
+        require(parent.resolve() == parent)
+        private(parent.parent)
+        private(parent)
+        dest = parent / name
+        if not os.path.lexists(dest):
+            with tempfile.TemporaryDirectory(dir=parent, prefix=".AutoSali-") as stage:
+                folder = private(Path(stage) / "data")
+                write_files(folder, {**files, "SHA256SUMS": read(root / "SHA256SUMS")})
+                require(inventory(folder) == digest and not os.path.lexists(dest))
+                folder.rename(dest)
+        entry = dict(item, path=str(dest), managed=True)
+        verified_target(entry)
+        agent.commit("software", "已将原应用图标关联至已确认安装的 " + VERSION, installed=entry)
 
 
 def app_hash(app):

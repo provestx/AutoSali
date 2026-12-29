@@ -9,6 +9,7 @@ import sys
 import time
 from contextlib import ExitStack
 from dataclasses import replace
+from importlib.metadata import version
 from pathlib import Path
 from uuid import uuid4
 
@@ -61,6 +62,7 @@ class Control:
         self.journal = Journal(conn)
         self.stopping = False
         self.managed = False
+        self.reopenable = False
         self.account = None
         self.demo = None
         self.challenge = None
@@ -157,6 +159,29 @@ class Control:
     def handle(self, req: dict):
         self.lease.heartbeat()
         cmd = req.get("op")
+        if cmd == "updateStatus" and req == {"op": "updateStatus"} and self.managed:
+            return {
+                "version": version("autosali"),
+                "reopenable": self.reopenable and not self.stopping and self.account is None,
+                "stopping": self.stopping,
+            }
+        if self.stopping and cmd not in ("snapshot", "stopLocal"):
+            raise Rejected("后台正在退出，请稍后重试")
+        if cmd == "stopForUpdate":
+            if (
+                not self.managed
+                or self.account is not None
+                or self.demo is None
+                or req != {"op": "stopForUpdate", "confirmed": True, "version": version("autosali")}
+                or req.get("confirmed") is not True
+            ):
+                raise Rejected("后台版本或运行模式不符，未停止服务")
+            if self.task and not self.task.done():
+                return {"blocked": "research"}
+            if not self.demo.can_restart():
+                return {"blocked": "session"}
+            self.stopping = True
+            return {"stopping": True}
         if isinstance(cmd, str) and cmd.startswith("demo"):
             if self.demo is None or self.account is not None or not self.managed or self.stopping:
                 raise DemoError("conflict", "此启动模式不接受模拟会话操作")
@@ -309,11 +334,14 @@ class Control:
             await writer.wait_closed()
 
 
-async def serve(dsn: str, archive: Path, reports: Path, *, keys=None, managed=False):
+async def serve(
+    dsn: str, archive: Path, reports: Path, *, keys=None, managed=False, reopenable=False
+):
     path = directory() / "control.sock"
     with database(dsn) as conn, Lease(conn, SCOPE) as lease, ExitStack() as stack:
         control = Control(conn, lease, reports, archive)
         control.managed = managed
+        control.reopenable = reopenable
         if path.exists() or path.is_symlink():
             if path.is_symlink() or not path.is_socket():
                 raise Rejected("控制路径已有非套接字文件")

@@ -74,8 +74,10 @@ def forecast_key(t):
 def _weights(home):
     from .updates import unified
 
-    if unified.state(home) == unified.PACKAGE:
+    pin = unified.state(home)
+    if pin == unified.PACKAGE:
         return unified.cached(home)["daily"]
+    require(pin is None, "24 小时预测已停用")
     root = home / "updates"
     folder = root / "models" / PIN
     require(home.is_absolute() and not any(p.is_symlink() for p in (root, folder.parent, folder)))

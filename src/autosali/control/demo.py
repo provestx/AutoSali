@@ -133,6 +133,19 @@ class DemoController:
     def _official(view):
         return view.get("source") == "okx_demo"
 
+    def can_restart(self):
+        """同一事件循环内检查，再由管理端同步禁止新操作。"""
+        if self.closed or self.pending or self.busy:
+            return False
+        view = self.view
+        return (
+            view.get("state") in ("idle", "ended")
+            and not any(
+                view.get(k) for k in ("pending", "hasPosition", "finishing", "reviewRequired")
+            )
+            and _pending(self.conn) is None
+        )
+
     def snapshot(self):
         view = dict(self.view, revision=self.revision, environment="demo", orderAccess=False)
         # 首页只需最近的状态和信号。完整记录由 demoObserve 游标逐页返回。
