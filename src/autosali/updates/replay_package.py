@@ -12,7 +12,7 @@ from autosali.settings import Rejected
 from .components import CHANGED
 from .delivery import verified_commit
 from .model_source import API, JSON, SOURCE, ModelSource
-from .payload import decode, fields, read, require, trusted, version
+from .payload import decode, fields, read, require, sha, trusted, version
 from .replay_contract import LIMIT, MAX_ROW, MODE
 from .targets import RENEWABLE, renewal
 
@@ -22,17 +22,47 @@ OPS = {"checkReplay", "importReplay", "runReplay", "revertReplay"}
 ERROR = "历史包复算失败。请核对权重、历史月份、连续分钟线和就绪时间"
 
 
+def _deployment_options(source):
+    """按页核对独立模拟通道。签名锚定的兼容前版不一定在首屏。"""
+    first = "/releases?per_page=20"
+    options, seen, pages = [], set(), set()
+    page = 1
+    # 所有页共用 ModelSource 的读取时限及重试预算。只在固定 API 上构造下一页。
+    while True:
+        path = first if page == 1 else f"{first}&page={page}"
+        raw = source._read(API, path, JSON, 512 * 1024)
+        digest = sha(raw)
+        require(digest not in pages, "发行目录分页重复，请重新检查")
+        pages.add(digest)
+        items = decode(raw)
+        require(isinstance(items, list) and len(items) <= 20, SOURCE)
+        for release in items:
+            require(type(release) is dict and type(release.get("draft")) is bool, SOURCE)
+            if release["draft"]:
+                continue
+            tag = release.get("tag_name")
+            require(type(tag) is str, SOURCE)
+            require(tag not in seen, "发行目录分页重复，请重新检查")
+            seen.add(tag)
+            if re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+-r[1-9][0-9]{0,4}", tag):
+                # 独立模拟通道有合法预发布，不能据此让通用或历史模型取得权限。
+                require(type(release.get("prerelease")) is bool, SOURCE)
+                options.append(
+                    {
+                        k: release.get(k)
+                        for k in ("tag_name", "draft", "prerelease", "author", "target_commitish")
+                    }
+                )
+        if len(items) < 20:
+            return options
+        page += 1
+
+
 def discover(source, *, download=False, deployment=False):
     require(source.identity() is True, SOURCE)
     options = []
     if deployment:
-        items = decode(source._read(API, "/releases?per_page=20", JSON, 512 * 1024))
-        options = [
-            r
-            for r in items
-            if r["draft"] is False
-            and re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+-r[1-9][0-9]{0,4}", r["tag_name"])
-        ]
+        options = _deployment_options(source)
         require(options, "未发现已正式签发的当前模拟预测包")
         release = max(
             options,

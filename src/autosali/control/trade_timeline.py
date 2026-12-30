@@ -16,7 +16,7 @@ def action(row):
     return ACTIONS.get((row.get("side"), row["reduceOnly"]), (None, None))
 
 
-def link(conn, sid, rows, through):
+def link(conn, sid, rows, through, *, low=0):
     fills = [
         r for _, _, r in rows if r["kind"] == "fill" and r.get("decisionId") and r.get("ordId")
     ]
@@ -24,9 +24,9 @@ def link(conn, sid, rows, through):
         return
     orders = conn.execute(
         """SELECT payload FROM snapshots WHERE category='demo_events'
-           AND payload->>'sessionId'=%s AND id<=%s AND payload->>'kind'='order'
+           AND payload->>'sessionId'=%s AND id BETWEEN %s AND %s AND payload->>'kind'='order'
            AND payload->>'ordId'=ANY(%s)""",
-        (sid, through, [r["ordId"] for r in fills]),
+        (sid, low, through, [r["ordId"] for r in fills]),
     )
 
     def key(r):
@@ -161,7 +161,7 @@ def describe(event, row, stamp):
     return event
 
 
-def groups(conn, sid, rows):
+def groups(conn, sid, rows, bounds):
     """将批次排除清单、逐币数据缺口归到同一轮，不把未扫当成失败。"""
     scans = {
         str(r["scanAt"]): r
@@ -174,7 +174,7 @@ def groups(conn, sid, rows):
     proven = conn.execute(
         """WITH events AS MATERIALIZED (
       SELECT payload AS p FROM snapshots WHERE category='demo_events' AND payload->>'sessionId'=%s
-      AND (payload->>'kind' IN ('order','fill') OR payload->>'predictionKind'='three_minute')
+      AND id BETWEEN %s AND %s AND (payload->>'kind' IN ('order','fill') OR payload->>'predictionKind'='three_minute')
     ), entries AS (
       SELECT p->>'decisionId' decision, p->>'ordId' oid, p->>'instId' symbol,p->>'side' side
       FROM events WHERE p->>'kind'='order' AND p->>'ordId'<>''
@@ -187,7 +187,7 @@ def groups(conn, sid, rows):
         AND f.p->>'fillSz' ~ '^[0-9]+([.][0-9]+)?$' AND f.p->>'fillSz' ~ '[1-9]'
       JOIN events d ON d.p->>'predictionKind'='three_minute' AND d.p->>'decisionId'=e.decision
         AND d.p->>'instId'=e.symbol AND d.p->>'scanAt'=ANY(%s)""",
-        (sid, list(scans)),
+        (sid, *bounds, list(scans)),
     )
     for at, symbol in proven:
         scans[at].setdefault("_opened", set()).add(
@@ -195,9 +195,9 @@ def groups(conn, sid, rows):
         )
     events = conn.execute(
         """SELECT payload FROM snapshots WHERE category='demo_events'
-       AND payload->>'sessionId'=%s AND payload->>'scanAt'=ANY(%s)
+       AND payload->>'sessionId'=%s AND id BETWEEN %s AND %s AND payload->>'scanAt'=ANY(%s)
        AND payload->>'predictionKind' IN ('three_scan','three_minute_gap')""",
-        (sid, list(scans)),
+        (sid, *bounds, list(scans)),
     )
     for (row,) in events:
         target = scans[str(row["scanAt"])].setdefault("_groups", {})

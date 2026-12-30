@@ -744,6 +744,26 @@ class Run:
             session._view["fifteenQueue"] = len([s for s in waiting if s not in self.attempts])
             return
 
+    def _prefetch_labels(self, session, due, at):
+        # 仅有一个匿名读取线程，最多排八条。登记或账户读取也可能跨入末分钟。
+        if not due or at >= self.next - MINUTE:
+            return
+        tasks = self.label_tasks
+        for prior in due:
+            if len(tasks) >= 8 or self.market.stop.is_set():
+                break
+            key = prior["decisionId"]
+            if key in tasks or at < max(prior["targetEnd"], prior.get("retryAt", 0)):
+                continue
+            if session.timeline_ms() >= self.next - MINUTE:
+                break
+            if self.labels is None:
+                self.labels = ThreadPoolExecutor(max_workers=1, thread_name_prefix="public-label")
+            try:
+                tasks[key] = self.labels.submit(label, session._binding.api.features, prior)
+            except RuntimeError:
+                break  # 暂停与本轮调度相交，未完任务保留在原检查点
+
     def _label(self, session, at):
         # 任务只接触匿名行情。队列与结果由会话线程同事务写入，不把账本交给线程。
         due = session._state.get("fifteenDue", [])
@@ -751,23 +771,10 @@ class Run:
         if not due or self.market.stop.is_set():
             return
         tasks = self.label_tasks
-        features = session._binding.api.features
-        # 每轮最多预取八条。临近末段不再排队，优先让出原仓冻结和签发预算。
-        if at < self.next - MINUTE:
-            for prior in due:
-                if len(tasks) >= 8 or self.market.stop.is_set():
-                    break
-                key = prior["decisionId"]
-                if key in tasks or at < max(prior["targetEnd"], prior.get("retryAt", 0)):
-                    continue
-                if self.labels is None:
-                    self.labels = ThreadPoolExecutor(
-                        max_workers=1, thread_name_prefix="public-label"
-                    )
-                try:
-                    tasks[key] = self.labels.submit(label, features, prior)
-                except RuntimeError:
-                    break  # 暂停与本轮调度相交，未完任务保留在原检查点
+        # 空队列先启动，已有任务先收割。每拍只预取一次，不让满队列空过一拍。
+        refill = bool(tasks)
+        if not refill:
+            self._prefetch_labels(session, due, at)
         if not tasks:
             return
         # 只在无未决委托且空闲时让出一次调度片，永不等待网络或收尾。
@@ -800,9 +807,12 @@ class Run:
             else:
                 events.append(event)
                 session._view["fifteenLabel"] = event
+        remaining = keep + retried
         if events or retried:
-            session._save(*events, fifteenDue=keep + retried)
-            session._view["fifteenDueCount"] = len(keep) + len(retried)
+            session._save(*events, fifteenDue=remaining)
+            session._view["fifteenDueCount"] = len(remaining)
+        if refill:
+            self._prefetch_labels(session, remaining, at)
 
     def _scan(self, session, t, at):
         """首轮立即查清单。冻结后和跨日空档只预览，新目标必须重新取得有效清单。"""

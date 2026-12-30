@@ -32,6 +32,7 @@ class Account:
     assets: dict | None = field(default=None, repr=False)
 
     read_span_ms: int | None = None
+    read_at_ms: int | None = None
 
     @classmethod
     def read(cls, api, clock, source):
@@ -59,6 +60,7 @@ class Account:
             stops,
             balances.get("assetOverview"),
             (time.monotonic_ns() - started) // 1_000_000,
+            now,
         )
 
     def view(self) -> dict:

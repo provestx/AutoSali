@@ -2226,7 +2226,8 @@ class DemoSession:
             protection = None
         self._view = {**self._view, "protection": protection}
         if not self._binding.executor or self._binding.experiment:
-            sampled = self.timeline_ms()
+            # 本轮可能先完成保护、成交或收尾查询。不能用这些工作的结束时间刷新旧样本。
+            sampled = account.read_at_ms if account.read_at_ms is not None else self.timeline_ms()
             self._track(current, sampled)
             bills = self._view.get("bills") or {}
             change = self._view.get("change") or {}
@@ -3176,8 +3177,8 @@ class DemoSession:
             and not pending.get("cancelRequested")
             and pending["sessionId"] == self._journal.session_id
             and pending["body"]["clOrdId"] in self._binding.api._owned
-            and not self._review
-            and not self._binding.api._unknown
+            and pending["ordId"] == self._binding.api._ids.get(pending["body"]["clOrdId"])
+            and pending["body"]["clOrdId"] not in self._binding.api._unresolved_ids
         )
         tracked = bool(
             pending
