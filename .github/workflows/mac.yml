@@ -8,7 +8,7 @@ jobs:
   mac:
     if: github.repository == 'provestx/AutoSali' && github.actor == 'provestx'
     runs-on: macos-26
-    timeout-minutes: 55
+    timeout-minutes: 65
     steps:
       - name: 编译正式发行源码树并验证签名和原生窗口七轮重开
         shell: bash
@@ -23,9 +23,9 @@ jobs:
           export HOME="$root/home" CFFIXED_USER_HOME="$root/home" TMPDIR="$root/temp/"
           mkdir -p "$HOME" "$TMPDIR"
           git init -q
-          git fetch -q --no-tags --depth=1 https://github.com/provestx/AutoSali.git 0550dc8fdf2552edb44166b2f18e38440998e976
-          test "$(git rev-parse FETCH_HEAD)" = 0550dc8fdf2552edb44166b2f18e38440998e976
-          test "$(git rev-parse 'FETCH_HEAD^{tree}')" = 2834ecad7a1da4736af55d5602e8830535f8b8a8
+          git fetch -q --no-tags --depth=1 https://github.com/provestx/AutoSali.git 5f1e2eb5325f8ab2bc1b8ab97ee6b94763597788
+          test "$(git rev-parse FETCH_HEAD)" = 5f1e2eb5325f8ab2bc1b8ab97ee6b94763597788
+          test "$(git rev-parse 'FETCH_HEAD^{tree}')" = 39c072c9e5bfa74e124ba9e3d6f86e5833b4fe79
           git archive FETCH_HEAD | tar -xf -
           echo "ROOT610=$root" >> "$GITHUB_ENV"
           /bin/bash scripts/bootstrap.sh prepare
@@ -40,6 +40,37 @@ jobs:
           test "$(plutil -extract CFBundleVersion raw "${app[0]}/Contents/Info.plist")" = 46
           cd "$root"
           .venv/bin/python -IB scripts/verify_desktop_cycle.py "macos/${app[0]}"
+      - name: 验证原版孤立窗口重接、重复激活、模拟收尾和锁释放
+        shell: bash
+        timeout-minutes: 12
+        run: |
+          set -euo pipefail
+          umask 077
+          ulimit -c 0
+          root="$(mktemp -d /private/tmp/as610.XXXXXXXX)"
+          cd "$root"
+          export HOME="$root/home" CFFIXED_USER_HOME="$root/home" TMPDIR="$root/temp/"
+          export CLANG_MODULE_CACHE_PATH="$root/modules" SWIFTPM_MODULECACHE_OVERRIDE="$root/modules"
+          export AUTOOKX_HOME="$HOME/.autosali" AUTOSALI_HOME="$HOME/.autosali" AUTOSALI_ENV=demo
+          export NSUnbufferedIO=YES PYTHONDONTWRITEBYTECODE=1
+          mkdir -p "$HOME" "$TMPDIR" "$root/modules"
+          curl -q --fail -sSL --retry 3 --proto '=https' --proto-redir '=https' 'https://raw.githubusercontent.com/provestx/AutoSali/f6644f6821546418d49d0e2e51863b4d9bddc95b/AutoSali-0.6.9.zip' -o AutoSali-0.6.9.zip
+          echo '8d154cfaef34299b26b77274d4ee30893ebda77ff9e7cd46207dd2eaba6e83f4  AutoSali-0.6.9.zip' | shasum -a 256 -c -
+          unzip -q AutoSali-0.6.9.zip
+          cd AutoSali-0.6.9
+          shasum -a 256 -c SHA256SUMS > "$root/baseline.log"
+          test "$(cat SOURCE_COMMIT.txt)" = cb3345368872f3c3baa0a5d4147c790c988905a2
+          /bin/bash scripts/bootstrap.sh prepare
+          echo "LEGACY610=$root" >> "$GITHUB_ENV"
+          .venv/bin/python -IB - <<'PY'
+          from pathlib import Path
+          from autosali.desktop import native_app
+          native_app(Path.cwd() / "macos", cache=True)
+          PY
+          git -C "$ROOT610" fetch -q --no-tags --depth=1 https://github.com/provestx/AutoSali.git "$GITHUB_SHA"
+          git -C "$ROOT610" show "FETCH_HEAD:verify_legacy_mac.py" > "$root/verify_legacy_mac.py"
+          echo "552b41e5f27e63f9041945e9dd81d640254e28febb3807220a8f48c2989fc972  $root/verify_legacy_mac.py" | shasum -a 256 -c -
+          .venv/bin/python -IB "$root/verify_legacy_mac.py" "$ROOT610/scripts/reopen069.py"
       - name: 等待正式标签并逐文件核对合入源码树与完整包
         shell: bash
         timeout-minutes: 18
@@ -56,7 +87,7 @@ jobs:
             sleep 10
           done
           git fetch -q --no-tags --depth=1 "$remote" refs/tags/v0.6.10:refs/tags/v0.6.10
-          test "$(git rev-parse 'v0.6.10^{tree}')" = 2834ecad7a1da4736af55d5602e8830535f8b8a8
+          test "$(git rev-parse 'v0.6.10^{tree}')" = 39c072c9e5bfa74e124ba9e3d6f86e5833b4fe79
           git update-ref HEAD "$(git rev-parse 'v0.6.10^{commit}')"
           git fetch -q --no-tags --depth=1 "$remote" refs/heads/release-files/0.6.10
           git show 'FETCH_HEAD:AutoSali-0.6.10.zip' > "$ROOT610/compare.zip"
@@ -73,22 +104,16 @@ jobs:
           umask 077
           ulimit -c 0
           test "$(uname -m)" = arm64
-          root="$(mktemp -d /private/tmp/as610.XXXXXXXX)"
+          root="$LEGACY610"
           cd "$root"
           export HOME="$root/home" CFFIXED_USER_HOME="$root/home" TMPDIR="$root/temp/"
           export CLANG_MODULE_CACHE_PATH="$root/modules" SWIFTPM_MODULECACHE_OVERRIDE="$root/modules"
-          export AUTOOKX_HOME="$root/state" AUTOSALI_HOME="$root/state" AUTOSALI_ENV=demo
+          export AUTOOKX_HOME="$HOME/.autosali" AUTOSALI_HOME="$HOME/.autosali" AUTOSALI_ENV=demo
           export NSUnbufferedIO=YES PYTHONDONTWRITEBYTECODE=1
-          mkdir -p "$HOME" "$TMPDIR" "$root/modules"
-          curl -q --fail -sSL --retry 3 --proto '=https' --proto-redir '=https' 'https://raw.githubusercontent.com/provestx/AutoSali/f6644f6821546418d49d0e2e51863b4d9bddc95b/AutoSali-0.6.9.zip' -o AutoSali-0.6.9.zip
           cp "$ROOT610/compare.zip" AutoSali-0.6.10.zip
-          echo '8d154cfaef34299b26b77274d4ee30893ebda77ff9e7cd46207dd2eaba6e83f4  AutoSali-0.6.9.zip' | shasum -a 256 -c -
           echo "$SHA610  AutoSali-0.6.10.zip" | shasum -a 256 -c -
-          unzip -q AutoSali-0.6.9.zip
+          unzip -q AutoSali-0.6.10.zip -d verified
           cd AutoSali-0.6.9
-          shasum -a 256 -c SHA256SUMS > "$root/baseline.log"
-          test "$(cat SOURCE_COMMIT.txt)" = cb3345368872f3c3baa0a5d4147c790c988905a2
-          /bin/bash scripts/bootstrap.sh prepare
           .venv/bin/python -IB - <<'PY'
           from autosali import local
           from autosali.settings import data_home
@@ -142,7 +167,8 @@ jobs:
           fi
           swiftc -parse-as-library -O -I "$bin" -I "$bin/Modules" "$root/ReleaseUpgrade.swift" "${objects[@]}" -o "$root/ReleaseUpgrade"
           cd ..
-          "$root/ReleaseUpgrade" "$PWD"
+          "$root/ReleaseUpgrade" "$PWD" --check
+          printf 'INSTALL\n' | /usr/bin/env -u AUTOSALI_HOME -u AUTOOKX_HOME /bin/bash "$root/verified/AutoSali-0.6.10/scripts/recover-window.sh" "$PWD"
           cd "$root"
           (cd AutoSali-0.6.10 && shasum -a 256 -c SHA256SUMS) > "$root/installed.log"
           python3 -IB - <<'PY'
