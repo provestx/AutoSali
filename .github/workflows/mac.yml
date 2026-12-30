@@ -75,7 +75,7 @@ jobs:
           PY
           git -C "$ROOT610" fetch -q --no-tags --depth=1 https://github.com/provestx/AutoSali.git "$GITHUB_SHA"
           git -C "$ROOT610" show "FETCH_HEAD:verify_legacy_mac.py" > "$root/verify_legacy_mac.py"
-          echo "552b41e5f27e63f9041945e9dd81d640254e28febb3807220a8f48c2989fc972  $root/verify_legacy_mac.py" | shasum -a 256 -c -
+          echo "0e55d9e0784e0d18bef1b0d156918c9e10711ca049faacb7e2376d31a2b3f5fd  $root/verify_legacy_mac.py" | shasum -a 256 -c -
           .venv/bin/python -IB "$root/verify_legacy_mac.py" "$ROOT610/candidate/AutoSali-0.6.10/scripts/reopen069.py"
       - name: 等待正式标签并逐文件核对合入源码树与完整包
         shell: bash

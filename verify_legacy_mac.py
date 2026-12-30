@@ -155,11 +155,15 @@ def control_child(home):
                 continue
             with peer:
                 peer.settimeout(6)
-                pid = peer.getsockopt(0, 2)  # Darwin LOCAL_PEERPID
                 with peer.makefile("rb") as stream:
                     raw = stream.readline(2048)
                 if not raw:
+                    # 存活探针只连接并关闭。Darwin 在对端关闭后查询 PID 会报 ENOTCONN。
+                    with (home / "events").open("a") as log:
+                        print("empty-probe", file=log)
                     continue
+                check(raw.endswith(b"\n"), "不完整的管理请求")
+                pid = peer.getsockopt(0, 2)  # Darwin LOCAL_PEERPID
                 req = json.loads(raw)
                 if (home / "synthetic-end").exists():
                     control.demo.view.update(state="ended")
@@ -340,10 +344,12 @@ def exercise(script, folder):
             and not (home / "synthetic-end").exists(),
             "原锁或控制服务被替换",
         )
+        probes = events().count("empty-probe")
         with socket.socket(socket.AF_UNIX) as client:
             client.settimeout(3)
             client.connect(str(home / "control.sock"))
             check(client.getsockopt(0, 2) == service, "原服务进程改变")
+        until(lambda: events().count("empty-probe") > probes, "原服务未处理只连接探针")
         count = reads(recovered)
         (home / "synthetic-end").touch()
         check(guard_process.wait(timeout=25) == 0, "合成结束后旧后台未正常退出")
@@ -370,6 +376,7 @@ def exercise(script, folder):
                     "reused": True,
                     "snapshotReads": count,
                     "stopRefusals": events().count(blocked),
+                    "emptyProbeHandled": True,
                     "idleExit": True,
                 }
             ),
