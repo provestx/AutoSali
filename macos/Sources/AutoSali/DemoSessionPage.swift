@@ -627,7 +627,7 @@
       guard let status else {
         return model.connected
           ? "未取得最新模拟盘状态。请刷新，并检查应用与后台版本。"
-          : "会话默认暂停。请连接本机后台以核实状态，断开窗口无法确认交易所的委托结果。"
+          : "会话状态未核实，后台可能仍在运行。关闭窗口不会代为平仓，请核对模拟专户。"
       }
       if status.source == .fixture { return "当前为离线测试数据，所有模拟盘操作已停用。" }
       if status.processing { return "本机后台正在核验，请等待结果，无需重复提交。" }

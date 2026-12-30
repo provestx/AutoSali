@@ -36,7 +36,7 @@
     func currentVersion(_ channel: Channel) -> String {
       channel == .software
         ? (info?.software ?? Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString")
-          as? String ?? "0.6.9") : (current?.manifest.version ?? "未安装")
+          as? String ?? "0.6.10") : (current?.manifest.version ?? "未安装")
     }
     func refresh() {
       #if !AUTOSALI_MAC_CHECK
@@ -239,7 +239,7 @@
       VStack(alignment: .leading, spacing: 16) {
         Group {
           if software { softwarePanel } else { modelPanel }
-        }.disabled(desk.busy)
+        }.disabled(desk.busy || (software && console.replacedWindow))
         if desk.lastChannel == channel {
           if let text = desk.progress {
             HStack {
@@ -273,6 +273,7 @@
         Alert(
           title: Text(item.title), message: Text(item.detail),
           primaryButton: .default(Text(confirmLabel)) {
+            guard !software || !console.replacedWindow else { return }
             var request = item.request
             request.confirmed = true
             desk.send(request)
@@ -317,12 +318,18 @@
               .buttonStyle(.borderedProminent).controlSize(.large)
           }
         }
+        if !console.connected && desk.info?.running == true {
+          Label("维护服务检测到后台进程，窗口尚未核实会话。请先重连并核对模拟专户。", systemImage: "exclamationmark.triangle")
+            .foregroundStyle(Style.amber)
+        }
         if unfinishedSession {
-          Label("本场尚未结案。请先在「持仓与收尾」核清余仓和委托，再停止后台或切换软件。", systemImage: "lock")
+          Label("关闭窗口后后台仍可能继续运行。请先在「持仓与收尾」核清余仓和委托，结束本场后再停止后台或切换软件。", systemImage: "lock")
             .foregroundStyle(Style.amber)
         }
         if pending {
-          Label("无需再次下载。请先结束模拟会话，等待研究和维护任务完成。", systemImage: "clock")
+          Label(desk.info?.canActivate == true
+            ? "无需再次下载。核实会话已结束、研究与维护任务已完成后，点「继续切换」。"
+            : "无需再次下载。请先核实会话已结束，待研究与维护完成后从已安装版本的原入口打开。", systemImage: "clock")
             .font(.callout).foregroundStyle(.secondary)
         } else if let offer = desk.offers[.software], let info = desk.info {
           if offer.canInstall(.software, on: info) {
@@ -665,7 +672,9 @@
         }
         Spacer()
         if desk.info?.running == true {
-          Button("停止后台…") { desk.prepare(.software, "stop") }.disabled(unfinishedSession)
+          Button("停止后台…") { desk.prepare(.software, "stop") }
+            .disabled(unfinishedSession)
+            .help("后台将复核是否仍有未结案场次。关闭窗口不会代为平仓。")
         }
         Button("回退软件…") { desk.prepare(.software, "revert") }
           .disabled(desk.info?.previousSoftware == nil || desk.info?.running == true)

@@ -53,20 +53,25 @@
     let desk = ReleaseDesk()
     private let archive = try? Snapshot.archived()
     // 一份回包只发布一次。同步时不让页面先看到新余额和旧会话的组合。
-    private struct BackendState {
-      var snapshot: Snapshot?
-      var demo = DemoSessionControls()
-      var connected = false
-    }
-    @Published private var backend = BackendState()
+    @Published private var backend = SnapshotConnection()
     private var monitor = OperationsLog.Monitor()
     init() {
-      backend.snapshot = archive
+      backend = SnapshotConnection(archive: archive)
       OperationsLog.note(.application, .launch, .observed,
         version: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String)
     }
     var snapshot: Snapshot? { backend.snapshot }
     var connected: Bool { backend.connected }
+    var connectionSummary: String { backend.summary }
+    var replacedWindow: Bool { backend.replacedWindow }
+    @Published var showConnectionHelp = false
+    var refreshSeconds: Int {
+      let status = demoStatus
+      let urgent = status?.processing == true || status?.pending == true
+        || status?.finishing == true || status?.recoveryChecks != nil
+      let visible = [Page.demoSession, .scanner, .safety].contains(page ?? .demoSession)
+      return backend.refreshSeconds(urgent: urgent, visible: visible || status?.canPause == true)
+    }
     var demo: DemoSessionControls {
       get { backend.demo }
       set { backend.demo = newValue }
@@ -168,15 +173,20 @@
       }
     }
 
-    private func receive(_ reply: Snapshot?) {
-      monitor.sample(reply)
-      var next = backend
-      if let reply { next.snapshot = reply }
-      next.connected = reply != nil
-      next.demo.receive(reply?.demo, at: reply?.at ?? 0)
+    private func publish(_ next: SnapshotConnection) {
+      monitor.sample(next.connected ? next.snapshot : nil)
+      if !next.connected && !connected && backend.issue == next.issue && pending == nil && demo.status == nil { return }
       var update = Transaction(animation: nil)
       update.disablesAnimations = true
-      withTransaction(update) { backend = next }
+      withTransaction(update) {
+        backend = next
+        if next.connected {
+          if showConnectionHelp { showConnectionHelp = false }
+        } else {
+          pending = nil
+          if notice == "已同步本机后台" { notice = nil }
+        }
+      }
     }
 
     func refresh(manual: Bool = false) async {
@@ -184,42 +194,50 @@
       guard refreshing != prior else { return }
       refreshing = prior
       defer { if refreshing == prior { refreshing = nil } }
+      let reply: Result<Snapshot, SnapshotIssue>
       do {
-        let reply = try await client.request(.snapshot)
-        guard prior == generation else { return }
-        guard let new = reply.data else { throw ClientError.mismatch }
-        let newAlert = new.alerts.contains { $0.at > lastAlert }
-        lastAlert = max(lastAlert, new.alerts.map(\.at).max() ?? 0)
-        receive(new)
-        if riskSession != new.demo?.sessionId {
-          riskSession = new.demo?.sessionId
-          sentNotices = [:]
+        reply = .success(try await client.liveSnapshot())
+      } catch {
+        reply = .failure(error as? SnapshotIssue ?? .unavailable)
+      }
+      guard prior == generation else { return }
+      let previouslyConnected = connected
+      var next = backend
+      switch reply {
+      case .success(let value): next.receive(value, at: now)
+      case .failure(let issue): next.disconnect(issue)
+      }
+      // 先撤销旧确认。通知服务即使一直无响应也不能阻塞下一次只读同步。
+      publish(next)
+      guard next.connected, let new = next.snapshot else {
+        if notifications && previouslyConnected {
+          let summary = next.summary
+          Task { if notifications && !connected { await notify(summary) } }
         }
+        return
+      }
+      if manual && notice == nil { notice = "已同步本机后台" }
+      let newAlert = new.alerts.contains { $0.at > lastAlert }
+      lastAlert = max(lastAlert, new.alerts.map(\.at).max() ?? 0)
+      if riskSession != new.demo?.sessionId {
+        riskSession = new.demo?.sessionId
+        sentNotices = [:]
+      }
+      if notifications {
         let current = new.demo?.riskNotices ?? [:]
-        if notifications {
-          let changes = Set(current.compactMap { key, note in sentNotices[key] == note ? nil : note })
-          sentNotices = current
+        let changes = Set(current.compactMap { key, note in sentNotices[key] == note ? nil : note })
+        sentNotices = current
+        guard !changes.isEmpty || newAlert else { return }
+        let session = riskSession
+        Task {
           for text in changes.sorted() {
-            guard prior == generation, notifications else { return }
+            guard prior == generation, notifications, riskSession == session else { return }
             await notify(text)
           }
-          if newAlert && prior == generation { await notify("收到新的运行告警，请查看运行日志。") }
-        }
-        guard prior == generation else { return }
-        if manual { notice = "已同步本机后台" }
-      } catch {
-        if prior != generation { return }
-        if notifications && connected { await notify("本机管理服务断开，请核查后台") }
-        if prior != generation { return }
-        if manual || connected {
-          if error is DecodingError || (error as? ClientError)?.errorDescription == ClientError.mismatch.errorDescription {
-            notice = "快照格式或来源未通过校验，请核对应用与后台版本。模拟盘操作已停用。"
-          } else {
-            notice = "后台响应未核实，已停用操作。请重试并自行核对模拟专户。"
+          if newAlert && prior == generation && notifications {
+            await notify("收到新的运行告警，请查看运行日志。")
           }
         }
-        if connected || demo.status != nil { receive(nil) } else { monitor.sample(nil) }
-        if pending != nil { pending = nil }
       }
     }
 
@@ -241,8 +259,9 @@
           notice = reason
           await refresh()
         } catch {
-          receive(nil)
-          pending = nil
+          var next = backend
+          next.disconnect(.unavailable)
+          publish(next)
           notice = "操作结果未核实。请刷新并核对日志，勿重复提交。"
         }
       }
@@ -330,7 +349,8 @@
           VStack(alignment: .leading, spacing: 9) {
             HStack {
               Circle().fill(model.connected ? Style.teal : Color.orange).frame(width: 8, height: 8)
-              Text(model.connected ? "本机后台已连接" : "离线快照").fontWeight(.medium)
+              Text(model.connected ? "本机后台已连接" : "仅供查看 · 自动重连中").fontWeight(.medium)
+                .help("关闭窗口不代表会话结束。有未结案场次时，后台将继续守护。请从原入口重新打开。")
               Spacer()
             }
             Label("仅虚拟资金 · 实盘禁用", systemImage: "lock.fill")
@@ -364,15 +384,17 @@
                 .font(.callout).foregroundStyle(Style.loss).padding(.horizontal, 24)
             }
             HStack {
-              Label("后台未连接 · 模拟盘操作已停用", systemImage: "externaldrive.badge.exclamationmark")
+              Label(model.connectionSummary, systemImage: "externaldrive.badge.exclamationmark")
                 .foregroundStyle(Style.amber)
               Spacer()
               Button("重试连接") { Task { await model.refresh(manual: true) } }
-              Button("连接说明") {
-                model.notice = "请从访达重新打开完整安装的 AutoSali。源码版可运行 start.command。旧版只读专户不能启动模拟交易。"
-              }
+              Button("连接说明") { model.showConnectionHelp.toggle() }
             }.font(.callout).padding(.horizontal, 24).padding(.vertical, 10)
               .background(Color.orange.opacity(0.10))
+            if model.showConnectionHelp {
+              Text("每次读取失败后等两秒再重试，不会重发交易指令。关窗不代表会话结束。请核对模拟专户，若持续失败请从原入口重新打开并核对软件版本。")
+                .font(.callout).foregroundStyle(.secondary).padding(.horizontal, 24)
+            }
           }
           ScrollViewReader { proxy in
             ScrollView {
@@ -450,11 +472,7 @@
         .task {
           while !Task.isCancelled {
             if !model.busy { await model.refresh() }
-            let state = model.demoStatus
-            let needsProof = state?.processing == true || state?.pending == true
-              || state?.finishing == true || state?.recoveryChecks != nil
-            let visible = [Page.demoSession, .scanner, .safety].contains(model.page ?? .demoSession)
-            let delay = needsProof ? 1 : (visible || state?.canPause == true ? 3 : 10)
+            let delay = model.refreshSeconds
             do { try await Task.sleep(for: .seconds(delay)) } catch { return }
           }
         }

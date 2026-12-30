@@ -7,7 +7,7 @@ import Foundation
 #endif
 
 public enum ClientError: LocalizedError {
-  case unavailable, mismatch, oversized
+  case unavailable, mismatch, oversized, timeout
   case rejected(String)
 
   public var errorDescription: String? {
@@ -15,6 +15,7 @@ public enum ClientError: LocalizedError {
     case .unavailable: return "后台未连接，请检查本机管理服务。"
     case .mismatch: return "环境、数据格式或参数不符，已阻止操作。"
     case .oversized: return "响应超过本机安全限制。"
+    case .timeout: return "等待本机后台响应超时。"
     case .rejected(let reason): return reason
     }
   }
@@ -71,6 +72,42 @@ public struct Client: Sendable {
     }.value
   }
 
+  /// 窗口重连只读取快照，绝不重放核验、启停或其他命令。
+  public func liveSnapshot() async throws -> Snapshot {
+    guard unambiguous else { throw SnapshotIssue.identity }
+    return try await Task.detached(priority: .userInitiated) {
+      try Self.readSnapshot { try self.exchange($0) }
+    }.value
+  }
+
+  static func readSnapshot(exchange: (Data) throws -> Data) throws -> Snapshot {
+    let data: Data
+    do {
+      data = try exchange(Request.snapshot.encode())
+    } catch ClientError.mismatch { throw SnapshotIssue.identity }
+      catch ClientError.oversized { throw SnapshotIssue.oversized }
+      catch ClientError.timeout { throw SnapshotIssue.timeout }
+      catch { throw SnapshotIssue.unavailable }
+    let reply: Reply
+    do {
+      reply = try JSONDecoder().decode(Reply.self, from: data)
+    } catch let error as DecodingError { throw SnapshotIssue.decoding(error) }
+      catch { throw SnapshotIssue.format }
+    guard reply.ok else {
+      if reply.message == SnapshotIssue.window.rawValue { throw SnapshotIssue.window }
+      throw SnapshotIssue.rejected
+    }
+    guard let snapshot = reply.data else { throw SnapshotIssue.format }
+    do {
+      return try snapshot.checked()
+    } catch {
+      // 只在失败分支定位拒绝来源。任何一项不符都不得接纳局部回包。
+      if let demo = snapshot.demo, (try? demo.checked()) == nil { throw SnapshotIssue.session }
+      do { try snapshot.validateObservations() } catch { throw SnapshotIssue.market }
+      throw SnapshotIssue.validation
+    }
+  }
+
   /// 只接受本机服务的受理结果。验证、启停结果随后从独立的 snapshot.demo 核对。
   public func demoSession(_ request: DemoSessionRequest, revision: String?) async throws {
     guard unambiguous else { throw ClientError.mismatch }
@@ -88,6 +125,7 @@ public struct Client: Sendable {
   }
 
   private func exchange(_ request: Data) throws -> Data {
+    let request = try WindowIdentity.authorize(request, directory: directory)
     let file = directory.appendingPathComponent("control.sock")
     for (url, kind) in [(directory, FileAttributeType.typeDirectory), (file, .typeSocket)] {
       let info = try FileManager.default.attributesOfItem(atPath: url.path)
@@ -151,9 +189,15 @@ public struct Client: Sendable {
     }
     var data = Data()
     var buffer = [UInt8](repeating: 0, count: 16384)
+    // SO_RCVTIMEO 仅约束单次 recv，分块回包不得一直占用窗口的同步任务。
+    let deadline = ContinuousClock.now.advanced(by: .seconds(5))
     while true {
+      guard ContinuousClock.now < deadline else { throw ClientError.timeout }
       let n = buffer.withUnsafeMutableBytes { recv(fd, $0.baseAddress, $0.count, 0) }
       if n < 0 && errno == EINTR { continue }
+      if n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == ETIMEDOUT) {
+        throw ClientError.timeout
+      }
       guard n > 0 else { throw ClientError.unavailable }
       data.append(contentsOf: buffer.prefix(n))
       guard data.count <= 4 * 1024 * 1024 else { throw ClientError.oversized }

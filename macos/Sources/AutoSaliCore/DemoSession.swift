@@ -1414,8 +1414,12 @@ public struct DemoSessionControls: Sendable {
     snapshotAt = ms
   }
 
+  static func isFresh(_ at: Int, at now: Int) -> Bool {
+    at > 0 && now >= at && now - at < 20_000
+  }
+
   public func current(at now: Int) -> DemoSessionStatus? {
-    guard snapshotAt > 0, now >= snapshotAt, now - snapshotAt < 20_000 else { return nil }
+    guard Self.isFresh(snapshotAt, at: now) else { return nil }
     return status
   }
 

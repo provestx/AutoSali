@@ -7,17 +7,11 @@
     NSTextField *detail;
     NSTimeInterval started;
     NSInteger elapsed;
-    BOOL shown;
-    BOOL reopenRequested;
+    NSTimer *progress;
 }
-- (void)start;
 @end
 
 @implementation Launcher
-- (NSRunningApplication *)manager {
-    return [[NSRunningApplication runningApplicationsWithBundleIdentifier:@"local.autosali.manager"] firstObject];
-}
-
 - (NSString *)logPath {
     return [NSHomeDirectory() stringByAppendingPathComponent:
         @"Library/Application Support/AutoSali/launch.log"];
@@ -45,7 +39,8 @@
         NSString *text = [[[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] autorelease];
         NSArray *phases = @[@"切换已核验版本", @"核对本机组件缓存", @"下载工具", @"工具摘要已核对",
             @"离线同步锁定依赖", @"联网补齐缺少的依赖", @"已核实本版运行环境", @"构建和签名 Mac 界面",
-            @"核对数据库和备份", @"等待本机管理服务就绪", @"打开管理窗口", @"管理窗口已显示"];
+            @"核对数据库和备份", @"等待本机管理服务就绪", @"等待原后台完成退出",
+            @"正在接回原管理窗口", @"打开管理窗口", @"管理窗口已显示"];
         for (NSString *line in [[text componentsSeparatedByString:@"\n"] reverseObjectEnumerator]) {
             NSScanner *scanner = [NSScanner scannerWithString:line];
             NSInteger received;
@@ -66,12 +61,14 @@
 
 - (void)failure:(int)status {
     [panel orderOut:nil];
-    NSString *message = @"请检查网络、可用空间及命令行开发工具。若旧版仍在运行，请先停止旧版后台。";
+    NSString *message = @"请检查启动记录、网络、可用空间和命令行开发工具。";
     if (status == 10) message = @"请先将 AutoSali 拖入“应用程序”，再从那里打开。";
     if (status == 11) message = @"首次启动需要 Apple 命令行开发工具。请完成系统提示的安装，再打开 AutoSali。";
     if (status == 13) message = @"安装文件校验失败，已停止启动。请保留数据，重新取得完整安装包。";
     if (status == 14) message = @"工具下载未完成，请检查网络后重新打开。已核实的组件可继续使用。";
     if (status == 15) message = @"锁定依赖未就绪，请核对网络、磁盘空间和启动记录，再重新打开。";
+    if (status == 16) message = @"本次启动与原后台的版本、账户模式或数据目录不匹配。请保留原后台，核对启动记录并从原安装入口打开。";
+    if (status == 17) message = @"原后台仍在守护，未能接回管理窗口。请稍后重新打开。若仍未显示，请查看启动记录。";
     NSAlert *alert = [[NSAlert alloc] init];
     [alert setMessageText:@"AutoSali 未能启动"];
     [alert setInformativeText:message];
@@ -87,55 +84,22 @@
 
 - (void)tick:(NSTimer *)timer {
     NSInteger seconds = (NSInteger)([[NSProcessInfo processInfo] systemUptime] - started);
-    if (!shown && elapsed != seconds) {
+    if (elapsed != seconds) {
         elapsed = seconds;
         [detail setStringValue:[NSString stringWithFormat:@"%@ · 已用 %ld 秒", [self phase], (long)elapsed]];
-    }
-    if (!shown && [self manager] && [[self phase] isEqualToString:@"管理窗口已显示"]) {
-        shown = YES;
-        [panel orderOut:nil];
-        [[self manager] activateWithOptions:NSApplicationActivateIgnoringOtherApps];
-    }
-    if (![task isRunning]) {
-        [timer invalidate];
-        int status = [task terminationStatus];
-        if (status != 0) [self failure:status];
-        else if (reopenRequested) [self start];
-        else [[NSApplication sharedApplication] terminate:nil];
     }
 }
 
 - (BOOL)applicationShouldHandleReopen:(NSApplication *)sender hasVisibleWindows:(BOOL)visible {
-    NSRunningApplication *running = [self manager];
-    if (running) [running activateWithOptions:NSApplicationActivateIgnoringOtherApps];
-    else if (!shown) [panel makeKeyAndOrderFront:nil];
-    else {
-        // 上次退出还在等待后台和数据库释放，保留这一次重新打开请求。
-        reopenRequested = YES;
-        [detail setStringValue:@"等待上一次后台退出…"];
-        [panel makeKeyAndOrderFront:nil];
-    }
+    // 这次请求仍在处理，重复双击只找回进度面板。实际窗口由核验过的入口定位。
+    if ([task isRunning]) [panel makeKeyAndOrderFront:nil];
     return NO;
 }
 
 - (void)applicationDidFinishLaunching:(NSNotification *)notification {
-    [self start];
-}
-
-- (void)start {
-    shown = NO;
     started = [[NSProcessInfo processInfo] systemUptime];
-    elapsed = 0;
-    reopenRequested = NO;
     NSApplication *app = [NSApplication sharedApplication];
-    NSRunningApplication *running = [self manager];
-    if (running) {
-        [running activateWithOptions:NSApplicationActivateIgnoringOtherApps];
-        [app terminate:nil];
-        return;
-    }
     NSBundle *bundle = [NSBundle mainBundle];
-    if (panel) [panel close];
     panel = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 430, 146)
         styleMask:NSWindowStyleMaskTitled backing:NSBackingStoreBuffered defer:NO];
     [panel setTitle:@"AutoSali"];
@@ -160,7 +124,6 @@
     [bar startAnimation:nil];
     [panel makeKeyAndOrderFront:nil];
     [app activateIgnoringOtherApps:YES];
-    [task release];
     task = [[NSTask alloc] init];
     [task setExecutableURL:[NSURL fileURLWithPath:@"/bin/bash"]];
     [task setArguments:@[
@@ -172,11 +135,22 @@
     [task setStandardInput:[NSFileHandle fileHandleWithNullDevice]];
     [task setStandardOutput:[NSFileHandle fileHandleWithNullDevice]];
     [task setStandardError:[NSFileHandle fileHandleWithNullDevice]];
+    // 仅本次脚本的退出状态代表结果。接回或新窗口回执到达后立即退出外壳，
+    // 不从共享日志推断窗口状态，也不在守护期间截留下一次访达请求。
+    [task setTerminationHandler:^(NSTask *finished) {
+        int status = [finished terminationReason] == NSTaskTerminationReasonExit
+            ? [finished terminationStatus] : 1;
+        [[NSOperationQueue mainQueue] addOperationWithBlock:^{
+            [progress invalidate];
+            if (status != 0) [self failure:status];
+            else [[NSApplication sharedApplication] terminate:nil];
+        }];
+    }];
     if (![task launchAndReturnError:NULL]) {
         [self failure:1];
         return;
     }
-    [NSTimer scheduledTimerWithTimeInterval:0.4 target:self selector:@selector(tick:)
+    progress = [NSTimer scheduledTimerWithTimeInterval:0.4 target:self selector:@selector(tick:)
         userInfo:nil repeats:YES];
 }
 @end
