@@ -197,7 +197,7 @@ def _release(source, release, deployment, download, options, *, pin=None):
     return offer, package
 
 
-def isolated(raw, offer, row=b"", *, mode="historical"):
+def isolated(raw, offer, row=b"", *, mode="historical", timeout=4.8):
     trusted(raw, offer["digest"])
     require(len(raw) == offer["bytes"] <= LIMIT and len(row) <= MAX_ROW)
     control = json.dumps(offer).encode() + b"\n"
@@ -215,10 +215,12 @@ def isolated(raw, offer, row=b"", *, mode="historical"):
             stderr=subprocess.DEVNULL,
             cwd="/",
             env={},
-            timeout=4.8 if mode == "batch" else 10,
+            timeout=min(4.8, timeout) if mode == "batch" else 10,
             check=False,
         )
     except subprocess.TimeoutExpired:
+        if mode == "batch":
+            raise Rejected("批次未在本格时间预算内完成，已停止推理") from None
         raise Rejected("历史包复算超时，已停止本次试算") from None
     require(
         result.returncode == 0

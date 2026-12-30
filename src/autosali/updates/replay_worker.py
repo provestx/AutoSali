@@ -31,15 +31,20 @@ def main():
     row = data.read(MAX_ROW + 1)
     require(len(row) <= MAX_ROW)
     if mode == "batch":
-        import time
+        from autosali.updates.replay_contract import batch_clock
 
         batch = decode(row)
         require(1 <= len(batch["items"]) <= 256)
+        clock = batch_clock(batch["clock"])
         report = {}
+        longest = 0
         for item in batch["items"]:
             name = item["request"]["primary"]["symbol"]
             require(name not in report)
-            if time.time_ns() // 1000000 >= item["request"]["target_start_ms"]:
+            before = clock.now()
+            remaining = item["request"]["target_start_ms"] - before - clock.anchor.uncertainty
+            # 留出序列化、进程回收和主机落账时间。来不及再算一个币也须交回已签发项。
+            if remaining <= 350 + longest:
                 break
             try:
                 report[name] = issue(
@@ -48,9 +53,11 @@ def main():
                     offer["digest"],
                     prefix_state=item["prefix"],
                     catalog=batch["catalog"],
+                    clock=clock,
                 )
             except (ValueError, ArithmeticError, TypeError, KeyError):
                 report[name] = None
+            longest = max(longest, clock.now() - before)
     elif mode in ("scheduled", "preview"):
         report = issue(docs, decode(row), offer["digest"], preview=mode == "preview")
     elif row:

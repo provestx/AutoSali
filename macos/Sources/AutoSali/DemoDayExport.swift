@@ -32,6 +32,10 @@
                 .environment(\.calendar, Calendar(identifier: .gregorian))
               Button("今天") { selection.day = Date() }
             }.disabled(selection.writing)
+            if let bounds = try? DemoResearch.dayBounds(selection.day) {
+              Text("北京时间 " + ShanghaiClock.event(bounds.start) + " 至 " + ShanghaiClock.event(bounds.end) + "（不含）")
+                .font(.caption.monospacedDigit())
+            }
             Text("文件含虚拟金额，不含账户身份或凭据。仅供研究复盘，请保存到本地非同步目录。")
               .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             if !selection.message.isEmpty {
@@ -70,7 +74,7 @@
             selection.message = "已保存 \(result.sessions) 个场次共 \(result.count) 条，含 \(result.fills) 笔成交和 \(result.labels) 条到期标签。截止北京时间 \(cutoff)，末行附清单和摘要。"
           }
         } catch {
-          selection.message = "未生成新文件。请核对本机后台、日期和记录完整性，并使用本地目录下的新文件名。"
+          selection.message = DemoResearch.failureMessage(error)
         }
       }
     }

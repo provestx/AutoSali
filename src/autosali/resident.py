@@ -9,7 +9,7 @@ from threading import Event, Lock, Thread
 
 import httpx
 
-from .demo_fifteen import issued_batch
+from .demo_fifteen import issue_groups
 from .demo_scan import _catalog, quotes, unambiguous
 from .demo_target_market import Market
 from .okx.demo import clock_error
@@ -62,7 +62,8 @@ class Observation:
         self.model = model
         self.market = Market(home)
         self.begin_guard = Lock()
-        self.done = self.quoted = None
+        self.done = None
+        self.issue_order = {}
         self.latest = None
 
     def step(self, public):
@@ -83,10 +84,7 @@ class Observation:
                 market.begin(public.features, prices, total, target, {}, None, observation=cap)
             if market.target != target:
                 return status
-        if target - 40000 <= at < target - 12000 and self.quoted != target:
-            fresh = quotes(public, public.products)
-            market.candidates = {s: fresh[s] for s in market.candidates if s in fresh}
-            self.quoted = target
+        # 匿名观察没有策略意图。已核实的候选不因交易报价暂缺而丢失模型预测。
         eligible = set(market.candidates)
         ready = market.ready.copy()
         count = len(eligible & ready.keys())
@@ -101,17 +99,14 @@ class Observation:
             self.done = target
             predictions = []
             names = sorted(
-                s
-                for s in eligible & ready.keys()
-                if target - 60000 <= market.candidates[s][2] < target
+                (eligible & ready.keys()) - market.failed.keys(),
+                key=lambda n: (self.issue_order.get(n, 0), n),
             )
-            for i in range(0, len(names), 192):
-                if public.server_ms() >= target:
-                    break
-                items = [ready[n] for n in names[i : i + 192]]
-                for p, received in issued_batch(
-                    self.model, items, market.catalog, public.server_ms, target
-                ):
+            for _, results, _ in issue_groups(
+                self.model, ready, names, market.catalog, public.server_ms, target, {}
+            ):
+                for p, received in results:
+                    self.issue_order[p.symbol] = target
                     predictions.append(
                         {
                             "instId": p.symbol,
@@ -123,7 +118,7 @@ class Observation:
                             "received": received,
                         }
                     )
-            self.latest = {"target": target, "count": len(predictions), "rows": predictions[:256]}
+            self.latest = {"target": target, "count": len(predictions), "rows": predictions}
         if self.done == target:
             status.update(phase="complete", latest=self.latest)
         return status
@@ -205,27 +200,26 @@ class Resident:
                 and re.fullmatch(r"[0-9a-f]{64}", selected["digest"])
             )
         subscribed = selected and cfg.get("followDeployment") is True
+        at = public.server_ms() if subscribed else None
         if not subscribed:
             self.subscribed = None
         elif cfg.get("nextDeployment"):
             try:
-                if renewal.activate(self.home, public.server_ms()):
+                if renewal.activate(self.home, at):
                     cfg = renewal.state(self.home)
                     selected = cfg["deployment"]
             except ERRORS:
                 cfg = renewal.state(self.home)
                 if not cfg.get("nextDeployment"):
                     self.refresh = 0
-        if subscribed and (
-            not cfg.get("nextDeployment") or cfg["nextDeployment"]["until"] <= now_ms()
-        ):
+        if subscribed and renewal.needs_refresh(selected, cfg.get("nextDeployment"), at):
             digest = selected["digest"]
             if (self.subscribed != digest or self.refresh < time.monotonic()) and not (
                 getattr(self, "updater", None) and self.updater.is_alive()
             ):
                 self.subscribed = digest
                 self.refresh = time.monotonic() + (
-                    900 if selected["until"] - now_ms() < 86400000 else 21600
+                    900 if selected["until"] - at < 86400000 else 21600
                 )
                 self.updater = Thread(
                     target=self._update, args=(selected,), daemon=True, name="autosali-model-check"

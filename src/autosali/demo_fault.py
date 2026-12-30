@@ -112,7 +112,9 @@ def details(exc, stage, at, previous=None, *, pending=False):
         "faultKind": kind,
         "faultEndpoint": route if route in ROUTES else "LOCAL",
         "faultHTTP": status if type(status) is int and 100 <= status <= 599 else None,
-        "faultCode": code if isinstance(code, str) and re.fullmatch("[0-9]{5}", code) else None,
+        "faultCode": code
+        if isinstance(code, str) and re.fullmatch("[0-9]{1,5}(?:_[0-9]{1,4})?", code)
+        else None,
         "faultCheck": check if isinstance(check, str) and check in CHECKS else None,
         "faultPending": bool(pending or getattr(exc, "unknown", False)),
     }
@@ -172,7 +174,9 @@ def export(row):
             out[k] = row[k]
     if type(row.get("faultHTTP")) is int and 100 <= row["faultHTTP"] <= 599:
         out["faultHTTP"] = row["faultHTTP"]
-    if isinstance(row.get("faultCode"), str) and re.fullmatch("[0-9]{5}", row["faultCode"]):
+    if isinstance(row.get("faultCode"), str) and re.fullmatch(
+        "[0-9]{1,5}(?:_[0-9]{1,4})?", row["faultCode"]
+    ):
         out["faultCode"] = row["faultCode"]
     if row["faultStage"] == "bills":
         for key, allowed in BILL_ENUMS.items():

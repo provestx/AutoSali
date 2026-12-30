@@ -21,7 +21,13 @@ if ! /usr/bin/xcrun --find swift >/dev/null 2>&1; then
   printf '请先安装 Xcode 命令行工具（xcode-select --install），再重新运行。\n' >&2
   exit 2
 fi
-if [[ -f SHA256SUMS ]]; then
+if [[ ! -d .git || -e SOURCE_COMMIT.txt || -e SHA256SUMS ]]; then
+  if [[ ! -s SHA256SUMS || -L SHA256SUMS || ! -s SOURCE_COMMIT.txt || -L SOURCE_COMMIT.txt ]] ||
+      ! grep -Eq '^[a-f0-9]{40}$' SOURCE_COMMIT.txt ||
+      ! grep -Eq '^[a-f0-9]{64}  SOURCE_COMMIT\.txt$' SHA256SUMS; then
+    printf '正式包缺少有效来源或校验清单。请核对发行页摘要，重新解压完整包。\n' >&2
+    exit 1
+  fi
   printf '正在核对本版文件…\n'
   shasum -a 256 -c SHA256SUMS >/dev/null || {
     printf '版本文件已变更或不完整。请重新解压到新目录。\n' >&2

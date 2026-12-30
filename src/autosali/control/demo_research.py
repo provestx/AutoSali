@@ -5,14 +5,17 @@ import json
 import re
 from decimal import Decimal, localcontext
 
+from autosali import demo_fifteen as fifteen
 from autosali import demo_results as results
 from autosali import demo_scan as market
 from autosali import demo_three as three
 from autosali import demo_three_strategy as exploration
+from autosali.abi.contracts import RISK
 from autosali.market import DAY, HOUR
 from autosali.okx.entry_checks import unsent
 from autosali.okx.wire import Rejected, check_symbol, number, objects
 from autosali.updates import unified
+from autosali.updates.research_replay import HEADS
 
 from . import demo_a13
 
@@ -39,7 +42,7 @@ def reason(row):
         isinstance(reason, str)
         and re.fullmatch(
             r"[\u4e00-\u9fff0-9 ，。、：；（）·%+./-]{1,120}",
-            re.sub(r"ProvMO|USDT|OKX|IOC|ATR|API|BTC|UTC|K", "", reason),
+            re.sub(r"ProvMO|USDT|OKX|IOC|ATR|API|BTC|ETH|UTC|K", "", reason),
         )
         and re.search(r"[\u4e00-\u9fff]", reason)
         and not re.search(
@@ -50,14 +53,20 @@ def reason(row):
     return "原因已隐藏，请核对会话状态"
 
 
-def totals(row):
+def totals(row, *, observed=False):
+    fields = (*results.TOTALS, *results.ESTIMATES, "unrealized") if observed else results.TOTALS
     return [
-        {"symbol": check_symbol(x["symbol"]), **{key: amount(x, key) for key in results.TOTALS}}
+        {"symbol": check_symbol(x["symbol"]), **{key: amount(x, key) for key in fields}}
         for x in objects(row["symbolTotals"])
     ]
 
 
-def positions(row):
+def positions(row, *, observed=False):
+    fields = (
+        (*results.MONEY, "exitImpactEstimate", "stressExitNet", "unrealized")
+        if observed
+        else results.MONEY
+    )
     if row.get("positions") is None:
         return None
     positions = {}
@@ -77,14 +86,14 @@ def positions(row):
             "realizedPnl": amount(item, "realizedPnl"),
             "fee": amount(item, "fee"),
             "fundingFee": amount(item, "fundingFee"),
-            **{k: amount(item, k) for k in results.MONEY if k in item},
+            **{k: amount(item, k) for k in fields if k in item},
             "updatedAt": time_ms(item.get("uTime")),
         }
     return list(positions.values())
 
 
 def model_name(model):
-    if model == three.MODEL:
+    if model in (three.MODEL, fifteen.MODEL):
         return model
     if model in ("fixture", "测试夹具"):
         return "测试夹具"
@@ -109,7 +118,7 @@ def digest(value):
 
 def rule_version(row):
     rule = row.get("ruleVersion")
-    if rule in exploration.NAMES.values():
+    if rule in exploration.NAMES.values() or rule == "900.v1":
         return rule
     if isinstance(rule, str) and re.fullmatch(
         r"(?:v|ProvMO[ -]?)?[0-9]{1,3}(?:\.[0-9]{1,3}){0,3}", rule
@@ -339,6 +348,262 @@ def _three(row, event, at, cutoff):
     )
 
 
+_INTENT_FIELDS = ("intentDigest", "intentRecordDigest", "intentLimit")
+_OPTIONS = ("reviewSha256", "notionalPercent", "fullBudget", "sizingSha256")
+
+
+def _fifteen_identity(row):
+    """只读原事件冻结的身份，不依赖今天安装的模型、策略或账户恢复点。"""
+    contract = row.get("experimentSha256")
+    if (
+        contract not in (fifteen.CONTRACT, fifteen.LEGACY)
+        or type(row.get("horizon_seconds")) is not int
+        or row["horizon_seconds"] != 900
+        or not digest(row.get("modelDigest"))
+        or "featureSha256" in row
+        or "requestedLimit" in row
+        or any(k.startswith("strategy") for k in row)
+        or row.get("predictionKind")
+        in ("three_minute", "three_minute_label", "three_minute_gap", "three_scan", "hourly_shadow")
+        or row.get("evaluation") is True
+    ):
+        raise Rejected("十五分钟契约与来源不符")
+    identity = {k: row[k] for k in ("experimentSha256", "horizon_seconds", "modelDigest")}
+    options = {k: row[k] for k in _OPTIONS if k in row}
+    if contract == fifteen.LEGACY:
+        if options or any(k in row for k in _INTENT_FIELDS):
+            raise Rejected("旧十五分钟记录不能附带策略授权")
+        return identity
+    if not (
+        digest(row.get("intentDigest"))
+        and digest(row.get("intentRecordDigest"))
+        and type(row.get("intentLimit")) is int
+        and 1 <= row["intentLimit"] <= 5
+        and type(options.get("notionalPercent", 0)) is int
+        and options == fifteen.options(options.get("reviewSha256"), exploration.target_of(options))
+    ):
+        raise Rejected("十五分钟意图或续持契约异常")
+    return {**identity, **{k: row[k] for k in _INTENT_FIELDS}}
+
+
+def forecast_origin(row):
+    """预测记录的 mode 是模型适用域。普通账户或成交事件不能沿用这项例外。"""
+    try:
+        _fifteen_identity(row)
+        name = check_symbol(row.get("instId"))
+    except Rejected:
+        return False
+    kind = row.get("predictionKind")
+    return (
+        row.get("kind") == "forecast"
+        and row.get("source") in ("local", "fixture")
+        and row.get("environment", "demo") == "demo"
+        and row.get("x-simulated-trading", "1") == "1"
+        and (row.get("dataSource") != "fixture" or row["source"] == "fixture")
+        and (
+            kind == "fifteen_minute_label"
+            and "mode" not in row
+            or kind in ("fifteen_minute", "strategy_intent")
+            and (kind != "strategy_intent" or "intentDigest" in row)
+            and row.get("mode") == ("native" if name == "BTC-USDT-SWAP" else "extrapolated")
+        )
+    )
+
+
+def forecast_decimal(row, key, limit=10000):
+    """旧预测用 str(Decimal) 保存小额收益、币价，允许有界科学计数。交易所金额仍走原校验。"""
+    value = row.get(key)
+    if type(value) not in (int, float, str) or not re.fullmatch(
+        r"-?[0-9]{1,32}(?:\.[0-9]{1,48})?(?:[Ee][+-]?[0-9]{1,3})?", str(value)
+    ):
+        raise Rejected("十五分钟数值异常")
+    value = Decimal(str(value))
+    if value.copy_abs() > limit or value.adjusted() < -324:
+        raise Rejected("十五分钟数值越界")
+    return value
+
+
+def _intent(row, event):
+    intent = row.get("intent")
+    if not isinstance(intent, dict):
+        raise Rejected("十五分钟意图缺失")
+    commit, review = time_ms(row.get("committedAt")), time_ms(row.get("reviewAt"))
+    target = event["targetStart"]
+    action, code = intent.get("action"), intent.get("reason")
+    size = intent.get("target_bps")
+    cost = forecast_decimal(row, "estimatedCostBps")
+    if not (
+        intent.get("strategy") == event["intentDigest"]
+        and intent.get("model") == event["modelDigest"]
+        and intent.get("symbol") == event["instId"]
+        and intent.get("target") == target
+        and intent.get("horizon") == 900
+        and intent.get("mode") == event["mode"]
+        and intent.get("risk") == RISK
+        and intent.get("review_at") == review
+        and commit
+        and event["generatedAt"] <= commit < target
+        and review
+        and target < review <= target + 24 * fifteen.STEP
+        and action in ("enter", "exit", "hold", "skip")
+        and code in ("accepted", "direction_or_cost", "tail_risk", "requires_vacancy")
+        and type(size) is int
+        and abs(size) <= 1000000
+        and bool(size) == (action in ("enter", "hold"))
+        and row.get("side") == ("long" if size > 0 else "short" if size < 0 else "flat")
+        and type(intent.get("stop_loss_bps")) is int
+        and 1 <= intent["stop_loss_bps"] <= 60
+        and type(intent.get("take_profit_bps")) is int
+        and 1 <= intent["take_profit_bps"] <= 120
+        and cost >= 0
+        and type(row.get("costCovered")) is bool
+    ):
+        raise Rejected("十五分钟意图与预测不符")
+    if "forecastKeySha256" in row:
+        key = f"{event['modelDigest']}/{event['instId']}/{target}/900"
+        if row["forecastKeySha256"] != hashlib.sha256(key.encode()).hexdigest():
+            raise Rejected("十五分钟意图索引不符")
+        event["forecastKeySha256"] = row["forecastKeySha256"]
+    event.update(
+        committedAt=commit,
+        reviewAt=review,
+        side=row["side"],
+        intentAction=action,
+        intentReason=code,
+        intentTargetBps=size,
+        intentStopLossBps=intent["stop_loss_bps"],
+        intentTakeProfitBps=intent["take_profit_bps"],
+        estimatedCostBps=format(cost, "f"),
+        costCovered=row["costCovered"],
+    )
+
+
+def _forecast(row, event, at):
+    start, end, ready = (time_ms(row.get(k)) for k in ("targetStart", "targetEnd", "availableAt"))
+    if not (
+        forecast_origin(row)
+        and start
+        and start % fifteen.STEP == 0
+        and end == start + fifteen.STEP
+        and ready
+        and ready <= at
+        and row.get("decisionId")
+    ):
+        raise Rejected("十五分钟预测来源或时间异常")
+    kind = row["predictionKind"]
+    event.update(
+        predictionKind=kind,
+        instId=row["instId"],
+        targetStart=start,
+        targetEnd=end,
+        availableAt=ready,
+        decisionId=stable_id("decision", row["decisionId"]),
+    )
+    if kind == "fifteen_minute_label":
+        realized = forecast_decimal(row, "actualBps", 10**12)
+        if ready < end or row.get("actualUp") is not (realized > 0):
+            raise Rejected("十五分钟标签时间或方向异常")
+        event.update(actualUp=row["actualUp"], actualBps=format(realized, "f"))
+        return
+    issued, valid = time_ms(row.get("issuedAt")), time_ms(row.get("validUntil"))
+    probability, score, mean, lo, mid, hi = (
+        forecast_decimal(row, k)
+        for k in (
+            "probabilityUp",
+            "decisionScore",
+            "expectedReturnBps",
+            "q05Bps",
+            "q50Bps",
+            "q95Bps",
+        )
+    )
+    reference = forecast_decimal(row, "referencePx", 10**32)
+    quality = "native-demo" if row["mode"] == "native" else "unvalidated-transfer"
+    if not (
+        row.get("model") == fifteen.MODEL
+        and digest(row.get("catalogDigest"))
+        and row.get("riskStatus") == quality
+        and row.get("inputEnd") == start - 60000
+        and row.get("observationFreeze") == start - 10000
+        and issued
+        and start - 5000 <= issued <= ready < start
+        and row.get("generatedAt") == ready
+        and valid
+        and start < valid <= end
+        and reference > 0
+        and 0 < probability < 1
+        and 0 < score < 1
+        and row.get("decisionUp") is (score >= Decimal(".5"))
+        and lo <= mid <= hi
+    ):
+        raise Rejected("十五分钟预测时钟、来源或数值异常")
+    event.update(
+        model=fifteen.MODEL,
+        generatedAt=ready,
+        issuedAt=issued,
+        validUntil=valid,
+        mode=row["mode"],
+        riskStatus=quality,
+        catalogDigest=row["catalogDigest"],
+        inputEnd=start - 60000,
+        observationFreeze=start - 10000,
+        decisionUp=row["decisionUp"],
+        decisionScore=format(score, "f"),
+        probabilityUp=format(probability, "f"),
+        expectedReturnBps=format(mean, "f"),
+        referencePx=format(reference, "f"),
+        q05Bps=format(lo, "f"),
+        q50Bps=format(mid, "f"),
+        q95Bps=format(hi, "f"),
+    )
+    build = row.get("modelBuild")
+    if isinstance(build, str) and re.fullmatch(r"\d{1,3}\.\d{1,3}\.\d{1,3}(?:-r\d{1,4})?", build):
+        event["modelBuild"] = build
+    for field in ("decisionSource", "meanSource", "quantileSources"):
+        values = row.get(field) if field == "quantileSources" else [row.get(field)]
+        if (
+            isinstance(values, list)
+            and 1 <= len(values) <= 3
+            and all(v in (*HEADS, "A", "B", "C", "D") for v in values)
+        ):
+            event[field] = ",".join(values)
+    if kind == "strategy_intent":
+        _intent(row, event)
+
+
+def _slot(row, event):
+    target = time_ms(row.get("targetStart"))
+    if not (
+        event.get("horizon_seconds") == 900
+        and event["kind"] == "risk"
+        and target
+        and target % fifteen.STEP == 0
+        and ("slotMissed" in row) != ("quoteMissing" in row)
+        and row.get("slotMissed", True) is True
+    ):
+        raise Rejected("十五分钟窗口记录异常")
+    event["targetStart"] = target
+    if "slotMissed" in row:
+        event["slotMissed"] = True
+    for key in (
+        "marketCount",
+        "frozenCount",
+        "quotedCount",
+        "issueLeftMs",
+        "inferredCount",
+        "quoteAttempts",
+        "referenceBlocked",
+        "pageFailures",
+        "referenceFailures",
+        "issueMs",
+        "quoteMissing",
+    ):
+        if key in row:
+            if type(row[key]) is not int or not 0 <= row[key] < 2**63:
+                raise Rejected("十五分钟窗口计数异常")
+            event[key] = row[key]
+
+
 def record(conn, key, at, row, cutoff, through=None):
     kind = row["kind"]
     symbol = check_symbol(row.get("instId")) if row.get("instId") else None
@@ -353,6 +618,32 @@ def record(conn, key, at, row, cutoff, through=None):
     from .. import demo_review
     from ..demo_experiment_risk import SIZE_REASONS, TARGETS
 
+    contract = row.get("experimentSha256")
+    is_fifteen = (
+        contract in (fifteen.CONTRACT, fifteen.LEGACY)
+        or row.get("horizon_seconds") == 900
+        or any(k in row for k in _INTENT_FIELDS)
+    )
+    if is_fifteen:
+        event.update(_fifteen_identity(row))
+    if kind == "forecast":
+        _forecast(row, event, at)
+    if "slotMissed" in row or "quoteMissing" in row:
+        _slot(row, event)
+    if is_fifteen and "labelMissing" in row:
+        target = time_ms(row.get("targetStart"))
+        if not (
+            kind == "risk"
+            and row["labelMissing"] is True
+            and symbol
+            and target
+            and target % fifteen.STEP == 0
+            and row.get("targetEnd") == target + fifteen.STEP
+        ):
+            raise Rejected("十五分钟标签缺失记录异常")
+        event.update(
+            labelMissing=True, instId=symbol, targetStart=target, targetEnd=row["targetEnd"]
+        )
     if "featureSha256" in row:
         if row["featureSha256"] != three.PUBLIC:
             raise Rejected("行情来源未核实")
@@ -361,10 +652,13 @@ def record(conn, key, at, row, cutoff, through=None):
             if row.get(field) is not None:
                 event[field] = amount(row, field, positive=True)
     if "reviewSha256" in row:
-        if row["reviewSha256"] not in exploration.REVIEWS:
+        if row["reviewSha256"] not in (fifteen.REVIEWS if is_fifteen else exploration.REVIEWS):
             raise Rejected("续持契约异常")
         event["reviewSha256"] = row["reviewSha256"]
-        if row["reviewSha256"] in exploration.COST_POLICIES and kind == "risk":
+        if (
+            row["reviewSha256"] in (*exploration.COST_POLICIES, fifteen.DYNAMIC, fifteen.STRICT)
+            and kind == "risk"
+        ):
             for field in (*demo_review.COST_FIELDS, *demo_review.REENTRY_FIELDS):
                 if field in row:
                     event[field] = amount(row, field)
@@ -378,16 +672,19 @@ def record(conn, key, at, row, cutoff, through=None):
         count = order_count(row.get("extensions"))
         if (
             kind != "risk"
-            or not event.get("reviewSha256")
+            or (not is_fifteen and not event.get("reviewSha256"))
+            or not isinstance(row["reviewCode"], str)
             or row["reviewCode"] not in demo_review.REASONS
-            or count is None
-            or count > demo_review.MAX_EXTENSIONS
+            or (
+                (not is_fifteen or "extensions" in row)
+                and (count is None or count > demo_review.MAX_EXTENSIONS)
+            )
         ):
             raise Rejected("续持记录未核实")
         event.update(
             instId=symbol,
             reviewCode=row["reviewCode"],
-            extensions=count,
+            **({"extensions": count} if count is not None else {}),
             reviewId=stable_id("decision", row.get("reviewId")),
             **{
                 k: time_ms(row.get(k))
@@ -719,9 +1016,11 @@ def record(conn, key, at, row, cutoff, through=None):
         if "portfolio" in row:
             book = row["portfolio"]
             legs = objects(book["items"])
+            allowed = event.get("intentLimit", 1) if is_fifteen else event.get("strategyLimit", 3)
             if (
-                len(legs) > event.get("strategyLimit", 3)
-                or book["limit"] != event.get("strategyLimit", 3)
+                len(legs) > allowed
+                or type(book.get("limit")) is not int
+                or book["limit"] != allowed
                 or type(book["verified"]) is not bool
             ):
                 raise Rejected("组合快照异常")

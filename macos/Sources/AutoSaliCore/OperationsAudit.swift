@@ -55,7 +55,7 @@ public final class OperationsAudit: @unchecked Sendable {
     var valid: Bool {
       RunDiagnostic.auditFields(stage, kind, endpoint, check)
         && (http.map { (100...599).contains($0) } ?? true)
-        && (code.map { $0.range(of: #"\A[0-9]{5}\z"#, options: .regularExpression) != nil } ?? true)
+        && (code.map { $0.range(of: #"\A[0-9]{1,5}(?:_[0-9]{1,4})?\z"#, options: .regularExpression) != nil } ?? true)
         && count > 0 && first > 0 && last >= first
         && [first, last, recovered, retryAt].compactMap { $0 }.allSatisfy { $0 > 0 && $0 < 253402300800000 }
     }
@@ -94,6 +94,12 @@ public final class OperationsAudit: @unchecked Sendable {
   private let queue = DispatchQueue(label: "local.autosali.operations", qos: .utility)
   private var lastRotation = ""
   private var failedWrites = 0
+  private var lastWritten: Int?
+  public func writeStatus() async -> (last: Int?, failures: Int) {
+    await withCheckedContinuation { reply in
+      queue.async { reply.resume(returning: (self.lastWritten, self.failedWrites)) }
+    }
+  }
   public init(root: URL?) { self.root = root }
 
   private static func version(_ raw: String?) -> String? {
@@ -127,6 +133,7 @@ public final class OperationsAudit: @unchecked Sendable {
         let handle = try self.openLog(url, appending: raw.count)
         defer { try? handle.close() }
         try handle.write(contentsOf: raw)
+        self.lastWritten = entry.at
       } catch { self.failedWrites += 1 }
     }
   }

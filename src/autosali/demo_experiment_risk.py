@@ -92,6 +92,12 @@ def _spec(reader, symbol, sized):
         if sized
         else {}
     )
+    if not sized:
+        # 最小张数也必须遵守两边已披露的交易所数量上限。
+        for row in (public, account):
+            for key in ("maxLmtSz", "maxMktSz", "maxStopSz", "maxTriggerSz"):
+                if key in row and number(row[key], positive=True) < product.minimum:
+                    raise Rejected(UNSAFE)
     return product, int(lever), mmr, fee, caps
 
 
@@ -133,7 +139,23 @@ def _levels(rows, sign, product, count):
     return levels
 
 
-def _quote(reader, product, direction, *, daily=False, depths=None):
+def _weighted_price(levels, quantity):
+    """用最终拟下张数按价优先吃单，最后一档只取需要的部分。"""
+    if quantity <= 0:
+        raise Rejected(STALE)
+    with localcontext() as context:
+        context.prec = 80
+        remaining, value = quantity, D(0)
+        for price, available in levels:
+            used = min(available, remaining)
+            value += used * price
+            remaining -= used
+            if not remaining:
+                return value / quantity
+    raise Rejected("入场限价内深度不足，禁止新增。")
+
+
+def _quote(reader, product, direction, *, daily=False, depths=None, ladder=None):
     # 仅经固定模拟适配器按单一 instId 请求。OKX books 正常可不回显 instId。
     symbol = product.symbol
     if not isinstance(direction, Side) or min(product.tick, product.lot, product.minimum) <= 0:
@@ -171,7 +193,10 @@ def _quote(reader, product, direction, *, daily=False, depths=None):
             depth = take[0][1]
         else:
             limit = _limit(edge, direction, product.tick)
-            depth = sum(q for px, q in take if direction * (px - limit) <= 0)
+            available = [(px, q) for px, q in take if direction * (px - limit) <= 0]
+            if ladder is not None:
+                ladder.extend(available)
+            depth = sum(q for _, q in available)
             # 反向侧用于检验当前退出流动性，不是成交承诺。保留原保护滑点
             # 预算，同时限制相对标记价的偏离，不用反侧第一档替代入场量。
             exit_depth = sum(
@@ -221,9 +246,9 @@ def proposal(
         raise Rejected(UNSAFE)
     direction = SIDES[side]
     product, leverage, mmr, fee, caps = _spec(reader, symbol, target_percent)
-    depths = {}
+    depths, ladder = {}, []
     mark, edge, quote, _, spread = _quote(
-        reader, product, direction, daily=reference is None, depths=depths
+        reader, product, direction, daily=reference is None, depths=depths, ladder=ladder
     )
     if reference is not None and not target_percent and min(depths.values()) < product.minimum:
         raise Rejected(STALE)
@@ -345,10 +370,17 @@ def proposal(
     if not product.minimum <= plan.quantity <= requested or plan.leverage != leverage:
         raise Rejected(UNSAFE)
     if reference is not None and sizing is not None:
+        vwap = _weighted_price(ladder, plan.quantity)
+        # 沿用首档偏离的保守下限。冲击仅作归因，不能在门槛里重复相加。
+        slip = max(abs(edge - mark), abs(vwap - mark)) * 10000 / mark
         sizing.update(
+            entryVwap=format(vwap, "f"),
+            entryQuoteAt=quote,
+            entryImpactBps=format(abs(vwap - edge) * 10000 / mark, ".10f"),
+            entryDriftBps=format((mark - reference) * 10000 / reference, ".10f"),
             entryFeeBps=format(fee * 10000, "f"),
             entrySpreadBps=format(spread, ".10f"),
-            entrySlipBps=format(abs(edge - mark) * 10000 / mark, ".10f"),
+            entrySlipBps=format(slip, ".10f"),
         )
     order = Order(
         uuid4().hex,

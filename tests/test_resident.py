@@ -283,3 +283,17 @@ def test_v5_release_discovery_and_pinned_body(monkeypatch, fault):
     else:
         with pytest.raises(Rejected):
             replay_package.discover(src, deployment=True)
+
+
+def test_gap_does_not_suppress_checks_or_replace_ready_successor(home, monkeypatch):
+    monkeypatch.setattr(renewal, "now", lambda: T - 900001)
+    gap = dict(NEW, first=T + 900000, until=T + 2700000, revision=6, digest=sha(b"gap"))
+    assert renewal.needs_refresh(OLD, gap, T - 900001)
+    assert not renewal.needs_refresh(OLD, NEW, T - 900001)
+    assert renewal.needs_refresh(OLD, NEW, T)
+    renewal.stage(home, object())
+    monkeypatch.setattr(
+        renewal, "discover", lambda *a, **k: (gap, b"gap" if k.get("download") else None)
+    )
+    renewal.stage(home, object())
+    assert renewal.state(home)["nextDeployment"] == NEW

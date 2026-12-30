@@ -17,13 +17,16 @@
             official ? "欧易官方模拟盘" : model.demoStatus?.source == .fixture ? "离线测试数据" : "模拟专户未核实",
             systemImage: official ? "checkmark.shield" : "info.circle"
           ).fontWeight(.semibold).foregroundStyle(official ? Style.teal : Style.violet)
-          Text(official ? "虚拟资金" : "委托已停用").foregroundStyle(.secondary)
+          Text(official ? "虚拟资金" : "执行状态待核实").foregroundStyle(.secondary)
           Divider().frame(height: 14)
           Text(model.demoStatus?.title ?? "会话待核实").fontWeight(.medium)
           Spacer(minLength: 0)
         }
         .overlay { WindowDragHandle().accessibilityHidden(true) }
         .help("拖动此处移动窗口")
+        if let status = model.demoStatus, !status.urgentSymbols.isEmpty {
+          Button("保护待核 · 查看") { model.page = .safety }.tint(Style.loss).buttonStyle(.borderedProminent)
+        }
         if model.page != .demoSession {
           if model.demoStatus?.canPause == true {
             Button("暂停会话") { model.pauseDemo() }.disabled(model.disabled)
@@ -42,12 +45,16 @@
     let scrollToTop: () -> Void
     @StateObject private var library = StrategyDesk()
     private var status: DemoSessionStatus? { model.demoStatus }
+    private var selectedDeployment: DemoDeployment.Package? {
+      desk.info?.deployment?.usable(at: model.now, offset: status?.serverOffsetMs ?? 0)
+    }
     private var configured: Bool { status?.configured == true }
     private var action: DemoSessionControls.Action {
       model.demo.mode.action
     }
     private var ready: Bool {
       if model.demo.mode == .fifteen && action == .three {
+        if selectedDeployment == nil || model.demo.deployment != selectedDeployment { return false }
         if status?.startedAt == nil && (library.busy || library.state?.choice?.digest != model.demo.nextStrategy?.digest) { return false }
         return !desk.busy && model.demo.allows(action, at: model.now, modelReady: model.modelReady)
       }
@@ -68,6 +75,7 @@
           StrategyButton(desk: library)
         }.id("session.top")
         session
+        if let status { DemoRiskBanner(status: status) }
         if status?.reviewRequired == true, status?.state != .ended {
           Label("新增已锁定。请复核原委托和余仓，空仓后重新确认。", systemImage: "lock.fill").foregroundStyle(Style.loss)
         }
@@ -101,8 +109,8 @@
       .onChange(of: status?.resident?.digest) { _, value in
         if value != desk.info?.deployment?.installed?.digest { desk.refresh() }
       }
-      .onChange(of: desk.info?.deployment?.usable(at: model.now)?.digest, initial: true) { _, digest in
-        model.demo.deploymentDigest = digest
+      .onChange(of: selectedDeployment, initial: true) { _, package in
+        model.demo.deployment = package
       }
       .onChange(of: library.expanded) { _, _ in scrollToTop() }
       .onChange(of: library.state?.token, initial: true) { _, _ in
@@ -130,7 +138,7 @@
     }
 
     private var canChooseMode: Bool {
-      status?.canPause != true && (status?.state != .finishing || status?.resumeExits == true)
+      status?.canPause != true && status?.state != .finishing && status?.resumeExits != true
     }
 
     private var setup: some View {
@@ -209,8 +217,15 @@
             Spacer(minLength: 0)
           }
           if model.demo.mode == .fifteen {
-            if let package = desk.info?.deployment?.usable(at: model.now) {
+            if let package = selectedDeployment {
               Text(package.build + " · " + package.coverage)
+              if let last = DemoDeployment.lastTarget(before: package.until) {
+                Text("模型最后目标 " + DemoSessionStatus.eventTime(last)).font(.caption.monospacedDigit())
+              }
+              if let plan = model.demo.nextStrategy, let next = DemoDeployment.nextTarget(at: model.now, offset: status?.serverOffsetMs ?? 0),
+                 !plan.rule.supports(900, at: next) {
+                Label("已选策略未覆盖下一个 900 秒目标，请核对时效和版本。", systemImage: "clock").foregroundStyle(Style.amber)
+              }
             } else if status?.resumeExits != true {
               Label("请在更新中心安装并选择有效的 15 分钟模型。", systemImage: "info.circle")
                 .foregroundStyle(Style.amber)
@@ -277,6 +292,11 @@
         }
         Panel("行情与持仓") {
           Label("启动即扫描 · 按整刻钟预测", systemImage: "clock")
+          if !(model.demo.rolling && model.demo.costAware && model.demo.strictCost) {
+            Label("未启用逐次严格成本筛选，首次入场的预计收益可能低于实际成本。", systemImage: "info.circle")
+              .foregroundStyle(Style.amber)
+          }
+          Text("席位限制同时持有的币数。空席才递补，合格原仓不会因别币排名高而被主动替换。多币可能同向亏损。")
           Text("逐币回读已确认的公开分钟线。缺数、已过截止或回执迟到时跳过，不补单。委托与保护仅限官方模拟专户。")
             .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
           Divider()
@@ -557,6 +577,12 @@
           Text(frozen.fingerprint).font(.caption.monospaced()).help(frozen.digest)
             .accessibilityIdentifier("strategy.runDigest")
         }
+        if let digest = status?.fifteenDigest {
+          Text("本场冻结模型 " + String(digest.prefix(12))).font(.caption.monospaced()).help(digest)
+          if let until = status?.fifteenUntil, let last = DemoDeployment.lastTarget(before: until) {
+            Text("模型最后目标 " + DemoSessionStatus.eventTime(last)).font(.caption.monospacedDigit())
+          }
+        }
         if let start = status?.startedAt {
           Text(
             "北京 " + DemoSessionStatus.beijingTime(start) + " 启动"
@@ -575,14 +601,14 @@
         } else if status?.permitsRecovery == true {
           Button(status?.finishing == true ? "复核并继续收尾…" : "复核并恢复原会话…") { prepare(.recover) }
             .buttonStyle(.borderedProminent).accessibilityIdentifier("demo.recover")
+        } else if let status, status.resumeExits == true {
+          ResumeExitButton(status: status)
         } else if status?.canPause == true {
           Button("暂停会话") { model.pauseDemo() }
             .buttonStyle(.borderedProminent).accessibilityIdentifier("demo.pause")
         } else {
           Button(
-            action == .three && status?.resumeExits == true
-              ? "纳管原场次余仓并收尾…"
-              : action == .experiment
+            action == .experiment
                 ? (resuming ? "继续模拟实验…" : "启动模拟实验…") : (resuming ? "继续…" : "启动…")
           ) {
             prepare(action)
@@ -590,7 +616,7 @@
           .buttonStyle(.borderedProminent).disabled(!ready).help(ready ? "核对本次运行范围" : guidance)
           .accessibilityIdentifier("demo.start")
         }
-        Button(status?.state == .finishing ? "收尾中" : "结束…") { prepare(.end) }
+        Button(status?.endLabel ?? "结束…") { prepare(.end) }
           .buttonStyle(.bordered).foregroundStyle(Style.loss).disabled(status?.canEnd != true)
           .accessibilityIdentifier("demo.end")
         Button("模拟盘观察") { model.page = .demoObserve }
@@ -606,7 +632,7 @@
       if status.source == .fixture { return "当前为离线测试数据，所有模拟盘操作已停用。" }
       if status.processing { return "本机后台正在核验，请等待结果，无需重复提交。" }
       if status.permitsRetirement {
-        return status.retireIssue ?? "账户已空，原只减仓请求仍查无回执。若本人已在欧易模拟盘手动平仓，可只读核对并结案。"
+        return status.retireIssue ?? "账户已空，原只减仓请求被拒或仍查无回执。若本人已在欧易模拟盘手动平仓，可只读核对并结案。"
       }
       if status.permitsRecovery {
         if status.fault?.faultCheck?.hasPrefix("algo_") == true {
@@ -615,8 +641,8 @@
         return status.finishing == true ? "只复核原仓与收尾条件，不能恢复新增。" : "保持本场策略和预算，重新核实前不提交。"
       }
       if status.recoveryChecks != nil { return "暂缓提交，正在按原编号只读复核，不重发委托。" }
+      if status.resumeExits == true { return status.finishSummary }
       if status.state == .finishing {
-        if status.resumeExits == true { return "执行已暂停。核实原专户后，选择原预测时效并确认恢复收尾。" }
         if status.finishImmediate == true && status.verified {
           return "停止新增，逐币核对原单、成交、保护和净仓。仅退出核实的原仓，所有待办核清后结束。"
         }
@@ -766,7 +792,7 @@
 
     private var version: String {
       if desk.busy { return "正在核对…" }
-      if model.demo.mode == .fifteen { return desk.info?.deployment?.usable(at: model.now)?.build ?? "未核实" }
+      if model.demo.mode == .fifteen { return selectedDeployment?.build ?? "未核实" }
       if desk.info?.unifiedReady == true { return "ProvMO 0.1" }
       if desk.info?.damaged == true || desk.info?.unifiedDamaged == true { return "校验未通过" }
       guard desk.info != nil else { return "未核实" }

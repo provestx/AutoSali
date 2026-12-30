@@ -30,6 +30,7 @@ public struct DemoObserveQuery: Encodable, Hashable, Sendable {
   {
     struct Envelope: Decodable {
       let ok: Bool
+      let message: String?
       let observation: DemoObservation?
     }
     guard sessionId.map(DemoObservation.validID) ?? true,
@@ -43,6 +44,7 @@ public struct DemoObserveQuery: Encodable, Hashable, Sendable {
       var body = try JSONEncoder().encode(self)
       body.append(10)
       let reply = try JSONDecoder().decode(Envelope.self, from: exchange(body))
+      if !reply.ok, export != nil { throw DemoResearch.Failure(reply: reply.message) }
       guard reply.ok, let result = reply.observation else { throw ClientError.unavailable }
       return try result.checked(for: self)
     }.value
@@ -109,7 +111,7 @@ public struct DemoObservation: Decodable, Sendable {
 
     public func matches(_ text: String) -> Bool {
       let term = text.trimmingCharacters(in: .whitespacesAndNewlines)
-      let values = [title, detail, symbol, orderId, tradeId].compactMap { $0 }
+      let values = [title, detail, symbol, decisionId, clientId, orderId, tradeId].compactMap { $0 }
       return term.isEmpty || values.contains { $0.localizedCaseInsensitiveContains(term) }
         || facts.contains { $0.value.localizedCaseInsensitiveContains(term) }
     }
@@ -118,7 +120,7 @@ public struct DemoObservation: Decodable, Sendable {
   public struct Position: Decodable, Identifiable, Sendable {
     public let symbol, net: String
     public let average, mark, upl: String?
-    public let currentNet, sessionNet, currentGross, exitEstimate: String?
+    public let currentNet, sessionNet, currentGross, exitEstimate, exitImpactEstimate, stressExitNet, unrealized: String?
     public let realizedPnl, fee, fundingFee: String?
     public let updatedAt: Int?
     public var id: String { symbol }
@@ -134,6 +136,7 @@ public struct DemoObservation: Decodable, Sendable {
     public var date: Date { Date(timeIntervalSince1970: Double(at) / 1000) }
   }
 
+  public let quarantinedSessions: Int?
   public let schema, at: Int
   public let mode: String
   public let sessions: [Session]
@@ -143,6 +146,7 @@ public struct DemoObservation: Decodable, Sendable {
   public struct CoinResult: Decodable, Sendable, Equatable, Identifiable {
     public let symbol: String
     public let sessionNet, grossRealized, actualFees, actualFunding, netRealized: String?
+    public let exitEstimate, exitImpactEstimate, stressExitNet, unrealized: String?
     public var id: String { symbol }
   }
   public let symbolTotals: [CoinResult]?
@@ -216,7 +220,7 @@ public struct DemoObservation: Decodable, Sendable {
       guard Set(totals.map(\.symbol)).count == totals.count else { throw ClientError.mismatch }
       for coin in totals {
         guard coin.symbol.range(of: #"\A[A-Z0-9]{1,40}-USDT-SWAP\z"#, options:.regularExpression) != nil,
-          [coin.sessionNet,coin.grossRealized,coin.actualFees,coin.actualFunding,coin.netRealized].allSatisfy(amount)
+          [coin.sessionNet,coin.grossRealized,coin.actualFees,coin.actualFunding,coin.netRealized,coin.exitEstimate,coin.exitImpactEstimate,coin.stressExitNet,coin.unrealized].allSatisfy(amount)
         else { throw ClientError.mismatch }
       }
     }
@@ -230,7 +234,7 @@ public struct DemoObservation: Decodable, Sendable {
       positionsAt.map({ $0 == curve.last?.at }) ?? true,
       Set((positions ?? []).map(\.symbol)).count == (positions ?? []).count,
       (positions ?? []).allSatisfy({
-        [$0.net, $0.average, $0.mark, $0.upl, $0.currentNet, $0.sessionNet, $0.currentGross, $0.exitEstimate, $0.realizedPnl, $0.fee, $0.fundingFee].allSatisfy(
+        [$0.net, $0.average, $0.mark, $0.upl, $0.currentNet, $0.sessionNet, $0.currentGross, $0.exitEstimate, $0.exitImpactEstimate, $0.stressExitNet, $0.unrealized, $0.realizedPnl, $0.fee, $0.fundingFee].allSatisfy(
           amount)
       }),
       zip(curve, curve.dropFirst()).allSatisfy({ $0.at < $1.at }),
@@ -276,7 +280,10 @@ extension DemoObservation {
   /// 只给图表坐标使用浮点数，读数保留账本十进制原文。缺测断线，有明确空仓快照才归零。
   public func series(_ measure: Measure, symbol: String? = nil) -> [Point] {
     var segment = 0
+    var last: Int?
     return curve.compactMap { sample in
+      if let last, sample.at - last >= 20_000 { segment += 1 }
+      last = sample.at
       let raw: String?
       switch measure {
       case .equity: raw = sample.equity

@@ -142,9 +142,9 @@
           }
           Spacer(minLength: 0)
           if desk.busy { ProgressView().controlSize(.small).accessibilityLabel("正在核验策略") }
-          Button("刷新") { desk.refresh() }.help("重新读取本机选择")
+          Button("刷新本机") { desk.refresh() }.help("重新读取本机选择")
             .accessibilityIdentifier("strategy.refresh")
-          Button("检查新策略") { desk.send(.check) }
+          Button("检查远端新策略") { desk.send(.check) }
             .buttonStyle(.borderedProminent).accessibilityIdentifier("strategy.check")
         }
         if !desk.notice.isEmpty {
@@ -164,14 +164,14 @@
               .foregroundStyle(Style.amber).fixedSize(horizontal: false, vertical: true)
           }
           HStack {
-            Label(items.first?.rule.intent == true ? "独立意图策略" : exits ? "分币止盈止损" : "五币组合", systemImage: "slider.horizontal.3")
+            Label(items.first?.rule.intent == true ? "独立意图策略" : exits ? "分币止盈止损" : "组合 · 最多五席", systemImage: "slider.horizontal.3")
               .font(.headline)
-            Text("按各档上限选择").foregroundStyle(.secondary)
+            Text("席位限制同时持有的币数").foregroundStyle(.secondary)
             Spacer()
             Text(state.choice.map { "下次已选 · " + $0.label } ?? "尚未选择").font(.callout.weight(.medium))
           }
           if items.isEmpty {
-            Label("本机暂无此版本。点击「检查新策略」核对签名目录后，再安装所需档位。", systemImage: "tray")
+            Label("本机暂无此版本。点击「检查远端新策略」核对签名目录后，再安装所需档位。", systemImage: "tray")
               .foregroundStyle(.secondary).quietGroup()
           } else {
             PairedColumns(minimum: 345, spacing: 12) {
@@ -228,7 +228,7 @@
         if row.rule.intent {
           Text(row.rule.thresholds).font(.callout)
           if let first = row.rule.validFromMs, let until = row.rule.validUntilMs {
-            Text("北京 " + DemoSessionStatus.beijingTime(first) + " 至 " + DemoSessionStatus.beijingTime(until))
+            Text("策略起点 " + DemoSessionStatus.eventTime(first) + " · 截止（不含）" + DemoSessionStatus.eventTime(until))
               .font(.caption).foregroundStyle(.secondary)
           }
         } else {

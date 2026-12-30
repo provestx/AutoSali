@@ -58,7 +58,7 @@ public enum DemoResearch {
     var dayStart, dayEndExclusive, through, sessionCount, duplicateFills, recordedCount: Int?
     var timeZone, scope, completeness: String?
     var cutoffUtcMs = 0
-    var threeMinuteMature: Int?
+    var threeMinuteMature, fifteenMinuteMature: Int?
     var counts: [String: Int] = [:]
     var blocks: [Block] = []
     var sha256: String?
@@ -76,8 +76,8 @@ public enum DemoResearch {
     return (Int(day.start.timeIntervalSince1970) * 1000, Int(day.end.timeIntervalSince1970) * 1000)
   }
 
-  private struct DayCheck {
-    let scopeID: String
+  private struct PageCheck {
+    var scopeID: String
     var events = Set<String>()
     var sessions = Set<String>()
     var duplicates = 0
@@ -127,13 +127,19 @@ public enum DemoResearch {
     func scalar(_ value: Any) -> Bool {
       value is NSNull || value is NSNumber || value is String
     }
+    let fifteen = event["horizon_seconds"] != nil
+    if fifteen {
+      guard validFifteen(event, kind: kind) else { return false }
+    } else if kind == "forecast" || event["model"] as? String == DemoSessionStatus.fifteenName
+      || event["experimentSha256"] as? String == DemoSessionStatus.fifteenContract
+      || event["experimentSha256"] as? String == legacyFifteenContract { return false }
     if let policy = event["featureSha256"], policy as? String != DemoSessionStatus.publicContract { return false }
     if let source = event["marketEnvironment"] as? String, source != "fixture" {
       let live = event["featureSha256"] != nil
       guard source == (live ? "okx_public" : "okx_demo"),
         event["dataSource"] as? String == (live ? "okx_anonymous_trade_candles_1m" : "okx_public_history_candles_1m") else { return false }
     }
-    if let policy = event["reviewSha256"], ![DemoSessionStatus.dynamicReview,DemoSessionStatus.trialReview,DemoSessionStatus.reviewContract,DemoSessionStatus.legacyReview].contains(policy as? String ?? "") { return false }
+    if !fifteen, let policy = event["reviewSha256"], ![DemoSessionStatus.dynamicReview,DemoSessionStatus.trialReview,DemoSessionStatus.reviewContract,DemoSessionStatus.legacyReview].contains(policy as? String ?? "") { return false }
     if let value = event["budgetState"] {
       let allowed = ["open","full","drift","symbol_drift","risk_cap","gross_cap","margin_cap","available"]
       guard kind == "account", allowed.contains(value as? String ?? "") else { return false }
@@ -141,8 +147,11 @@ public enum DemoResearch {
     if let code = event["reviewCode"] {
       let codes = ["renew","reverse","flat","input","stale","limit","risk","market","cost","depth","stop","strategy_profit","strategy_stop","finish","recovery",
         "manual","unknown_order","pending_order","position_set","open_orders","protection_count","seat_cap","leg_issue","position_size","entry_price","protection","risk_cap","gross_cap","margin_cap","available","risk_data"]
-      guard kind == "risk", event["reviewSha256"] != nil, codes.contains(code as? String ?? ""),
-        let count = event["extensions"] as? Int, (0...9).contains(count) else { return false }
+      guard kind == "risk", codes.contains(code as? String ?? ""),
+        fifteen || event["reviewSha256"] != nil else { return false }
+      if !fifteen || event["extensions"] != nil {
+        guard let count = event["extensions"] as? Int, (0...9).contains(count) else { return false }
+      }
     }
     if event["fullBudget"] != nil || event["sizingSha256"] as? String == DemoSessionStatus.cashContract {
       guard event["fullBudget"] as? Bool == true, event["notionalPercent"] as? Int == 0,
@@ -161,9 +170,9 @@ public enum DemoResearch {
     if hasExits {
       guard event["strategyLimit"] != nil, event["strategyLongProbBps"] != nil
       else { return false }
-    } else if event["strategyTakeProfitBps"] != nil || event["strategyStopLossBps"] != nil
+    } else if !fifteen && (event["strategyTakeProfitBps"] != nil || event["strategyStopLossBps"] != nil
       || event["experimentSha256"] as? String == DemoSessionStatus.exitContract
-      || ["strategy_profit", "strategy_stop"].contains(event["reviewCode"] as? String ?? "") {
+      || ["strategy_profit", "strategy_stop"].contains(event["reviewCode"] as? String ?? "")) {
       return false
     }
     if let limit = event["strategyLimit"] {
@@ -215,7 +224,7 @@ public enum DemoResearch {
         let diagnostic = try? JSONDecoder().decode(RunDiagnostic.self, from:raw), diagnostic.valid else { return false }
     }
     return event.allSatisfy { key, value in
-      guard fields.contains(key) else { return false }
+      guard fields.contains(key) || (fifteen && fifteenFields.contains(key)) else { return false }
       if key == "entryCheck" {
         guard kind == "order", event["state"] as? String == "rejected",
           let code = value as? String else { return false }
@@ -240,7 +249,7 @@ public enum DemoResearch {
       if key == "portfolioItems" {
         let allowed: Set<String> = ["instId","direction","covered","reducing","report","quantity","filled",
           "normalPx","backupPx","exitAt","reservedMargin","riskNormal","riskBackup","gross","margin","notional"]
-        guard kind == "account", let legs = value as? [[String: Any]], legs.count <= (event["strategyLimit"] as? Int ?? 3) else { return false }
+        guard kind == "account", let legs = value as? [[String: Any]], legs.count <= (event["strategyLimit"] as? Int ?? event["intentLimit"] as? Int ?? (fifteen ? 1 : 3)) else { return false }
         let planned = allowed.union(["plannedMargin", "plannedNotional", "leverage"])
         return legs.allSatisfy { leg in
           guard leg.values.allSatisfy(scalar) else { return false }
@@ -312,11 +321,11 @@ public enum DemoResearch {
 
   private static func block(
     _ page: Page, session: DemoObservation.Session?, manifest: inout Manifest,
-    day: inout DayCheck?
+    check: inout PageCheck
   )
     throws -> Data
   {
-    guard page.schema == manifest.schema, page.sessionId == (day?.scopeID ?? manifest.sessionId),
+    guard page.schema == manifest.schema, page.sessionId == check.scopeID,
       page.at == manifest.at, page.at > 0, !page.lines.isEmpty, page.lines.count <= 240,
       [page.sessionId, page.sha256].allSatisfy({
         $0.range(of: #"\A[0-9a-f]{64}\z"#, options: .regularExpression) != nil
@@ -333,19 +342,22 @@ public enum DemoResearch {
         reviewed(event, kind: kind),
         [
           "session", "decision", "order", "fill", "account", "risk", "error", "protection",
-          "market_label",
+          "market_label", "forecast",
         ].contains(kind)
       else { throw ClientError.mismatch }
-      if let start = page.dayStart {
-        guard let id = event["eventId"] as? String, [sid, id].allSatisfy({
-          $0.range(of: #"\A[0-9a-f]{64}\z"#, options: .regularExpression) != nil
-        }), day?.events.insert(id).inserted == true else { throw ClientError.mismatch }
+      guard sid.range(of: #"\A[0-9a-f]{64}\z"#, options: .regularExpression) != nil,
+        page.dayStart != nil || sid == page.sessionId else { throw ClientError.mismatch }
+      // 历史离线夹具可以没有事件号。正式会话和按日导出均需逐页排重。
+      if session?.source != .fixture || event["eventId"] != nil {
+        guard let id = event["eventId"] as? String,
+          id.range(of: #"\A[0-9a-f]{64}\z"#, options: .regularExpression) != nil,
+          check.events.insert(id).inserted else { throw Failure.cursor }
         if kind != "market_label" {
-          guard let at = event["recordedAt"] as? Int, (start...page.at).contains(at)
-          else { throw ClientError.mismatch }
+          guard let at = event["recordedAt"] as? Int, at >= (page.dayStart ?? 1), at <= page.at
+          else { throw Failure.cursor }
         }
-        day?.sessions.insert(sid)
-      } else if sid != page.sessionId { throw ClientError.mismatch }
+      }
+      check.sessions.insert(sid)
       if session?.source == .fixture {
         guard source == "fixture" else { throw ClientError.mismatch }
       } else if kind == "market_label" {
@@ -359,7 +371,12 @@ public enum DemoResearch {
           throw ClientError.mismatch
         }
       }
-      if event["model"] as? String == DemoSessionStatus.threeName {
+      if event["horizon_seconds"] as? Int == 900 {
+        manifest.labelRule = "close[t+900s] > close[t]"
+        if event["predictionKind"] as? String == "fifteen_minute_label" {
+          manifest.fifteenMinuteMature = (manifest.fifteenMinuteMature ?? 0) + 1
+        }
+      } else if event["model"] as? String == DemoSessionStatus.threeName {
         manifest.labelRule = "close[t+180s] > close[t]"
       }
       if event["predictionKind"] as? String == "three_minute_label", event["labelStatus"] as? String == "mature" {
@@ -402,30 +419,34 @@ public enum DemoResearch {
       throw ClientError.mismatch
     }
     #if os(macOS)
-      let attributes = try folder.resourceValues(forKeys: [.volumeIsLocalKey, .isUbiquitousItemKey])
-      guard attributes.volumeIsLocal == true, attributes.isUbiquitousItem != true else {
-        throw ClientError.mismatch
-      }
+      guard let attributes = try? folder.resourceValues(forKeys: [.volumeIsLocalKey, .isUbiquitousItemKey]),
+        attributes.volumeIsLocal == true, attributes.isUbiquitousItem != true
+      else { throw Failure.localFolder }
     #endif
+    if FileManager.default.fileExists(atPath: file.path) { throw Failure.exists }
     let temp = folder.appendingPathComponent(".autosali-" + UUID().uuidString)
     let fd = open(temp.path, O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW, mode_t(0o600))
-    guard fd >= 0 else { throw ClientError.unavailable }
+    guard fd >= 0 else { throw Failure.write }
     let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
-    defer { _ = unlink(temp.path) }
+    var closed = false
+    defer {
+      if !closed { try? handle.close() }
+      _ = unlink(temp.path)
+    }
 
     var cursor = Cursor()
     let source = session?.source.rawValue ?? "local_and_okx_demo"
     var result = Manifest(sessionId: nil, source: source, at: 0)
-    var check: DayCheck?
+    var check = PageCheck(scopeID: "")
     #if os(macOS)
       var sha = SHA256()
     #endif
     while true {
       try Task.checkCancellation()
       let query = DemoObserveQuery(sessionId: session?.id, export: cursor, dayStart: day?.start)
-      let data = try await load(query)
+      let data = try await load(query).checked(for: query)
+      try Task.checkCancellation()
       if let day, cursor.through == nil, data.export == nil {
-        _ = try data.checked(for: query)
         return Summary(count: 0, labels: 0, fills: 0, cutoff: min(data.at, day.end - 1), sessions: 0)
       }
       guard data.sessionId == session?.id, data.session?.source == session?.source,
@@ -433,32 +454,37 @@ public enum DemoResearch {
         page.dayStart == day?.start, page.dayEnd == day?.end,
         cursor.through == nil || page.through == cursor.through,
         page.before.map({ $0 > 0 && $0 <= page.through && $0 < (cursor.before ?? Int.max) }) ?? true
-      else { throw ClientError.mismatch }
+      else { throw Failure.cursor }
       if cursor.through == nil {
+        check.scopeID = page.sessionId
         result = Manifest(sessionId: day == nil ? page.sessionId : nil, source: source, at: page.at)
-        if let day {
-          guard let total = page.recordedCount, total > 0 else { throw ClientError.mismatch }
-          check = DayCheck(scopeID: page.sessionId)
+        result.through = page.through
+        if let total = page.recordedCount {
+          guard total > 0 else { throw Failure.cursor }
           result.recordedCount = total
+        }
+        if let day {
+          guard page.recordedCount != nil else { throw Failure.cursor }
           result.dayStart = day.start
           result.dayEndExclusive = day.end
           result.timeZone = "Asia/Shanghai"
           result.scope = "recordedAt_local_and_okx_demo"
-          result.through = page.through
         }
+      } else if page.recordedCount != nil && page.recordedCount != result.recordedCount {
+        throw Failure.cursor
       }
       if let day {
         guard day.start <= page.at, page.at < day.end,
           let copies = page.duplicates, (0...Int.max / 2).contains(copies),
-          let previous = check?.duplicates, previous <= Int.max - copies
+          check.duplicates <= Int.max - copies
         else { throw ClientError.mismatch }
-        check?.duplicates += copies
+        check.duplicates += copies
       }
-      let bytes = try block(page, session: session, manifest: &result, day: &check)
+      let bytes = try block(page, session: session, manifest: &result, check: &check)
       #if os(macOS)
         sha.update(data: bytes)
       #endif
-      try handle.write(contentsOf: bytes)
+      do { try handle.write(contentsOf: bytes) } catch { throw Failure.write }
       if page.before == nil { break }
       cursor = Cursor(page)
     }
@@ -466,26 +492,35 @@ public enum DemoResearch {
       result.sha256 = sha.finalize().map { String(format: "%02x", $0) }.joined()
     #endif
     result.cutoffUtcMs = result.at
-    if let day, let check {
+    if let total = result.recordedCount {
       let rows = check.events.count - (result.counts["market_label"] ?? 0)
-      guard let total = result.recordedCount, rows > 0, total - rows == check.duplicates
-      else { throw ClientError.mismatch }
+      guard rows > 0, total - rows == check.duplicates else { throw Failure.cursor }
+    }
+    if let day {
       result.sessionCount = check.sessions.count
       result.duplicateFills = check.duplicates
-      result.labelRule = "per event: 24h or 180s"
+      result.labelRule = "per event: 24h, 180s or 900s"
       result.completeness = result.at == day.end - 1 ? "recorded_day_only" : "recorded_to_cutoff"
     }
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-    try handle.write(contentsOf: encoder.encode(result) + Data([10]))
-    try handle.synchronize()
-    try handle.close()
+    do {
+      try handle.write(contentsOf: encoder.encode(result) + Data([10]))
+      try handle.synchronize()
+      try handle.close()
+      closed = true
+    } catch { throw Failure.write }
     try Task.checkCancellation()
     // 文件名冲突或通信中断均保留已有文件，不留下不完整的正式导出。
-    guard link(temp.path, file.path) == 0 else { throw ClientError.unavailable }
+    #if os(macOS)
+      let status = renamex_np(temp.path, file.path, UInt32(RENAME_EXCL))
+    #else
+      let status = link(temp.path, file.path)
+    #endif
+    if status != 0 { throw errno == EEXIST ? Failure.exists : Failure.write }
     return Summary(
       count: result.counts.values.reduce(0, +),
-      labels: (result.counts["market_label"] ?? 0) + (result.threeMinuteMature ?? 0), fills: result.counts["fill"] ?? 0, cutoff: result.cutoffUtcMs,
+      labels: (result.counts["market_label"] ?? 0) + (result.threeMinuteMature ?? 0) + (result.fifteenMinuteMature ?? 0), fills: result.counts["fill"] ?? 0, cutoff: result.cutoffUtcMs,
       sessions: result.sessionCount ?? 1)
   }
 }

@@ -1,5 +1,6 @@
 """单个逐仓净持仓的模拟委托。输入是独立意图，不读取模型、密钥或历史演练账本。"""
 
+import time
 from dataclasses import dataclass, field
 from decimal import Decimal
 from uuid import uuid4
@@ -30,8 +31,11 @@ class Account:
     stops: list[dict] = field(repr=False)
     assets: dict | None = field(default=None, repr=False)
 
+    read_span_ms: int | None = None
+
     @classmethod
     def read(cls, api, clock, source):
+        started = time.monotonic_ns()
         balances = getattr(api, "balance_overview", api.balance)()
         rows = objects(api.positions())
         orders = objects(api.open_orders())
@@ -48,7 +52,14 @@ class Account:
                 if symbol in actual:
                     raise Rejected("同一合约出现多条净持仓")
                 actual[symbol] = held
-        return cls(funds(balances, now), actual, orders, stops, balances.get("assetOverview"))
+        return cls(
+            funds(balances, now),
+            actual,
+            orders,
+            stops,
+            balances.get("assetOverview"),
+            (time.monotonic_ns() - started) // 1_000_000,
+        )
 
     def view(self) -> dict:
         # 这些是当前持仓期间的交易所累计值，不与逐笔费用重复相加。平仓后不能推测为零。
@@ -63,6 +74,7 @@ class Account:
             "equity": amount(self.balance.equity),
             "available": amount(self.balance.available),
             "balanceAt": self.balance.updated_ms,
+            "accountReadMs": self.read_span_ms,
             "upl": amount(sum((p.unrealized for p in self.positions.values()), ZERO)),
             "positions": [
                 {

@@ -232,7 +232,7 @@ public struct HistoricalPackage: Decodable, Sendable {
 }
 
 public struct DemoDeployment: Decodable, Sendable {
-  public struct Package: Decodable, Sendable {
+  public struct Package: Decodable, Sendable, Equatable {
     public let version, commit, digest, build: String
     public let schema: String?
     public var coverage: String {
@@ -245,7 +245,7 @@ public struct DemoDeployment: Decodable, Sendable {
     public let first, until, revision: Int
     public let prerelease: Bool
     public var valid: Bool {
-      revision >= 2 && first < until && first % 900000 == 0 && until % 900000 == 0
+      revision >= 2 && first > 0 && first < until && until < 253_402_300_800_000 && first % 900000 == 0 && until % 900000 == 0
         && digest.range(of: #"\A[a-f0-9]{64}\z"#, options: .regularExpression) != nil
         && commit.range(of: #"\A[a-f0-9]{40}\z"#, options: .regularExpression) != nil
     }
@@ -275,12 +275,10 @@ public struct DemoDeployment: Decodable, Sendable {
     request.digest = installed.digest
     return request
   }
-  public func usable(at now: Int) -> Package? {
+  public func usable(at now: Int, offset: Int = 0) -> Package? {
     guard let installed, installed.valid, expired != true, damaged != true,
-      now > 0, now < installed.until - 900_000 else { return nil }
-    var next = now - now % 900000 + 900000
-    if next % 86400000 > 84600000 { next += 900000 }
-    guard next >= installed.first && next < installed.until else { return nil }
+      let next = Self.nextTarget(at: now, offset: offset),
+      installed.first <= next, next < installed.until else { return nil }
     return installed
   }
   public var installation: UpdateRequest? {

@@ -67,8 +67,13 @@ async def socket(pg_db, tmp_path, monkeypatch, managed=True, keys=None):
         yield request
     finally:
         if managed and not service.done():
-            assert (await request(op="stopLocal", confirmed=True))["ok"]
-            await asyncio.wait_for(service, 4)
+            stop = await request(op="stopLocal", confirmed=True)
+            if stop["ok"]:
+                await asyncio.wait_for(service, 4)
+            else:
+                assert "后台继续守护" in stop["message"]
+                service.cancel()
+                await asyncio.gather(service, return_exceptions=True)
         else:
             service.cancel()
             await asyncio.gather(service, return_exceptions=True)
@@ -176,7 +181,12 @@ async def test_gui_ordinary_account_auto_uid(pg_db, monkeypatch, tmp_path, excha
         assert (await request(**(body | {"revision": bad["revision"]})))["ok"]
         view = await settled(request)
         assert view["verified"] and view["state"] == "paused" and not view["orderAccess"]
-        assert view["account"]["available"] == "8400" and "uid" not in str(view).lower()
+        assert view["account"]["available"] == "8400"
+        assert view["accountReadMs"] >= 0
+        assert "后台继续守护" in (await request(op="stopLocal", confirmed=True))["message"]
+        assert (
+            await request(op="stopForUpdate", confirmed=True, version=server.version("autosali"))
+        )["blocked"] == "session" and "uid" not in str(view).lower()
         assert demo.demo_vault.load() == KEYS and not exchange.posts
 
 

@@ -410,6 +410,27 @@ class Manager:
             return f"已安装 {release}。退出后从“应用程序”重新打开 AutoSali 即可。原版本仍保留。"
         return f"已安装 {release}。停止后台后从新目录打开 start.command。原版本仍保留。"
 
+    def _check_rollback(self, db, target_version):
+        from autosali.control.demo import _pending
+
+        require(_pending(db) is None, "模拟账户仍有未决检查点，请先用原版本核清回执和余仓")
+        for key in ("deployment", "nextDeployment"):
+            offer = self.state.get(key)
+            if not offer:
+                continue
+            schema = offer.get("schema") if isinstance(offer, dict) else None
+            match = re.fullmatch(r"provmo\.simulation\.bcd\.index\.v([2-5])", schema or "")
+            require(match, "无法核实旧版对当前部署的支持")
+            floor = "0.6.8" if match[1] == "5" else "0.6.5"
+            require(
+                version(target_version) >= version(floor),
+                "旧版不支持已选部署，请先在模型页确认回退兼容的部署",
+            )
+        require(
+            not self.state.get("followDeployment") or version(target_version) >= version("0.6.8"),
+            "旧版不支持权重接续，请先关闭自动接续",
+        )
+
     def revert_app(self):
         target = self.state.get("previousSoftware")
         require(target, "没有已验证的上一版本")
@@ -428,6 +449,7 @@ class Manager:
         with local_database(self.home, stopped=True) as dsn:
             with psycopg.connect(dsn) as db:
                 select_path(db)
+                self._check_rollback(db, target_version)
                 require(not old or db.info.dbname == OLD_DB, "全新安装不能切换到旧数据库")
                 require(
                     dict(db.execute("SELECT name,digest FROM revisions")) == sql_hashes(),
@@ -537,7 +559,10 @@ class Manager:
                 client.sendall(b'{"op":"stopLocal","confirmed":true}\n')
                 with client.makefile("rb") as reader:
                     answer = decode(reader.readline(4096))
-                require(answer.get("ok") is True, "暂不能停止，请核对研究任务和本机后台")
+                require(
+                    answer.get("ok") is True,
+                    "暂不能停止，请先核实模拟会话已结束、无未决委托及研究任务",
+                )
             for _ in range(180):
                 if (
                     not (self.home / "pg16/postmaster.pid").exists()

@@ -36,7 +36,7 @@
     func currentVersion(_ channel: Channel) -> String {
       channel == .software
         ? (info?.software ?? Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString")
-          as? String ?? "0.6.8") : (current?.manifest.version ?? "未安装")
+          as? String ?? "0.6.9") : (current?.manifest.version ?? "未安装")
     }
     func refresh() {
       #if !AUTOSALI_MAC_CHECK
@@ -115,7 +115,7 @@
         detail = "安装包已就绪，无需重复下载。核实后台空闲后会自动重新打开。"
       case "stop":
         title = "停止本机后台"
-        detail = "关闭本机管理、公开行情、守护和数据库服务。应用仍保留，更新中心可以继续使用。"
+        detail = "关闭本机管理、公开行情、守护和数据库服务。本机保护也将停止。有活动场次时须先完成收尾并核清未决委托。"
       default:
         title = "备份本机数据库"
         detail = "保存到私有备份目录并核对账本。备份不含钥匙串或历史日包。"
@@ -283,6 +283,11 @@
       }
     }
 
+    private var unfinishedSession: Bool {
+      guard let status = console.demoStatus, status.source == .official, status.state != .ended else { return false }
+      return status.startedAt != nil || status.unresolved || status.finishing == true
+    }
+
     private var softwarePanel: some View {
       Panel("软件更新", "自动备份并保留原版。新版就绪后，窗口会自动切换。") {
         HStack(spacing: 14) {
@@ -311,6 +316,10 @@
             Button("检查版本") { desk.send(UpdateRequest(op: "check", channel: .software)) }
               .buttonStyle(.borderedProminent).controlSize(.large)
           }
+        }
+        if unfinishedSession {
+          Label("本场尚未结案。请先在「持仓与收尾」核清余仓和委托，再停止后台或切换软件。", systemImage: "lock")
+            .foregroundStyle(Style.amber)
         }
         if pending {
           Label("无需再次下载。请先结束模拟会话，等待研究和维护任务完成。", systemImage: "clock")
@@ -410,7 +419,7 @@
 
     private func deploymentWindow(_ item: DemoDeployment.Package) -> String {
       let start = DemoSessionStatus.beijingTime(item.first)
-      let last = item.until - (item.until % 86_400_000 == 0 ? 1_800_000 : 900_000)
+      let last = DemoDeployment.lastTarget(before: item.until) ?? 0
       let end = DemoSessionStatus.beijingTime(last)
       let prefix = item.prerelease ? "预发布 · " : ""
       return "\(prefix)\(item.build) · 北京 \(start) 至 \(end)（最后起点）"
@@ -463,8 +472,19 @@
             Text(data.message).foregroundStyle(Style.teal)
             if let count = data.eligible { Text("历史 \(data.warm ?? 0)/\(count)").monospacedDigit() }
           }
-          if let current { Text("有效至 " + DemoSessionStatus.beijingTime(current.until) + " 北京").foregroundStyle(.secondary) }
+          if let current { Text(deploymentWindow(current)).foregroundStyle(.secondary) }
         }.font(.callout)
+        if let current {
+          let usable = catalog?.usable(at: console.now, offset: console.demoStatus?.serverOffsetMs ?? 0)
+          Text((usable == nil ? "下一格不可用 · " : "下一格权重可用 · ") + current.coverage)
+            .font(.caption).foregroundStyle(usable == nil ? Style.amber : .secondary)
+        }
+        if let run = console.demoStatus, let digest = run.fifteenDigest, run.state != .ended {
+          Text("本场冻结 " + String(digest.prefix(12)) + " · 订阅及换版只影响观察与下个新场次。").font(.caption)
+        }
+        if let saved = catalog?.saved, saved.digest != current?.digest {
+          Text("已下载未选择 · " + deploymentWindow(saved)).font(.callout)
+        }
         if let next = catalog?.staged {
           Text("已核验下一份权重 · " + deploymentWindow(next)).font(.callout)
         }
@@ -645,7 +665,7 @@
         }
         Spacer()
         if desk.info?.running == true {
-          Button("停止后台…") { desk.prepare(.software, "stop") }
+          Button("停止后台…") { desk.prepare(.software, "stop") }.disabled(unfinishedSession)
         }
         Button("回退软件…") { desk.prepare(.software, "revert") }
           .disabled(desk.info?.previousSoftware == nil || desk.info?.running == true)

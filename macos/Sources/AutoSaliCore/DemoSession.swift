@@ -60,7 +60,9 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
   public let verified: Bool
   public let configured, canStart: Bool?
   public let verifiedAt, observedAt, lastAccountAt: Int?
-  public let serverOffsetMs, clockUncertaintyMs: Int?
+  public let serverOffsetMs, clockUncertaintyMs, accountReadMs: Int?
+  public let protectionAlerts: [String:String]?
+  public let fifteenFirst, fifteenUntil: Int?
 
   private func freshAccount(at local: Int) -> Bool {
     let offset = serverOffsetMs ?? 0
@@ -88,7 +90,7 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
       switch self {
       case .single: return "到期只减仓退出"
       case .hold: return "同向达标续持 · 最多十窗"
-      case .dynamic: return "动态换仓 · 同币重入核算成本 · 转弱最多缓冲两轮"
+      case .dynamic: return "空席递补 · 同币重入核算成本 · 转弱最多缓冲两轮"
       case .strict: return "严格成本筛选 · 转弱最多缓冲两轮"
       }
     }
@@ -133,7 +135,7 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
   public var permitsRetirement: Bool {
     canRetire == true && source == .official && configured == true && threeMinute == true
       && sessionId != nil && verified && orderAccess == false && state == .finishing
-      && finishing == true && recoveryChecks == nil && finishRemaining?.count == 1
+      && finishing == true && recoveryChecks == nil && (1...5).contains(finishRemaining?.count ?? 0)
   }
   public let canRecover: Bool?
   public var permitsRecovery: Bool {
@@ -176,6 +178,7 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
     }
     return String(format: "已核实持仓名义 %.2f USDT · 占权益 %.2f%%", total, total * 100 / equity)
   }
+  public let inFlightCount, unknownCount: Int?
   public let reviewRequired: Bool?
   public let finishStep: String?
   public let finishRemaining, finishIsolated: [String]?
@@ -200,9 +203,7 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
     if !verified && finishStep != "second" && finishStep != "recheck" {
       return "账户核验未通过，执行暂停，请核对故障详情。"
     }
-    if resumeExits == true { return horizonSeconds == 900
-      ? "原组合仍有待办，选择 15 分钟并确认恢复收尾。不会开新仓。"
-      : "原组合仍有待办，选择 180 秒并确认恢复收尾。不会开新仓。" }
+    if resumeExits == true { return "本机执行已暂停，核对原仓后确认恢复收尾。仅减仓，不开新仓。" }
     switch finishStep {
     case "receipt": return "原委托回执待核对，不重发。"
     case "position": return "仍有余仓或账本持仓，核对保护、退出条件及实际成交。"
@@ -298,6 +299,7 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
       public let exitAt: Int
       public let covered, reducing: Bool
       public let receiptReserved: Bool?
+      public let protectionAlert: String?
       public let receiptDiagnostic: RunDiagnostic?
       public var receiptProgress: String? {
         guard let note = receiptDiagnostic, note.valid, note.faultStage == "receipt" else { return nil }
@@ -423,10 +425,19 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
   public let intentPolicy: RunStrategy?
   public struct FifteenOutcome: Decodable, Equatable, Sendable {
     public let target, predicted, entered, signal, tail, unverified, other, checked, price, rejected: Int
-    public let rechecking: Int?
+    public let rechecking, registered, issueMs, commitMs: Int?
+    public let missedReason, registrationIssue: String?
+    public let marketCount, frozenCount, quotedCount, inferredCount, quoteAttempts, issueLeftMs: Int?
+    public let referenceBlocked, pageFailures, referenceFailures: Int?
+    public let longCount, shortCount, longTransfer, shortTransfer, standby, coveredSignals: Int?
+    public let late: Bool?
     public let lastSymbol: String?
     var valid: Bool {
-      target > 0 && target % 900000 == 0
+      let counters = [marketCount, frozenCount, quotedCount, inferredCount, quoteAttempts, referenceBlocked, pageFailures,
+        referenceFailures, issueLeftMs, issueMs, commitMs, registered]
+      // 预测可在报价缺失时单独落账。意图落账迟到时已有分类，实际登记数仍为零。
+      guard counters.compactMap({ $0 }).allSatisfy({ $0 >= 0 }), (registered ?? 0) <= predicted else { return false }
+      return target > 0 && target % 900000 == 0
         && [predicted, entered, signal, tail, unverified, other, checked, price, rejected, rechecking ?? 0].allSatisfy { (0...4096).contains($0) }
         && entered + signal + tail + unverified + other <= predicted
         && price <= entered && rejected <= checked && (rechecking ?? 0) <= price
@@ -465,7 +476,8 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
         digest == nil || digest?.range(of: #"\A[a-f0-9]{64}\z"#, options: .regularExpression) != nil
       else { return false }
       guard let latest else { return true }
-      return latest.target >= 900000 && latest.count >= 0 && latest.rows.count == min(latest.count, 256)
+      return latest.target >= 900000 && latest.count >= 0 && latest.count <= 4096
+        && (latest.rows.count == latest.count || latest.rows.count == min(latest.count, 256))
         && Set(latest.rows.map(\.instId)).count == latest.rows.count
         && latest.rows.allSatisfy { p in
           guard let prob = Double(p.probability), let mean = Double(p.mean) else { return false }
@@ -478,7 +490,8 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
   }
   public let resident: Resident?
   public let fifteenOutcome: FifteenOutcome?
-  public let fifteenQueue: Int?
+  public let fifteenQueue, fifteenTarget, fifteenPagesRemaining, fifteenCacheHits, fifteenRefetched: Int?
+  public let fifteenDueCount, fifteenBudgetMs, fifteenCacheInvalid, fifteenFetched: Int?
   public let fifteenScanned, fifteenEligible, fifteenReady, fifteenPredicted, fifteenSkipped: Int?
   public let fifteenScannedAt, fifteenLoaded, fifteenFailed: Int?
   public let fifteenPreview: Bool?
@@ -486,7 +499,10 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
   public let fifteenRows: [FifteenRow]?
   public struct FifteenRow: Decodable, Equatable, Identifiable, Sendable {
     public let instId, phase: String
-    public let warm, deferred: Bool?
+    public let warm, deferred, decisionUp: Bool?
+    public let firstReadyAt: Int?
+    public let mode, reason, decisionId, estimatedCostBps, intentReason: String?
+    public let decisionScore, q05Bps, q50Bps, q95Bps: Double?
     public let side, action, probabilityUp, expectedReturnBps: String?
     public var id: String { instId }
     public var label: String {
@@ -497,7 +513,7 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
       case "exit": return "退出"
       case "hold": return "续持"
       case "skip": return "观望"
-      default: return ["queued":"待回读", "loading":"预热中", "gap":"行情缺失", "ready":"输入就绪"][phase] ?? "待核实"
+      default: return ["queued":"待回读", "loading":"预热中", "gap":"未核实", "ready":"输入就绪"][phase] ?? "待核实"
       }
     }
   }
@@ -557,7 +573,8 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
         let b = Double(expectedReturnBps) else { return "分钟线未齐或时钟异常 · 本轮跳过" }
       let goal = side == "long" ? "做多" : side == "short" ? "做空" : "空仓"
       let use = modelDomain == "unverified_extrapolation" ? "未验证外推" : "原域"
-      return String(format: "上涨 %.2f%% · 预计 %+.3f bp · ", p * 100, b) + use + " " + goal
+      return "上涨 " + DemoNumber.formatted(p * 100, digits: 2) + "% · 预计 "
+        + DemoNumber.formatted(b, digits: 3, signed: true) + " bp · " + use + " " + goal
     }
   }
 
@@ -619,6 +636,10 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
 
   public var experimentMessage: String? {
     guard let experimentStatus, !experimentStatus.isEmpty else { return nil }
+    if let outcome = fifteenOutcome,
+      experimentStatus == outcome.missingForecast || experimentStatus == outcome.registrationWarning {
+      return experimentStatus
+    }
     guard
       experimentStatus.range(
         of: #"\A[\u4e00-\u9fff，。；、！？（）：“”·]{1,80}\z"#, options: .regularExpression
@@ -640,7 +661,9 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
   public struct Position: Decodable, Equatable, Sendable, Identifiable {
     public let instId, pos, upl: String
     public let currentNet, sessionNet, fee, fundingFee, currentGross, exitEstimate: String?
+    public let uTime: Int?
     public let origin, notionalUsd: String?
+    public let exitImpactEstimate, stressExitNet, unrealized: String?
     public var ownership: String {
       switch origin {
       case "restored": return "原场次余仓"
@@ -680,6 +703,9 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
   }
   public struct Balance: Decodable, Equatable, Sendable {
     public let reductionsPerHour: String?
+    public let netRealized, unrealized, sessionNet, exitEstimate, exitImpactEstimate, stressExitNet: String?
+    public let attributionGap, reconciliationIssue: String?
+    public let billsThrough, projectionVersion, balanceAt: Int?
     public let predictedLong, predictedShort, predictedFlat, openedLong, openedShort, closedOrders, fillCount, costSkipped: Int?
     public var distribution: String? {
       guard let predictedLong, let predictedShort, let predictedFlat, let openedLong, let openedShort, let closedOrders, let costSkipped else { return nil }
@@ -796,6 +822,12 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
     func amount(_ value: String) -> Bool {
       value.range(of: #"\A-?[0-9]{1,70}(?:\.[0-9]{1,32})?\z"#, options: .regularExpression) != nil
     }
+    if let protectionAlerts {
+      guard protectionAlerts.count <= 5, protectionAlerts.allSatisfy({ symbol, issue in
+        symbol.range(of: #"\A[A-Z0-9]{1,40}-USDT-SWAP\z"#, options: .regularExpression) != nil
+          && !issue.isEmpty && issue.utf8.count <= 1024
+      }) else { throw ClientError.mismatch }
+    }
     if let remaining = finishRemaining {
       guard let count = finishCount, (0...5).contains(count), remaining.count <= count,
         let elapsed = finishElapsedMs, elapsed >= 0, Set(remaining).count == remaining.count,
@@ -834,7 +866,7 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
       else { throw ClientError.mismatch }
       if let rows = fifteenRows {
         guard let count = fifteenScanned, let eligible = fifteenEligible, eligible <= count,
-          count >= 0, eligible >= 0, rows.count <= min(256, eligible), Set(rows.map(\.instId)).count == rows.count,
+          count >= 0, eligible >= 0, rows.count <= min(4096, eligible), Set(rows.map(\.instId)).count == rows.count,
           [fifteenLoaded, fifteenReady, fifteenFailed, fifteenPredicted, fifteenWarm, fifteenReused, fifteenDeferred]
             .compactMap({ $0 }).allSatisfy({ (0...eligible).contains($0) }),
           (fifteenWarm ?? 0) <= (fifteenLoaded ?? eligible),
@@ -847,6 +879,9 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
             row.warm != true || (row.phase == "loading" && row.deferred != true),
             row.deferred != true || ["loading", "queued"].contains(row.phase),
             ["ready", "gap", "loading", "queued"].contains(row.phase) else { throw ClientError.mismatch }
+          if let id = row.decisionId, id.range(of: #"\A[a-zA-Z0-9_-]{1,64}\z"#, options: .regularExpression) == nil {
+            throw ClientError.mismatch
+          }
           if let action = row.action {
             guard row.phase == "ready", ["enter", "hold", "exit", "skip"].contains(action),
               let side = row.side, (["hold", "enter"].contains(action) ? ["long", "short"].contains(side) : side == "flat"),
@@ -930,7 +965,9 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
     if let account {
       guard verified, source != .local, account.source == source, (lastAccountAt ?? 0) > 0,
         account.openOrders >= 0, account.stops >= 0,
-        [account.equity, account.available, account.upl].allSatisfy(amount)
+        [account.equity, account.available, account.upl].allSatisfy(amount),
+        [account.netRealized, account.unrealized, account.sessionNet, account.exitEstimate,
+          account.exitImpactEstimate, account.stressExitNet, account.attributionGap].compactMap({ $0 }).allSatisfy(amount)
       else { throw ClientError.mismatch }
       if let assets = account.assetOverview {
         let ids = assets.currencies.map { $0.ccy.uppercased() }
@@ -946,7 +983,7 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
         guard Set(positions.map(\.id)).count == positions.count,
           positions.allSatisfy({
             $0.instId.range(of: #"\A[A-Z0-9]+-USDT-SWAP\z"#, options: .regularExpression) != nil
-              && [$0.currentNet, $0.sessionNet, $0.fee, $0.fundingFee, $0.currentGross, $0.exitEstimate].compactMap({ $0 }).allSatisfy(amount)
+              && [$0.currentNet, $0.sessionNet, $0.fee, $0.fundingFee, $0.currentGross, $0.exitEstimate, $0.exitImpactEstimate, $0.stressExitNet, $0.unrealized].compactMap({ $0 }).allSatisfy(amount)
               && amount($0.pos) && amount($0.upl) && ($0.notionalUsd.map(amount) ?? true)
           })
         else { throw ClientError.mismatch }
@@ -1245,6 +1282,17 @@ public struct DemoSessionControls: Sendable {
       return 60 - (now - at) / 1000
     }
     public let fifteenDigest: String?
+    public let deployment: DemoDeployment.Package?
+    public var nextTarget: Int? { DemoDeployment.nextTarget(at: at, offset: status.serverOffsetMs ?? 0) }
+    public var lastTarget: Int? {
+      guard let deployment else { return nil }
+      return DemoDeployment.lastTarget(before: min(deployment.until, strategy?.rule.validUntilMs ?? deployment.until))
+    }
+    public var exitScope: String {
+      let names = status.finishRemaining ?? status.riskOrderedLegs.map(\.instId)
+      guard !names.isEmpty else { return "本次仅按原会话最新核验结果处理。" }
+      return "原场涉及 " + names.joined(separator: "、") + "。归属或回执未核清的币种可能仍有余仓。"
+    }
     public let strategy: RunStrategy?
     public let publicInput: Bool
     public let costAware: Bool
@@ -1287,7 +1335,9 @@ public struct DemoSessionControls: Sendable {
   public var mode: Mode = .monitor {
     didSet { if oldValue != mode { cancel() } }
   }
-  public var deploymentDigest: String? { didSet { if oldValue != deploymentDigest { cancel() } } }
+  public var deployment: DemoDeployment.Package? {
+    didSet { if oldValue != deployment && confirming?.exitsOnly != true { cancel() } }
+  }
   public var useCatalog = false { didSet { if oldValue != useCatalog { cancel() } } }
   public var publicInput = false { didSet { if oldValue != publicInput { cancel() } } }
   public var strictCost = false { didSet { if oldValue != strictCost { cancel() } } }
@@ -1346,6 +1396,13 @@ public struct DemoSessionControls: Sendable {
     if value == nil || ((mode == .experiment || mode == .three || mode == .fifteen) && status?.sessionId != value?.sessionId) {
       mode = .monitor
     }
+    if confirming?.action == .retire && (value?.permitsRetirement != true || value?.finishRemaining != status?.finishRemaining) {
+      cancel()
+    }
+    if let confirmation = confirming, confirmation.deployment != nil,
+      confirmation.nextTarget != DemoDeployment.nextTarget(at: ms, offset: value?.serverOffsetMs ?? 0) {
+      cancel()
+    }
     if confirming?.action == .three && value?.permitsThree(at: ms, fifteen: mode == .fifteen) != true { cancel() }
     if confirming?.action == .experiment && value?.permitsExperiment(at: ms) != true { cancel() }
     status = value
@@ -1362,15 +1419,12 @@ public struct DemoSessionControls: Sendable {
     switch action {
     case .three:
       if mode == .fifteen {
-        let digest = status.resumeExits == true ? status.fifteenDigest : deploymentDigest
+        let digest = status.resumeExits == true ? status.fifteenDigest : deployment?.digest
         if status.resumeExits != true {
           guard status.startedAt != nil || DemoSessionStatus.choices.contains(notionalPercent) else { return false }
-          let offset = status.serverOffsetMs ?? 0
-          let (stamp, overflow) = now.addingReportingOverflow(offset)
-          guard !overflow, (-29999...29999).contains(offset), stamp > 0, stamp <= Int.max - 1800000 else { return false }
-          var target = stamp - stamp % 900000 + 900000
-          if target % 86400000 > 84600000 { target += 900000 }
-          guard let plan = status.startedAt == nil ? selectedPlan : status.intentPolicy,
+          guard let target = DemoDeployment.nextTarget(at: now, offset: status.serverOffsetMs ?? 0),
+            let deployment, deployment.valid, deployment.first <= target, target < deployment.until,
+            let plan = status.startedAt == nil ? selectedPlan : status.intentPolicy,
             plan.valid, plan.rule.supports(900, at: target) else { return false }
         }
         return digest != nil && (status.startedAt == nil || status.fifteenDigest == digest)
@@ -1412,7 +1466,8 @@ public struct DemoSessionControls: Sendable {
       : (status.startedAt != nil ? status.strategy : (useCatalog ? selectedPlan : nil))
     let target = status.startedAt == nil ? notionalPercent : status.budgetChoice
     confirming = Confirmation(action: action, at: now, status: status,
-      fifteenDigest: action == .three && mode == .fifteen ? status.fifteenDigest ?? deploymentDigest : nil,
+      fifteenDigest: action == .three && mode == .fifteen ? status.fifteenDigest ?? deployment?.digest : nil,
+      deployment: action == .three && mode == .fifteen && status.resumeExits != true ? deployment : nil,
       strategy: action == .three && status.resumeExits != true ? pick : nil,
       publicInput: status.startedAt == nil ? publicInput : status.featureSha256 != nil,
       costAware: status.startedAt == nil ? costAware : status.reviewSha256 != DemoSessionStatus.legacyReview,
@@ -1443,7 +1498,9 @@ public struct DemoSessionControls: Sendable {
       submittedRevision = status.revision
       if let digest = proposal.fifteenDigest {
         if proposal.exitsOnly { return .fifteen(digest, finish: true) }
-        guard let plan = proposal.strategy, plan == (status.startedAt == nil ? selectedPlan : status.intentPolicy)
+        guard proposal.nextTarget == DemoDeployment.nextTarget(at: now, offset: status.serverOffsetMs ?? 0),
+          proposal.deployment == deployment, let plan = proposal.strategy,
+          plan == (status.startedAt == nil ? selectedPlan : status.intentPolicy)
         else { return nil }
         return .planned(digest, plan, proposal.fifteenReview, proposal.notionalPercent)
       }

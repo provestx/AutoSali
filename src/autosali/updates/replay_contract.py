@@ -319,19 +319,43 @@ def deployment(raw, offer):
     }
 
 
-def issue(docs, request, digest, *, preview=False, prefix_state=None, catalog=None):
+def batch_clock(snapshot):
+    """只接受宿主传递的同机单调轴锚点。包内时间或请求内时间不能作为当前时间。"""
+    import time
+
+    from autosali.okx.demo_clock import Anchor, ExchangeTime
+
+    fields(snapshot, "midpoint", "server", "offset", "rtt")
+    require(all(type(x) is int for x in snapshot.values()), "校时锚点字段不符")
+    anchor = Anchor(**snapshot)
+    require(0 <= anchor.rtt <= 2000 and abs(anchor.offset) < 30000, "校时锚点超界")
+
+    def invalid(code, **_):
+        return ValueError(code)
+
+    clock = ExchangeTime(lambda: time.time_ns() // 1_000_000, invalid)
+    clock.anchor = anchor
+    clock.valid = True
+    clock.now()
+    return clock
+
+
+def issue(docs, request, digest, *, preview=False, prefix_state=None, catalog=None, clock=None):
     import time
 
     from .historical import Replay
 
     m = docs["manifest.json"]
     t = request["target_start_ms"]
-    started = time.time_ns() // 1000000
+    now = clock.now if clock is not None else lambda: time.time_ns() // 1000000
+    uncertainty = clock.anchor.uncertainty if clock is not None else 0
+    started = now()
     begin = time.monotonic_ns()
     require(
         m.get("runtime") in READERS
         and type(t) is int
-        and m["frozen_ms"] < started < t < m["valid_until_ms"]
+        and m["frozen_ms"] < started - uncertainty
+        and started + uncertainty < t < m["valid_until_ms"]
         and request["continuation"] is False,
         MODE,
     )
@@ -341,7 +365,7 @@ def issue(docs, request, digest, *, preview=False, prefix_state=None, catalog=No
             MODE,
         )
     else:
-        require(t >= m["valid_from_ms"] and t - 5000 <= started, MODE)
+        require(t >= m["valid_from_ms"] and t - 5000 <= started - uncertainty, MODE)
     if m["runtime"] == DYNAMIC and not preview:
         require(catalog and prefix_state is not None, "动态部署缺少宿主核实的行情快照")
         require(
@@ -350,9 +374,11 @@ def issue(docs, request, digest, *, preview=False, prefix_state=None, catalog=No
             "合约快照过期或迟到",
         )
     result = Replay(docs).predict(request, preview=preview, prefix_state=prefix_state)
-    finish = time.time_ns() // 1000000
+    finish = now()
     require(
-        started <= finish < t and abs(finish - started - (time.monotonic_ns() - begin) / 1e6) < 250,
+        started <= finish
+        and finish + uncertainty < t
+        and abs(finish - started - (time.monotonic_ns() - begin) / 1e6) < 250,
         MODE,
     )
     result.update(simulated_clock=False, issued_at_ms=finish, zip_sha256=digest)

@@ -1190,7 +1190,9 @@ def test_bills_bounded_cursor_conflict_and_official_signs(exchange, monkeypatch)
         assert not exchange.posts
 
 
-@pytest.mark.parametrize("code", ["51054", "51290", "51149", "51412", "50046"])
+@pytest.mark.parametrize(
+    "code", ["51054", "51290", "51149", "51412", "50046", "51004_1102", "51999", "52999", "50199"]
+)
 def test_ambiguous_write_is_never_a_read_retry(exchange, code):
     exchange.post = lambda _: response([dict(ACK, sCode=code)], "1")
     with exchange.api() as api:
@@ -1198,6 +1200,10 @@ def test_ambiguous_write_is_never_a_read_retry(exchange, code):
         with pytest.raises(DemoError) as error:
             api.place(ENTRY)
         assert error.value.unknown and error.value.code == code and api._unknown
+        from autosali import demo_fault
+
+        fault = demo_fault.details(error.value, "submit", 1000)
+        assert demo_fault.export(fault)["faultCode"] == code
         with pytest.raises(DemoError):
             api.place(ENTRY)
         assert len(exchange.posts) == 1

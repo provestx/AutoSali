@@ -24,7 +24,7 @@
         }
         VStack(alignment: .leading, spacing: 9) {
           step(1, "欧易全球站 → 交易 → 模拟交易 → 个人中心 → 模拟交易 API")
-          step(2, "为普通模拟账户创建 API，只选读取和交易，关闭提币。")
+          step(2, "仅供本程序独占的普通模拟账户，只选读取和交易，关闭提币。勿与其他程序共用。")
           step(3, "填写同一组模拟凭据。UID 留空自动核对，填写后必须匹配。")
         }.fixedSize(horizontal: false, vertical: true).quietGroup()
         Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 11) {

@@ -3,7 +3,7 @@
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
-from threading import Lock
+from threading import BoundedSemaphore, Lock
 from uuid import uuid4
 
 import httpx
@@ -29,6 +29,7 @@ class Features:
         self.excluded = {}
         self.cache = {}
         self.lock = Lock()
+        self.slots = BoundedSemaphore(BATCH)
         self.after = 0
         self.until = 0
 
@@ -44,6 +45,11 @@ class Features:
     def _get(self, route, params, *, client=None):
         if route not in (wire.Endpoint.PUBLIC, wire.Endpoint.CANDLES):
             raise wire.Rejected("非匿名行情白名单")
+        # 标签和预热各有独立工作线程，但总在途量和发起间隔共享同一个上限。
+        with self.slots:
+            return self._read_public(route, params, client)
+
+    def _read_public(self, route, params, client):
         with self.lock:
             if self.until > time.monotonic():
                 raise DemoError("rate_limit", "公开行情暂缓读取")

@@ -115,7 +115,20 @@ def _failure(code: str, status: int) -> DemoError:
         return DemoError("duplicate", "客户端委托号已存在，请核对原单", code=code)
     if status >= 500 or code in ("50001", "50013", "50026", "50046"):
         return DemoError("network", "模拟盘服务暂不可用", code=code)
-    if code.startswith(("51", "52")):
+    # V5 单笔委托。只有已核对的明确拒绝可释放预占。不能从号段猜测新码。
+    if code in {
+        "51000",
+        "51001",
+        "51004",
+        "51006",
+        "51007",
+        "51008",
+        "51020",
+        "51100",
+        "51101",
+        "51121",
+        "51131",
+    }:
         return DemoError("rejected", "欧易拒绝了模拟盘请求", code=code)
     return DemoError("protocol", "模拟盘响应无法核实", code=code)
 
@@ -1339,7 +1352,32 @@ class DemoAPI:
                     "/api/v5/trade/cancel-order" if cancel else "/api/v5/trade/order", response
                 )
             # 发送后的本地样本过期不能证明交易所拒单，按未知结果保留原编号。
-            if not sample_retry(exc) and exc.kind in {
+            definitive = {
+                "50011",
+                "50030",
+                "50036",
+                "50040",
+                "50061",
+                "50101",
+                "50102",
+                "50103",
+                "50104",
+                "50105",
+                "50106",
+                "50107",
+                "50108",
+                "50109",
+                "50110",
+                "50111",
+                "50112",
+                "50113",
+                "50114",
+                "50119",
+                "50120",
+                "50121",
+                "50123",
+            }
+            if (exc.kind == "rejected" or exc.code in definitive) and exc.kind in {
                 "authentication",
                 "permission",
                 "ip",
@@ -1495,7 +1533,7 @@ class DemoAPI:
     @_operation
     def review_market(self, symbol, leg):
         """只取既有净仓的退出侧报价、深度与现行费率，不产生意图或取得交易权。"""
-        from ..demo_experiment_risk import SIDES, _quote, _spec
+        from ..demo_experiment_risk import SIDES, _quote, _spec, _weighted_price
 
         self._ready()
         if not self._running or self._write_hold or self._exits_only or self._unknown:
@@ -1514,10 +1552,14 @@ class DemoAPI:
             or abs(net) > min(caps.values())
         ):
             raise Rejected("原仓规格或杠杆不符")
+        ladder = []
         mark, edge, quote, depth, spread = _quote(
-            self._reader, product, SIDES["sell" if net > 0 else "buy"]
+            self._reader, product, SIDES["sell" if net > 0 else "buy"], ladder=ladder
         )
-        return mark, quote, depth, spread, fee * 10000, abs(mark - edge) * 10000 / mark
+        # 深度不足时调用方优先报告深度失败，不从可见部分外推全仓价格。
+        vwap = _weighted_price(ladder, abs(net)) if depth >= abs(net) else edge
+        slip = max(abs(mark - edge), abs(mark - vwap)) * 10000 / mark
+        return mark, quote, depth, spread, fee * 10000, slip
 
     @_operation
     def short_horizon_order(self, account, forecast, book):

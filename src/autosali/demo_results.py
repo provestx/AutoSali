@@ -4,8 +4,14 @@ from collections import defaultdict
 from decimal import Decimal as D
 from decimal import localcontext
 
+from .demo_experiment_risk import EXIT_SLIP
 from .okx.wire import Rejected, number
 
+# 研究文件仍用原协议的 MONEY、TOTALS 白名单。新增压力值只用于本机展示。
+PROJECTION_VERSION = 2
+EXIT_FEE = D(".0005")
+ESTIMATES = ("exitEstimate", "exitImpactEstimate", "stressExitNet")
+PROFIT = ("sessionNet", "netRealized", "unrealized")
 MONEY = ("currentNet", "sessionNet", "currentGross", "exitEstimate")
 TOTALS = ("sessionNet", "grossRealized", "actualFees", "actualFunding", "netRealized")
 COUNTS = (
@@ -48,39 +54,95 @@ def _fill(row, face):
 
 
 class Results:
-    def __init__(self, sid):
+    KINDS = ("fill", "forecast", "risk")
+
+    @classmethod
+    def replay(cls, conn, sid, source):
+        # 数据库只选择事件大类，具体周期、意图和去重逻辑由与在线相同的 record 判定。
+        result = cls(sid, source)
+        for (row,) in conn.execute(
+            """SELECT payload FROM snapshots WHERE category='demo_events'
+               AND payload->>'sessionId'=%s AND payload->>'kind'=ANY(%s) ORDER BY id""",
+            (sid, list(cls.KINDS)),
+        ):
+            result.record(row)
+        return result
+
+    def __init__(self, sid, source=None):
         self.sid = sid
         self.counts = dict.fromkeys(COUNTS, 0)
         self.trades = defaultdict(dict)
         self.orders = set()
         self.bad = set()
-        self.signals = set()
+        self.source = source
+        self.signals = {}
+        self.skips = set()
+        self.intents = set()
+        self.conflicts = 0
+        self.untrusted = False
+
+    def _signal(self, key, direction):
+        field = "predicted" + direction.title()
+        if key not in self.signals:
+            self.signals[key] = field
+            self.counts[field] += 1
+        elif (old := self.signals[key]) and old != field:
+            # 同一模型、币种、周期、目标出现相互矛盾的判向，不能按入库先后选边。
+            self.counts[old] -= 1
+            self.signals[key] = None
+            self.conflicts += 1
 
     def record(self, row):
         kind = row["kind"]
         symbol = row.get("instId")
-        if kind == "forecast" and row.get("predictionKind") == "fifteen_minute":
-            key = (symbol, row.get("targetStart"))
+        if kind not in self.KINDS:
+            return
+        if row.get("sessionId", self.sid) != self.sid:
+            return
+        if self.source:
+            expected = self.source if kind == "fill" or self.source == "fixture" else "local"
             if (
-                symbol
-                and type(key[1]) is int
-                and type(row.get("decisionUp")) is bool
-                and key not in self.signals
+                row.get("source") != expected
+                or row.get("environment", "demo") != "demo"
+                or row.get("x-simulated-trading", "1") != "1"
+                or (row.get("dataSource") == "fixture" and self.source != "fixture")
+                or row.get("mode", "demo")
+                not in (
+                    ("demo", "native", "extrapolated")
+                    if kind == "forecast"
+                    else ("demo", "okx_demo")
+                )
             ):
-                self.counts["predictedLong" if row["decisionUp"] else "predictedShort"] += 1
-                self.signals.add(key)
-        if kind == "risk" and row.get("predictionKind") == "three_minute":
-            key = (symbol, row.get("targetStart"))
-            if (
-                key not in self.signals
-                and row.get("side") in ("long", "short", "flat")
-                and not row.get("reused")
-            ):
-                self.counts["predicted" + row["side"].title()] += 1
-                self.signals.add(key)
+                self.untrusted = True
+                return
+        if any(
+            row.get(field) is not None and not isinstance(row[field], str)
+            for field in ("instId", "decisionId", "modelDigest", "tradeId", "ordId")
+        ):
+            self.untrusted = True
+            return
+        prediction = row.get("predictionKind")
+        target = row.get("targetStart")
+        decision = row.get("decisionId")
+        key = (symbol, target, prediction, row.get("modelDigest"))
+        if isinstance(symbol, str) and type(target) is int and target > 0:
+            if kind == "forecast" and prediction == "fifteen_minute":
+                if type(row.get("decisionUp")) is bool:
+                    self._signal(key, "long" if row["decisionUp"] else "short")
+            elif kind == "risk" and prediction == "three_minute":
+                if row.get("side") in ("long", "short", "flat") and not row.get("reused"):
+                    self._signal(key, row["side"])
+            elif kind == "forecast" and prediction == "strategy_intent" and decision:
+                self.intents.add((*key, decision))
         if kind == "risk" and row.get("costSkipped") is True:
-            self.counts["costSkipped"] += 1
+            identity = (symbol, decision)
+            if not decision or identity not in self.skips:
+                self.counts["costSkipped"] += 1
+                self.skips.add(identity)
         if kind != "fill":
+            return
+        if not symbol or not row.get("tradeId") or row.get("side") not in ("buy", "sell"):
+            self.untrusted = True
             return
         key = row["tradeId"]
         part = tuple(
@@ -116,13 +178,23 @@ class Results:
 
     def reconcile(self, account, evidence, book):
         totals = []
+        for key in (*PROFIT, *ESTIMATES, "attributionGap", "reconciliationIssue"):
+            account.pop(key, None)
         positions = {p["instId"]: p for p in account["positions"]}
         with localcontext() as ctx:
             ctx.prec = 80
+            for pos in positions.values():
+                for name in (*MONEY, *ESTIMATES, "unrealized"):
+                    pos.pop(name, None)
             for symbol, rows in sorted(self.trades.items()):
                 item = {"symbol": symbol}
                 totals.append(item)
-                if not evidence or symbol in self.bad or evidence.get("uncertain"):
+                if (
+                    self.untrusted
+                    or not evidence
+                    or symbol in self.bad
+                    or evidence.get("uncertain")
+                ):
                     continue
                 try:
                     self._symbol(
@@ -131,12 +203,62 @@ class Results:
                 except (Rejected, KeyError, TypeError, ValueError, ArithmeticError):
                     # 仅本币损益待核实，不使用猜测的金额，不能影响原仓保护。
                     continue
+            try:
+                issue = self._aggregate(account, totals, positions, evidence)
+            except (Rejected, KeyError, TypeError, ValueError, ArithmeticError):
+                # 单独对账失败，不影响执行侧原有的持仓保护和只减仓权限。
+                issue = "账单或权益明细不完整"
+            if issue:
+                account["reconciliationIssue"] = issue
         start, now = account.get("startedAt"), account.get("sampledAt")
         if type(now) is int and type(start) is int and now - start >= 60_000:
             account["reductionsPerHour"] = format(
                 D(self.counts["closedOrders"]) * 3600000 / (now - start), ".6f"
             )
-        account.update(self.counts, symbolTotals=totals)
+        account.update(
+            self.counts,
+            symbolTotals=totals,
+            projectionVersion=PROJECTION_VERSION,
+            registeredIntents=len(self.intents),
+            predictionConflicts=self.conflicts,
+        )
+
+    def _aggregate(self, account, totals, positions, evidence):
+        if self.untrusted:
+            return "本场事件来源未核实"
+        if not evidence or not all(
+            isinstance(evidence.get(k), dict) for k in ("trades", "funding")
+        ):
+            return "账单尚未完整核实"
+        if evidence.get("uncertain") or evidence.get("bad") or self.bad:
+            return "账单归属或重复成交存在冲突"
+        if (
+            set(positions) - self.trades.keys()
+            or evidence["trades"].keys() != self.trades.keys()
+            or evidence["funding"].keys() - self.trades.keys()
+            or any("sessionNet" not in item for item in totals)
+        ):
+            return "逐笔成交、手续费、资金费或净仓未对齐"
+
+        def total(key):
+            return sum((D(item[key]) for item in totals), D(0))
+
+        for field, key in (("tradingFees", "actualFees"), ("fundingTotal", "actualFunding")):
+            if account.get(field) is not None and total(key) != D(account[field]):
+                return "逐币明细与账单合计不符"
+        for key in PROFIT:
+            account[key] = text(total(key))
+        if account.get("changeAmount") is not None and account.get("netTransfers") is not None:
+            account["attributionGap"] = text(
+                D(account["changeAmount"]) - D(account["netTransfers"]) - total("sessionNet")
+            )
+        if not all("stressExitNet" in item for item in totals):
+            return "缺少合约面值或标记价，无法估算退出成本"
+        for key in ESTIMATES:
+            account[key] = text(total(key))
+        if "attributionGap" not in account:
+            return "缺少权益变动基准或净转入金额"
+        return None
 
     @staticmethod
     def _symbol(symbol, rows, pos, proof, item, leg):
@@ -146,7 +268,7 @@ class Results:
         gross = fee = net = current_fee = current_pnl = D(0)
         opened = None
         for key, (oid, side, at, qty, px, cost, ccy, pnl, reduce) in sorted(
-            rows.items(), key=lambda x: x[1][2]
+            rows.items(), key=lambda x: (int(x[1][2]), int(x[0]))
         ):
             if ccy != "USDT" or side not in ("buy", "sell") or type(reduce) is not bool:
                 return
@@ -161,7 +283,7 @@ class Results:
             ):
                 return
             if not net:
-                opened = at
+                opened = int(at)
                 current_fee = current_pnl = D(0)
             net += amount
             current_fee += charge
@@ -185,13 +307,6 @@ class Results:
                 or abs(cumulative - (current_pnl + current_fee + running_funding)) > D("0.00000001")
             ):
                 return
-            if leg and leg.get("face"):
-                pos["exitEstimate"] = text(
-                    abs(net)
-                    * number(pos["markPx"], positive=True)
-                    * number(leg["face"], positive=True)
-                    * D(".0005")
-                )
             pos.update(
                 currentGross=text(current_pnl),
                 currentNet=text(unrealized + cumulative),
@@ -199,8 +314,27 @@ class Results:
             )
         item.update(
             sessionNet=text(realized + unrealized),
+            unrealized=text(unrealized),
             grossRealized=text(gross),
             actualFees=text(fee),
             actualFunding=text(paid),
             netRealized=text(realized),
         )
+
+        notional = D(0)
+        if pos:
+            pos["unrealized"] = text(unrealized)
+            if not leg or not leg.get("face"):
+                return
+            notional = (
+                abs(net) * number(pos["markPx"], positive=True) * number(leg["face"], positive=True)
+            )
+        # 公开压力情景，按标记价名义额扣估算费用和退出偏差。绝不改写实际净额。
+        estimates = {
+            "exitEstimate": text(notional * EXIT_FEE),
+            "exitImpactEstimate": text(notional * EXIT_SLIP),
+            "stressExitNet": text(realized + unrealized - notional * (EXIT_FEE + EXIT_SLIP)),
+        }
+        item.update(estimates)
+        if pos:
+            pos.update(estimates)

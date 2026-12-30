@@ -37,7 +37,7 @@
           } else {
             scope = ""
           }
-          detail = scope + "仅纳管原账本、数量、均价和保护归属可核对的余仓，立即并行只减仓，不等到期。未决币只查原单，不重发。未认领仓位和币种余额仅观察，不再开仓。"
+          detail = scope + proposal.exitScope + "仅对归属和数量已核清的原仓立即尝试只减仓，不等到期。未决币先查原单，不重发未知委托。未认领仓位仅观察，不再开仓。"
           button = "恢复收尾"
           break
         }
@@ -47,10 +47,18 @@
           let summary = plan.map { $0.allocation + " · " + $0.fingerprint + "\n" + $0.rule.thresholds } ?? ""
           let limits = full ? DemoSessionStatus.fullLimits : "名义总额与保证金预占分别不超过权益的 25%，多空不抵扣"
           let review = proposal.fifteenReview?.terms ?? "沿用原场同向续持条件与最小张数。"
+          let next = proposal.nextTarget.map(DemoSessionStatus.eventTime) ?? "待核实"
+          let last = proposal.lastTarget.map(DemoSessionStatus.eventTime) ?? "待核实"
+          let coverage = proposal.deployment?.coverage ?? "目标范围待核实"
+          let opening = proposal.fifteenReview == .strict ? "每次开仓复核预计成本。" :
+            (plan?.rule.coverCosts == true ? "策略检查对照成本，实际成本可能更高。" : "首次进入可能低于预计成本。")
           let sections = [
-            ("策略与席位", summary),
+            ("策略与席位", summary + "。全池按资格筛选，空席才递补，原仓不会因其他币排名较高而换出。"),
+            ("有效目标", "下一格 " + next + "。模型和策略共同覆盖的最后一格 " + last + "。过期停止新增，自动接续不替换本场。"),
             ("资金预算", "\(proposal.budget)。\(limits)。策略上限与风险保护仍生效，可少持或空仓。"),
-            ("行情与时效", "启动立即扫描。按 900 秒目标逐币核验已确认行情，迟到不补。仅 BTC 原生，其他币使用自身行情作实验外推。"),
+            ("行情与时效", "启动立即扫描。按 900 秒目标逐币核验已确认行情，迟到不补。" + coverage + "。多个币可能同向亏损。"),
+            ("成本与收益", opening + "模型均值、概率及区间均为预测。对照成本、实际费用和盘口滑点须分别核对。"),
+            ("保护范围", "本机监测常规止损与止盈，模拟盘另核对标记价触发的兜底止损。暂停、关机或断网可中断本机保护，须自行核对有效止损和余仓。离线三级熔断演练不代表本场自动熔断。"),
             ("持仓与退出", "\(review) 逐仓净仓，不加仓。保护失效、过期或复核失败只减仓。"),
             ("本次授权", "只用 OKX 官方模拟资金。扣费后可能亏损。暂停或断网须自行核对余仓。\n模型摘要 " + digest),
           ]
@@ -101,7 +109,7 @@
         return Summary(title: title, detail: "", button: "接受并启动模拟实验", sections: sections)
       case .retire:
         title = "已在欧易模拟盘手动平仓？"
-        detail = "确认本人已手动平仓。只读复核原号、独立平仓记录、逐笔成交及专户空仓。核清后仅结束本机场次，原请求保留未知，不发单、不撤单、不恢复交易。"
+        detail = proposal.exitScope + "确认本人已手动平仓。按币只读复核全部原号、每笔独立平仓记录、逐笔成交与专户空仓。全部核清才结束本机场次，未获回执的原请求保持未知。不发单、不撤单、不恢复交易。"
         button = "确认手动平仓并只读核对"
       case .recover:
         title = proposal.exitsOnly ? "复核并继续原场收尾？" : "复核并恢复原模拟会话？"
@@ -112,7 +120,7 @@
         title = "结束本次模拟会话？"
         detail =
           proposal.immediateFinish
-          ? "停止新增。对原账本、数量、均价和保护已核实的模拟仓位立即并行只减仓，不等到期。未决币隔离核对，不重发。确认空仓且无挂单、保护或未决事项后结束。"
+          ? proposal.exitScope + "停止新增。对归属和数量已核实的原仓立即尝试只减仓，不等到期。未决币隔离核对，不重发。确认空仓且无挂单、保护或未决事项后结束。"
           : model.demoStatus?.experiment == true
           ? "停止新增，继续监测本会话退出条件并同步回执。结束操作不强制平仓，确认无仓及无未决事项后才结束。"
           : "立即停止新增，继续核对持仓、保护及未决回执。确认空仓且无待处理事项后结束。不会代为撤单或平仓。"

@@ -139,3 +139,18 @@ extension DemoObservationTests {
     XCTAssertThrowsError(try decode(["events":[fill,fill]],query:query))
   }
 }
+
+extension DemoObservationTests {
+  func testHistoricalGapStressScenarioAndSourceQuarantine() throws {
+    let readings: [[String:Any]] = [["at":100, "equity":"100"], ["at":20100, "equity":"101"]]
+    let row: [String:Any] = ["symbol":"BTC-USDT-SWAP", "sessionNet":"1", "exitEstimate":"0.05",
+      "exitImpactEstimate":"0.2", "stressExitNet":"0.75", "unrealized":"0.9"]
+    let data = try decode(["curve":readings, "at":20200, "positionsAt":20100, "symbolTotals":[row],
+      "quarantinedSessions":2, "sessions":[["id":"s1","startedAt":100,"lastAt":20100,
+        "source":"fixture","status":"已结束"] as [String:Any]]])
+    XCTAssertEqual(data.series(.equity).map(\.segment), [0,1])
+    XCTAssertEqual(data.symbolTotals?.first?.stressExitNet, "0.75")
+    XCTAssertEqual(data.quarantinedSessions, 2)
+    XCTAssertThrowsError(try decode(["symbolTotals":[row.merging(["stressExitNet":"nan"]) { _, new in new }]]))
+  }
+}

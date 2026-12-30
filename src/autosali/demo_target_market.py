@@ -10,7 +10,7 @@ from functools import partial
 from threading import Event, Thread
 
 from .demo_candle_cache import PAGE, Pages
-from .okx.features import BATCH
+from .okx.features import BATCH, INTERVAL
 from .okx.wire import Endpoint, check_symbol, number
 from .settings import Rejected
 from .updates.payload import require, sha
@@ -22,44 +22,67 @@ BAD = "目标合约规格、公开行情或时间未核实"
 OHLCV = ("open", "high", "low", "close", "volume")
 
 
+class _DelayedPage(Rejected):
+    """只标识可重读的页，不携带任何可用行情。"""
+
+    def __init__(self, end, reason):
+        super().__init__(reason)
+        self.end = end
+
+
 def _fetch(features, symbol, end, count, client):
     require(0 < count <= PAGE, BAD)
-    rows = features._get(
-        Endpoint.CANDLES,
-        {"instId": check_symbol(symbol), "bar": "1m", "after": str(end), "limit": str(count)},
-        **({"client": client} if client is not None else {}),
-    )
+    try:
+        rows = features._get(
+            Endpoint.CANDLES,
+            {"instId": check_symbol(symbol), "bar": "1m", "after": str(end), "limit": str(count)},
+            **({"client": client} if client is not None else {}),
+        )
+    except ValueError as exc:
+        if getattr(exc, "kind", "") in ("network", "timeout"):
+            raise _DelayedPage(end, "分钟线读取超时或网络异常") from exc
+        raise
+    if isinstance(rows, list) and not rows:
+        raise _DelayedPage(end, "分钟线尚未返回")
     return rows, features.account_clock()
 
 
 def _validate(symbol, spec, rows, end, count, received):
     require(0 < count <= PAGE and len(rows) == count and received >= end, BAD)
     result = []
+    if spec is not None:
+        require(spec["instId"] == symbol, BAD)
+        face, lot, tick = (Decimal(spec[k]) for k in ("ctVal", "lotSz", "tickSz"))
     for i, r in enumerate(reversed(rows)):
         t = end - (count - i) * MINUTE
-        require(isinstance(r, list) and len(r) == 9 and r[0] == str(t) and r[8] == "1", BAD)
+        require(isinstance(r, list) and len(r) == 9 and r[0] == str(t), BAD)
+        waiting = i == count - 1 and r[8] == "0"
+        require(waiting or r[8] == "1", BAD)
         o, h, low, c = [number(x, positive=True) for x in r[1:5]]
         v = number(r[5])
-        require(all(1e-18 <= float(x) < 1e18 for x in (o, h, low, c)), BAD)
-        require(v == 0 or 1e-18 <= float(v) < 1e18, BAD)
+        prices = tuple(map(float, (o, h, low, c)))
+        volume = float(v)
+        require(all(1e-18 <= x < 1e18 for x in prices), BAD)
+        require(v == 0 or 1e-18 <= volume < 1e18, BAD)
         require(v > 0 or (symbol != BTC and v == 0 and o == h == low == c), BAD)
         if spec is not None:
             # OKX 永续量为张，基础币量是张数乘面值。所有价格和数量使用行情市场网格。
             require(
-                spec["instId"] == symbol
-                and v * Decimal(spec["ctVal"]) == number(r[6])
-                and v % Decimal(spec["lotSz"]) == 0
-                and all(x % Decimal(spec["tickSz"]) == 0 for x in (o, h, low, c)),
+                v * face == number(r[6])
+                and v % lot == 0
+                and all(x % tick == 0 for x in (o, h, low, c)),
                 BAD,
             )
         require(low <= min(o, c) and h >= max(o, c), BAD)
-        values = dict(zip(OHLCV, (o, h, low, c, v), strict=True))
+        if waiting:
+            # 其余行、网格与最新行也须合法。未确认的页不进指标、缓存或冻结输入。
+            raise _DelayedPage(end, "末根分钟线尚未确认")
         result.append(
             {
                 "open_ms": t,
                 "confirmed": True,
                 "received_ms": received,
-                **{key: float(value) for key, value in values.items()},
+                **dict(zip(OHLCV, (*prices, volume), strict=True)),
             }
         )
     return result
@@ -213,9 +236,18 @@ class Market:
         self.pages = {}
         self.series = {}
         self.last = {}
+        self.held = set()
+        self.listed = {}
+        self.served = {}
+        self.turn = 0
+        self.first_ready = {}
+        self.references_left = 0
         self.previous = {}
         self.ready = {}
         self.failed = {}
+        self.reference_failures = {}
+        self.reference_blocked = set()
+        self.page_failures = {}
         self.stop = Event()
         self.thread = None
         self.target = None
@@ -232,6 +264,9 @@ class Market:
         specs, proof = catalog(features, target)
         eligible = {}
         self.failed = {}
+        self.reference_failures = {}
+        self.reference_blocked = set()
+        self.page_failures = {}
         self.ready = {}
         self.total = total
         self.loaded = set()
@@ -251,12 +286,23 @@ class Market:
             except Rejected as exc:
                 self.failed[name] = str(exc)
         self.candidates = eligible
+        self.held = set(held) & eligible.keys()
+        # 规格中没有上市日。同名合约重新上市时，旧内存和旧页均不再适用。
+        demo = _unique(features.demo_catalog["data"])
+        public = _unique(features.public_catalog["data"])
+        self.listed = {k: (demo[k]["listTime"], public[k]["listTime"]) for k in specs}
         self.series = {
             k: v
             for k, v in self.series.items()
-            if k in specs and self.previous.get(k) == specs[k] and v.month == month_start(target)
+            if k in specs
+            and self.previous.get(k) == specs[k]
+            and k in self.pages
+            and self.pages[k].listed == self.listed[k]
+            and v.month == month_start(target)
         }
         self.pages = {k: v for k, v in self.pages.items() if k in self.series}
+        self.first_ready = {k: v for k, v in self.first_ready.items() if k in self.series}
+        self.served = {k: v for k, v in self.served.items() if k in eligible}
         self.previous = specs
         self.target = target
         ordered = sorted(
@@ -290,15 +336,19 @@ class Market:
     def _collect(self, features, ordered, target, client, pool):
         end = target - MINUTE
         refs, pending, retry, attempts = {}, {}, {}, {}
-        blocked = set()
+        delayed = {}
         # 参考线与目标按用途分开。参考短窗无需先取满目标的月度前缀。
         targets = [(name, False) for name in ordered]
         references = [(name, True) for name in REFERENCES if ordered != [name]]
+        self.references_left = len(references)
         remaining = set(ordered)
+        launched = {}
         for name in ordered:
             if name not in self.series:
                 series = self.series[name] = Prefix(name, target)
-                self.pages[name] = Pages(self.home, name, series.month, self.previous[name])
+                self.pages[name] = Pages(
+                    self.home, name, series.month, self.previous[name], self.listed[name]
+                )
             if self.series[name].bars:
                 self.loaded.add(name)
                 self.reused.add(name)
@@ -313,12 +363,21 @@ class Market:
                 self.stop.wait(0.2)
                 continue
             if now >= target - 10000:
+                # 后台若仍有在途页，不等它返回，也不再创建本格冻结输入。
+                for (name, reference), (_, reason) in delayed.items():
+                    self._fail_page(name, reference, reason, target, remaining)
+                for name, _ in references:
+                    if name not in refs:
+                        self.reference_failures.setdefault(name, "参考分钟线未在冻结前到达")
+                for name in remaining & self.warm:
+                    self._reference_gap(name)
                 return
             deadline = min(deadline, time.monotonic() + (target - now) / 1000)
             last = min(end, now // MINUTE * MINUTE)
             for future in list(pending):
                 if not future.done():
                     continue
+                launched.pop(future)
                 job = pending.pop(future)
                 name, reference = job
                 try:
@@ -328,19 +387,27 @@ class Market:
                         retry[job] = time.monotonic() + 0.3
                         continue
                     failures = attempts[job] = attempts.get(job, 0) + 1
-                    if failures < 4:
-                        retry[job] = time.monotonic() + 0.5 * 2 ** (failures - 1)
-                    elif reference:
-                        blocked.add(name)
+                    # 只给最后一页的明确暂缺保留整个冻结前窗口。历史缺数、错位、
+                    # 非法标志和网格错误沿用原次数上限；校时不能推进时也不延长。
+                    transient = isinstance(exc, _DelayedPage) and exc.end == end
+                    if transient:
+                        delayed.setdefault(job, (now, str(exc)))
                     else:
-                        self.failed[name] = "目标分钟线缺失或未确认"
-                        self.last[name] = target
-                        remaining.discard(name)
+                        delayed.pop(job, None)
+                    if failures < 4 or (transient and delayed[job][0] < now):
+                        delay = min(4.0, 0.5 * 2 ** min(3, failures - 1))
+                        retry[job] = time.monotonic() + delay
+                    else:
+                        delayed.pop(job, None)
+                        reason = str(exc) if transient else "分钟线缺失、未确认或校验失败"
+                        self._fail_page(name, reference, reason, target, remaining)
                     continue
+                delayed.pop(job, None)
                 attempts.pop(job, None)
                 retry.pop(job, None)
                 if reference:
                     refs[name] = result
+                    self.references_left -= 1
                 else:
                     self.loaded.add(name)
                     if result:
@@ -349,16 +416,51 @@ class Market:
                         self.warm.add(name)
             busy = set(pending.values())
             if last == end:
-                self._freeze(features, target, remaining, busy, refs, blocked)
+                self._freeze(features, target, remaining, busy, refs)
 
             if remaining and time.monotonic() >= getattr(features, "until", 0):
                 # 原仓、已热和接近补齐的优先。其余按本轮公开成交额分批，慢页不占其他通道。
                 jobs = [j for j in targets if j[0] in remaining]
                 if last == end:
                     jobs = [
-                        j for j in references if j[0] not in refs and j[0] not in blocked
+                        j
+                        for j in references
+                        if j[0] not in refs and j[0] not in self.reference_failures
                     ] + sorted(
                         jobs, key=lambda j: self.series[j[0]].next_open < end - PAGE * MINUTE
+                    )
+                # 月末只剩几十秒时，四个合约交替占用限速器会使第一个原仓也无法赶上。
+                # 先给在途原仓留出下一个请求位置。慢页超过四次发起间隔即让出通道。
+                priority = {
+                    j
+                    for j in jobs
+                    if j[0] in self.held
+                    and not j[1]
+                    and self.series[j[0]].next_open < last
+                    and (last == end or j[0] not in self.warm)
+                    and retry.get(j, 0) <= time.monotonic()
+                }
+                urgent = priority and (
+                    last == end
+                    or any(
+                        self.missing_pages(j[0]) * BATCH * INTERVAL * 1000 > target - 10000 - now
+                        for j in priority
+                    )
+                )
+                if urgent:
+                    jobs.sort(key=lambda j: not j[1] and j not in priority)
+                # 每八次目标派发预留一次给最久没得到服务的币，跨格保留轮次。
+                fair = self.turn % 8 == 7
+                if fair:
+                    jobs.sort(
+                        key=lambda j: (
+                            not j[1],
+                            j[0] not in self.held,
+                            last == end and self.series[j[0]].next_open < end - PAGE * MINUTE
+                            if not j[1]
+                            else False,
+                            self.served.get(j[0], 0),
+                        )
                     )
                 for job in jobs:
                     if len(pending) >= BATCH or self.stop.is_set():
@@ -366,6 +468,16 @@ class Market:
                     if job in busy or retry.get(job, 0) > time.monotonic():
                         continue
                     name, reference = job
+                    if (
+                        urgent
+                        and not reference
+                        and job not in priority
+                        and any(
+                            pending[f] in priority and time.monotonic() - at < INTERVAL * BATCH
+                            for f, at in launched.items()
+                        )
+                    ):
+                        break
                     spec = self.previous[name][1]
                     if reference:
                         task = pool.submit(
@@ -375,32 +487,72 @@ class Market:
                         series = self.series[name]
                         if series.next_open >= last or (last != end and name in self.warm):
                             continue
+                        self.turn += 1
+                        self.served[name] = self.turn
                         task = pool.submit(
                             _advance, features, client, series, self.pages[name], spec, last
                         )
                     pending[task] = job
+                    launched[task] = time.monotonic()
+                    if not reference and self.turn % 8 == 7:
+                        break
             if pending:
                 wait(pending, timeout=0.2, return_when=FIRST_COMPLETED)
             elif remaining:
                 self.stop.wait(0.2)
 
-    def _freeze(self, features, target, remaining, busy, refs, blocked):
+    def _fail_page(self, name, reference, reason, target, remaining):
+        if reference:
+            self.reference_failures[name] = reason
+        else:
+            self.page_failures[name] = reason
+            self.failed[name] = "本币" + reason
+            self.last[name] = target
+            remaining.discard(name)
+
+    def _reference_gap(self, name):
+        missing = sorted(set(self.reference_failures) - {name})
+        if not missing:
+            return False
+        self.reference_blocked.add(name)
+        refs = "、".join(k.split("-")[0] for k in missing)
+        self.failed[name] = refs + " 参考分钟线未按时核实"
+        return True
+
+    def _freeze(self, features, target, remaining, busy, refs):
         for name in list(remaining):
             if (name, False) in busy or self.series[name].next_open != target - MINUTE:
                 continue
             needed = set(REFERENCES) - {name}
-            if needed - refs.keys() and not needed & blocked:
+            if needed - refs.keys():
+                if self._reference_gap(name):
+                    remaining.remove(name)
+                    self.last[name] = target
                 continue
             try:
                 item = frozen_request(self.series[name], target, self.previous, refs)
-                require(features.account_clock() <= target - 10000, BAD)
+                at = features.account_clock()
+                require(at <= target - 10000, BAD)
                 self.ready[name] = item
+                self.first_ready.setdefault(name, at)
             except LOCAL as exc:
                 if getattr(exc, "kind", "") == "clock":
                     continue
                 self.failed[name] = "参考行情、精度或冻结时限不符"
             remaining.remove(name)
             self.last[name] = target
+
+    def missing_pages(self, name):
+        """按实际页边界计算未重验页数。磁盘命中、限流及重试会改变网络耗时。"""
+        series = self.series.get(name)
+        month = month_start(self.target)
+        start = series.next_open if series else min(month, self.target - 62 * MINUTE)
+        width = PAGE * MINUTE
+        return (
+            max(0, (self.target - MINUTE - month + width - 1) // width - (start - month) // width)
+            if start < self.target - MINUTE
+            else 0
+        )
 
     def close(self):
         self.stop.set()

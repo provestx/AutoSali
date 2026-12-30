@@ -14,6 +14,9 @@
           metrics(columns: 4).frame(minWidth: 720, idealWidth: 720, maxWidth: .infinity)
           metrics(columns: 2)
         }
+        if account.projectionVersion == 2 || account.reconciliationIssue != nil {
+          accounting
+        }
         if status.horizonSeconds == 900 {
           FifteenScanSummary(status: status)
         }
@@ -84,6 +87,24 @@
       }
     }
 
+    private var accounting: some View {
+      Panel("本场资金核对 · USDT", "策略账面净额含未实现盈亏。退出压力情景另扣标记名义的 5 bp 手续费及 20 bp 冲击，仅为估算。") {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 155), alignment: .leading)]) {
+          Metric(name: "已实现净额", value: Style.pnl(account.netRealized), caption: "含已核对费用")
+          Metric(name: "未实现", value: Style.pnl(account.unrealized), caption: "本场持仓")
+          Metric(name: "账面净额", value: Style.pnl(account.sessionNet), caption: "未扣未来退出费")
+          Metric(name: "退出后估算", value: Style.pnl(account.stressExitNet), caption: "压力情景")
+        }
+        if let issue = account.reconciliationIssue {
+          Label(issue, systemImage: "exclamationmark.triangle").foregroundStyle(Style.amber)
+        }
+        Text("退出费估算 \(Style.pnl(account.exitEstimate)) · 冲击估算 \(Style.pnl(account.exitImpactEstimate)) · 权益变化扣净转入及账面净额后差异 \(Style.pnl(account.attributionGap)) USDT")
+        if let stamp = account.billsThrough {
+          Text("账单核对至 " + DemoSessionStatus.eventTime(stamp)).font(.caption)
+        }
+      }
+    }
+
     private func direction(_ raw: String?) -> String {
       guard let raw, let n = Double(raw) else { return "待核实" }
       return n > 0 ? "增加" : n < 0 ? "减少" : "持平"
@@ -137,7 +158,7 @@
     private func position(_ item: Leg) -> DemoSessionStatus.Position? {
       account.positions?.first { $0.instId == item.instId }
     }
-    private var legs: [Leg] { book.items.sorted { $0.instId < $1.instId } }
+    private var legs: [Leg] { status.riskOrderedLegs }
     private var foreign: [DemoSessionStatus.Position] {
       let known = Set(book.items.map(\.instId))
       return (account.positions ?? []).filter { !known.contains($0.instId) }
@@ -200,6 +221,9 @@
         {
           Text(note).font(.callout).fixedSize(horizontal: false, vertical: true)
         }
+        if status.horizonSeconds == 900, let up = account.predictedLong, let other = account.predictedShort {
+          Text("本场模型方向 · 判涨 \(up) · 非涨 \(other) · 与策略方向及成交分开统计").font(.callout)
+        }
         if status.horizonSeconds == 900, let long = account.openedLong, let short = account.openedShort {
           HStack(spacing: 18) {
             Label("本场成交开仓 \(long + short) 笔", systemImage: "checkmark.circle")
@@ -249,7 +273,7 @@
 
     private func budget(_ name: String, _ value: String, _ limit: String) -> some View {
       VStack(alignment: .leading, spacing: 3) {
-        Text(name + " / 上限").font(.callout).foregroundStyle(.secondary)
+        Text(name + " / 上限（USDT）").font(.callout).foregroundStyle(.secondary)
         let pair = (Double(value).map(Style.money) ?? "—") + " / " + (Double(limit).map(Style.money) ?? "—")
         Text(pair).lineLimit(1).minimumScaleFactor(0.8).help(value + " / " + limit + " USDT")
           .font(.callout.weight(.medium).monospacedDigit())
@@ -280,10 +304,12 @@
 
     private func protection(_ item: Leg) -> some View {
       VStack(alignment: .leading, spacing: 2) {
-        if item.receiptReserved == true {
+        if status.urgentSymbols[item.instId] != nil {
+          Text("保护或退出待核").foregroundStyle(Style.loss)
+        } else if item.receiptReserved == true {
           Text("保护匹配 · 明细待齐").foregroundStyle(Style.amber)
         } else if book.checkingReceipt == true && item.report == "accepted" && !item.covered && status.reviewRequired != true {
-          Text("成交核验中").foregroundStyle(Color.accentColor)
+          Text("成交与保护待核").foregroundStyle(Style.amber)
         } else {
           Text(item.covered ? "兜底已核实" : "兜底待核实")
             .foregroundStyle(item.covered ? Style.teal : Style.loss)
@@ -297,8 +323,8 @@
           Text("合约")
           Text("方向")
           Text("净张数")
-          Text("名义 / 占用")
-          Text("当前仓净盈亏")
+          Text("名义 / 占用（USDT）")
+          Text("当前仓净盈亏（USDT）")
           Text("止损 / 兜底")
           Text(status.rolling ? "复评 · 北京" : "到期 · 北京")
           Text("最近回执")
@@ -367,58 +393,31 @@
     private var eligible: Int { status.fifteenEligible ?? 0 }
     private var warm: Int { status.fifteenWarm ?? status.fifteenReady ?? 0 }
     private var ready: Int { status.fifteenReady ?? 0 }
-    private var headline: String {
-      if status.state != .running { return status.title }
-      if status.pending == true { return "正在核对委托回执" }
-      if status.reviewRequired == true { return "需要复核，暂停新增" }
-      if status.hasPosition == true { return "持仓中 · 持续核对保护" }
-      if let result = outcome, result.predicted > 0 {
-        let reviewing = (result.rechecking ?? 0) > 0 && (status.fifteenQueue ?? 0) > 0
-        if reviewing { return "暂未开仓 · 等待重新核价" }
-        if result.entered == 0 { return "暂未开仓 · 没有符合条件的信号" }
-        if result.price == result.entered { return "暂未开仓 · 价格偏离超过 0.2%" }
-        if result.checked > 0 && result.checked == result.rejected { return "暂未开仓 · 入场复核未通过" }
-        if (status.fifteenQueue ?? 0) > 0 { return "已选出候选 · 等待入场复核" }
+    private var headline: String { status.fifteenHeadline }
+
+    @ViewBuilder private var coverage: some View {
+      if let target = status.fifteenTarget {
+        Text("本格目标 " + DemoSessionStatus.eventTime(target)).fontWeight(.medium)
       }
-      if status.fifteenPreview == true { return "等待下一采集时段" }
-      if warm < eligible && status.warmingFifteen == true { return "正在预热 · 已补齐 \(warm) / \(eligible)" }
-      if ready > 0 && (status.fifteenPredicted ?? 0) == 0 { return "行情已就绪 · 等待预测时点" }
-      if warm > 0 && status.warmingFifteen == true { return "历史已齐 · 等待最后一分钟收盘" }
-      return "当前空仓"
-    }
-    private func count(_ name: String, _ value: Int, _ tint: Color) -> some View {
-      VStack(alignment: .leading, spacing: 5) {
-        Text(name).font(.callout).foregroundStyle(.secondary)
-        Text(String(value)).font(.title2.bold().monospacedDigit()).foregroundStyle(tint)
-      }.frame(maxWidth: .infinity, alignment: .leading)
-        .padding(12).background(Style.inset, in: RoundedRectangle(cornerRadius: 10))
-        .accessibilityElement(children: .combine)
+      if status.fifteenPreview != true {
+        Text("清单 \(status.fifteenScanned ?? 0) · 候选 \(eligible) · 历史已齐 \(warm) · 就绪 \(ready) · 未核实 \(status.fifteenFailed ?? 0) · 下轮续读 \(status.fifteenDeferred ?? 0)")
+        if let ms = status.fifteenBudgetMs, let pages = status.fifteenPagesRemaining {
+          Text("快照距冻结 \(ms) ms · 待补 \(pages) 页 · 缓存命中 \(status.fifteenCacheHits ?? 0) · 下载 \(status.fifteenFetched ?? 0) · 重取 \(status.fifteenRefetched ?? 0) · 失效 \(status.fifteenCacheInvalid ?? 0)")
+            .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+        }
+      }
     }
     var body: some View {
       Panel("15 分钟模拟") {
+        if status.hasPosition == true || status.pending == true || !status.urgentSymbols.isEmpty {
+          Label("原仓及在途占席 · 保护与回执请在「持仓与收尾」逐币核对", systemImage: "shield")
+            .foregroundStyle(status.urgentSymbols.isEmpty ? Style.amber : Style.loss)
+        }
         ViewThatFits(in: .horizontal) {
           HStack(spacing: 16) { title.fixedSize(); Spacer(); countdown.fixedSize() }
           VStack(alignment: .leading, spacing: 8) { title; countdown }
         }
-        if let result = outcome, result.predicted > 0 {
-          Text("最近一轮 · " + DemoSessionStatus.beijingTime(result.target))
-            .font(.callout).foregroundStyle(.secondary)
-          LazyVGrid(columns: [GridItem(.adaptive(minimum: 117), spacing: 8)], spacing: 8) {
-            count("有效预测", result.predicted, Style.ink)
-            count("信号未达标", result.signal, Style.ink)
-            count("风险筛除", result.tail, Style.amber)
-            if result.unverified > 0 { count("未核实", result.unverified, Style.amber) }
-            if result.other > 0 { count("原仓复评", result.other, Style.violet) }
-            count("开仓候选", result.entered, Style.teal)
-            count("价格超限", result.price, result.price == 0 ? Style.ink : Style.amber)
-          }
-          if result.price > 0 {
-            let code = result.price == 1 && result.entered == 1 ? (result.lastSymbol?.components(separatedBy: "-").first ?? "") : "\(result.price) 个合约"
-            Label(code + " 标记价偏离预测基准超过 0.2%，未提交。" +
-              ((result.rechecking ?? 0) > 0 && (status.fifteenQueue ?? 0) > 0 ? "本轮仍可重新核价。" : ""),
-              systemImage: "shield.lefthalf.filled").font(.callout).foregroundStyle(Style.amber)
-          }
-        }
+        coverage
         if status.warmingFifteen == true && eligible > 0 {
           HStack {
             Text(warm == eligible ? "等待末段收盘" : "历史预热")
@@ -427,9 +426,15 @@
           }.font(.callout)
         }
         if let text = status.experimentMessage,
+          text != outcome?.missingForecast, text != outcome?.registrationWarning,
           text != "标记价格偏离预测基准超过二十基点。", text != "标记价格偏离超限，尚未提交，稍后重新核价。",
           (eligible == 0 && status.warmingFifteen != true) || !text.hasPrefix("已扫描市场") {
           Text(text).fixedSize(horizontal: false, vertical: true).font(.callout).foregroundStyle(.secondary)
+        }
+        if let result = outcome {
+          Divider()
+          FifteenAssessment(result: result, currentTarget: status.fifteenTarget, queue: status.fifteenQueue)
+            .id(result.target)
         }
         DisclosureGroup("行情、策略与预测详情") {
           VStack(alignment: .leading, spacing: 8) {
@@ -437,9 +442,10 @@
             if let at = status.fifteenScannedAt {
               Text("清单 " + DemoSessionStatus.beijingTime(at) + " · 扫描 \(status.fifteenScanned ?? 0) · 候选 \(eligible)")
               Text("已读取 \(status.fifteenLoaded ?? 0) · 缓存 \(status.fifteenReused ?? 0) · 历史已齐 \(warm) · 下轮续读 \(status.fifteenDeferred ?? 0)")
-              Text("输入就绪 \(ready) · 缺数 \(status.fifteenFailed ?? 0) · 预测 \(status.fifteenPredicted ?? 0)")
+              Text("当前清单 · 输入就绪 \(ready) · 尚未核实 \(status.fifteenFailed ?? 0)")
             }
-            Text("预测基于匿名公开行情，成交以官方模拟盘回执为准。")
+            Text("预测基于匿名公开行情，成交以官方模拟盘回执为准。区间和方向命中不代表扣费后盈利，多币外推可能同向出错。")
+            if let count = status.fifteenDueCount { Text("待到期或补核标签 \(count) 个 · 缺失不能按零收益计") }
             recent
           }.font(.callout.monospacedDigit()).padding(.top, 6)
         }
@@ -460,15 +466,90 @@
       if let point = status.fifteenPoint {
         Divider()
         Text("最近预测 · " + point.instId + (point.mode == "extrapolated" ? " · 实验外推，未原生训练" : " · 原生")
-          + (point.costCovered ? " · 预测覆盖估计成本" : " · 未覆盖估计成本"))
-        Text(DemoSessionStatus.beijingTime(point.targetStart) + (point.decisionUp ? " · 判涨" : " · 判跌")
-          + String(format: " · 上涨概率 %.2f%% · 预测收益 %+.3f bp", (Double(point.probabilityUp) ?? 0) * 100, Double(point.expectedReturnBps) ?? 0))
-        Text(String(format: "5%% / 50%% / 95%% 分位  %.3f / %.3f / %.3f bp", point.q05Bps, point.q50Bps, point.q95Bps))
+          + (point.costCovered ? " · 预测绝对值覆盖策略对照成本" : " · 未覆盖策略对照成本"))
+        let timing = DemoSessionStatus.beijingTime(point.targetStart) + (point.decisionUp ? " · 判涨" : " · 非涨")
+        let forecast = "上涨概率 " + DemoNumber.probability(point.probabilityUp) + " · 预测收益 " + DemoNumber.bps(point.expectedReturnBps)
+        Text(timing + " · " + forecast).help("预测原值 " + point.expectedReturnBps + " bp")
+        let quantiles = [point.q05Bps, point.q50Bps, point.q95Bps].map { DemoNumber.formatted($0, digits: 3) }
+        Text("5% / 50% / 95% 分位  " + quantiles.joined(separator: " / ") + " bp")
         Text("区间来源 " + point.quantileSources.joined(separator: "、")).foregroundStyle(.secondary)
       }
       if let label = status.fifteenLabel {
-        Text((label.instId ?? "BTC-USDT-SWAP") + " · " + DemoSessionStatus.beijingTime(label.targetStart) + String(format: " · 已到期标的收益 %+.3f bp", label.actualBps))
+        Text((label.instId ?? "BTC-USDT-SWAP") + " · " + DemoSessionStatus.beijingTime(label.targetStart) + " · 已到期标的收益 " + DemoNumber.formatted(label.actualBps, digits: 3, signed: true) + " bp")
       }
+    }
+  }
+
+  /// 只显示对应目标的冻结证据。新格的清单、回读进度和倒计时留在上方。
+  private struct FifteenAssessment: View {
+    let result: DemoSessionStatus.FifteenOutcome
+    let currentTarget: Int?
+    let queue: Int?
+
+    var body: some View {
+      VStack(alignment: .leading, spacing: 8) {
+        Text(result.heading(currentTarget: currentTarget)).font(.headline.monospacedDigit())
+        if let reason = result.missingForecast {
+          Label("有效预测 0 · " + reason, systemImage: "exclamationmark.triangle")
+            .foregroundStyle(Style.amber).fontWeight(.medium)
+            .accessibilityIdentifier("demo.fifteen.missed")
+          diagnostics
+        } else {
+          Text(result.registrationSummary).font(.callout.monospacedDigit())
+          if let warning = result.registrationWarning {
+            Label(warning, systemImage: "exclamationmark.triangle").foregroundStyle(Style.amber)
+              .accessibilityIdentifier("demo.fifteen.registrationIssue")
+          }
+          if result.late == true {
+            Label("该目标已错过落账截止，禁止新增。", systemImage: "clock").foregroundStyle(Style.amber)
+          }
+          if result.registered != 0 && result.late != true { screening }
+          DisclosureGroup("展开本次采集与签发诊断") { diagnostics }
+            .accessibilityIdentifier("demo.fifteen.diagnostics")
+        }
+      }.fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+    }
+
+    private var diagnostics: some View {
+      VStack(alignment: .leading, spacing: 4) {
+        ForEach(result.diagnostics, id: \.self) { line in Text(line) }
+        Text("预测使用冻结行情。登记意图还须有合格报价，成交以模拟盘回执为准。")
+          .foregroundStyle(.secondary)
+      }.frame(maxWidth: .infinity, alignment: .leading).font(.callout.monospacedDigit())
+    }
+
+    @ViewBuilder private var screening: some View {
+      LazyVGrid(columns: [GridItem(.adaptive(minimum: 117), spacing: 8)], spacing: 8) {
+        count("信号未达标", result.signal, Style.ink)
+        count("尾部风险筛除", result.tail, Style.amber)
+        if result.unverified > 0 { count("未核实", result.unverified, Style.amber) }
+        if result.other > 0 { count("原仓复评", result.other, Style.violet) }
+        count("开仓候选", result.entered, Style.teal)
+        count("价格超限", result.price, result.price == 0 ? Style.ink : Style.amber)
+      }
+      if let longs = result.longCount, let shorts = result.shortCount {
+        Text("意图多 / 空 \(longs) / \(shorts) · 其中外推 \(result.longTransfer ?? 0) / \(result.shortTransfer ?? 0) · 等待空席 \(result.standby ?? 0)")
+          .font(.callout.monospacedDigit())
+        if let covered = result.coveredSignals {
+          Text("按策略判向，预测均值覆盖对照成本 \(covered) 个。相同方向的外推币可能共同亏损。仅在空席核清后补位。")
+            .font(.caption).foregroundStyle(.secondary)
+        }
+      }
+      if result.price > 0 {
+        let rechecking = result.target == currentTarget && (result.rechecking ?? 0) > 0 && (queue ?? 0) > 0
+        let detail = rechecking ? "该目标仍在重新核价。" : ""
+        Label("\(result.price) 个合约标记价偏离预测基准超过 0.2%，未提交。\(detail)",
+          systemImage: "shield.lefthalf.filled").font(.callout).foregroundStyle(Style.amber)
+      }
+    }
+
+    private func count(_ name: String, _ value: Int, _ tint: Color) -> some View {
+      VStack(alignment: .leading, spacing: 5) {
+        Text(name).font(.callout).foregroundStyle(.secondary)
+        Text(String(value)).font(.title2.bold().monospacedDigit()).foregroundStyle(tint)
+      }.frame(maxWidth: .infinity, alignment: .leading)
+        .padding(12).background(Style.inset, in: RoundedRectangle(cornerRadius: 10))
+        .accessibilityElement(children: .combine)
     }
   }
 

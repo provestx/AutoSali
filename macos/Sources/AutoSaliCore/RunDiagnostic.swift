@@ -285,7 +285,7 @@ public struct RunDiagnostic: Decodable, Sendable, Equatable {
     return Self.stages[faultStage] != nil && Self.issues[faultKind] != nil
       && Self.endpoints[faultEndpoint] != nil
       && faultRequestId.range(of: #"\A[0-9a-f]{32}\z"#, options: .regularExpression) != nil
-      && (faultCode.map { $0.range(of: #"\A[0-9]{5}\z"#, options: .regularExpression) != nil }
+      && (faultCode.map { $0.range(of: #"\A[0-9]{1,5}(?:_[0-9]{1,4})?\z"#, options: .regularExpression) != nil }
         ?? true)
       && (faultHTTP.map { (100...599).contains($0) } ?? true)
       && (faultCheck.map { Self.checks[$0] != nil } ?? true)

@@ -39,7 +39,8 @@
               .environment(\.timeZone, TimeZone(secondsFromGMT: 0)!)
               .environment(\.calendar, Calendar(identifier: .gregorian))
               .onChange(of: choice.day) { _, _ in choice.clearResult() }
-            Text("按目标日统计，范围为北京时间当天 08:00 至次日 08:00。")
+            let start = Int(floor(choice.day.timeIntervalSince1970 / 86400)) * 86_400_000
+            Text("北京时间 " + ShanghaiClock.event(start) + " 至 " + ShanghaiClock.event(start + 86_400_000) + "（不含）")
               .font(.callout).foregroundStyle(.secondary)
           }
           if let report = choice.report {
