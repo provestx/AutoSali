@@ -422,6 +422,13 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
   public let canFifteen, warmingFifteen: Bool?
   public let horizonSeconds, nextFifteenAt: Int?
   public let fifteenDigest: String?
+  public let pairVersion, pairManifest: String?
+  public let pairMature, pairRequired: Int?
+  public var frozenPair: PairPlan? {
+    guard let version = pairVersion, let manifest = pairManifest, let policy = intentPolicy else { return nil }
+    return PairPlan(version: version, manifest: manifest,
+      strategy: policy.rule.id + " " + policy.rule.version, seats: policy.capacity)
+  }
   public let intentPolicy: RunStrategy?
   public struct FifteenOutcome: Decodable, Equatable, Sendable {
     public let target, predicted, entered, signal, tail, unverified, other, checked, price, rejected: Int
@@ -636,6 +643,9 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
 
   public var experimentMessage: String? {
     guard let experimentStatus, !experimentStatus.isEmpty else { return nil }
+    if pairVersion != nil, experimentStatus.range(
+      of: #"\A[\u4e00-\u9fff0-9 ，。；、！？（）：“”·/…]{1,120}\z"#, options: .regularExpression
+    ) != nil { return experimentStatus }
     if let outcome = fifteenOutcome,
       experimentStatus == outcome.missingForecast || experimentStatus == outcome.registrationWarning {
       return experimentStatus
@@ -858,6 +868,13 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
       guard horizonSeconds == 900, intentPolicy.valid, intentPolicy.rule.intent,
         intentPolicy.rule.horizons?.contains(900) == true else { throw ClientError.mismatch }
     }
+    if pairVersion != nil || pairManifest != nil || pairMature != nil || pairRequired != nil {
+      guard let plan = frozenPair, plan.valid, horizonSeconds == 900, fifteenReview == .strict,
+        pairManifest == fifteenDigest, budgetChoice == plan.seats * 5,
+        pairRequired == nil || pairRequired == 96,
+        pairMature.map({ (0...96).contains($0) }) != false
+      else { throw ClientError.mismatch }
+    }
     if horizonSeconds != nil {
       guard horizonSeconds == 900, model == Self.fifteenName, strategy == nil, threeMinute == true,
         // 旧版账户读故障会留下空面板。接受空容器，拒绝跨周期内容与时间。
@@ -1033,7 +1050,7 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
 /// 错误仅取已知类别或欧易代码，不回显后台正文、请求头、账户标识或系统路径。
 public enum DemoSessionFault: Error, Sendable, Equatable {
   case environment, clock, passphrase, network, permissions, identity, auth, keychain, model, threeModel
-  case intentExpired, intentPeriod, intentSeats, intentChanged
+  case intentExpired, intentPeriod, intentSeats, intentChanged, pairMissing, pairUnavailable
   case conflict, unknown, missing, limited, timeout, balanceData
   case accountUID, accountType, accountMode, positionMode, autoLoan, copyRole
   case assetCurrency, assetTime, assetDebt, assetBusy, assetUnverified
@@ -1080,6 +1097,8 @@ public enum DemoSessionFault: Error, Sendable, Equatable {
       case "intent_period": self = .intentPeriod
       case "intent_seats": self = .intentSeats
       case "intent_changed": self = .intentChanged
+      case "pair_missing": self = .pairMissing
+      case "pair_unavailable": self = .pairUnavailable
       case "three_model": self = .threeModel
       case "model": self = .model
       case "conflict": self = .conflict
@@ -1119,6 +1138,8 @@ public enum DemoSessionFault: Error, Sendable, Equatable {
     case .intentExpired: return "部署和策略的共同有效期未覆盖下一目标，请检查更新。原仓仍可收尾。"
     case .intentPeriod: return "策略未声明当前预测时效，请选择支持相应周期的策略。"
     case .intentSeats: return "席位超过已签名的策略或模型范围，请重新核对本场上限。"
+    case .pairMissing: return "请在更新中心安装并核验配对模型、策略和算子。"
+    case .pairUnavailable: return "配对版本、签名或撤销信息未通过核验，暂停新增。请在更新中心核对。"
     case .intentChanged: return "模型、策略或席位与确认不符。恢复原场须核对原摘要。"
     case .threeModel: return "双周期预测未核实。请在更新中心重新核对 ProvMO 0.1，再验证连接。"
     case .model: return "模型尚未核实。请在 ProvMO 页面检查本机版本与完整性。"
@@ -1128,9 +1149,23 @@ public enum DemoSessionFault: Error, Sendable, Equatable {
   }
 }
 
+/// 新场从核验过的本机安装项选择，原场只读取冻结的版本和席位。
+public struct PairPlan: Sendable, Equatable {
+  public let version, manifest, strategy: String
+  public let seats: Int
+  var valid: Bool {
+    componentVersion(version) != nil && validHex(manifest, count: 64) && (2...5).contains(seats)
+  }
+  public var budget: String {
+    "每腿目标名义不超过权益 4%，总名义预算上限为权益的 \(seats * 5)%（\(seats) 席 × 5%）。"
+  }
+  public static let warmup = "首次冷启动需连续积累 96 个成熟观测格，约 26 小时。合格历史可复用，不回填缺失预测。"
+}
+
 public enum DemoSessionRequest: Sendable {
   case configure(DemoSessionInput)
   case fifteen(String, finish: Bool)
+  case pair(PairPlan, finish: Bool)
   case planned(String, RunStrategy, DemoSessionStatus.FifteenReview?, Int)
   case catalog(RunStrategy)
   case configuredThree(RunStrategy?, Int, Bool, Bool, Bool, Bool, previousTrial: Bool)
@@ -1147,6 +1182,8 @@ public enum DemoSessionRequest: Sendable {
       var sizingSha256, reviewSha256, featureSha256: String?
       var strategyLimit, notionalPercent: Int?
       var fullBudget, finishNow: Bool?
+      var version, manifest: String?
+      var seats: Int?
     }
     var body: Body
     var request = self
@@ -1203,6 +1240,10 @@ public enum DemoSessionRequest: Sendable {
       body = Body(op: "demoFifteen", model: DemoSessionStatus.fifteenName, confirmed: true,
         contract: DemoSessionStatus.fifteenContract, modelDigest: digest, strategySha256: pick.digest,
         reviewSha256: review?.rawValue, strategyLimit: pick.limit)
+    case .pair(let plan, let finish):
+      guard let revision, validHex(revision, count: 32), plan.valid else { throw ClientError.mismatch }
+      body = Body(op: "demoPair", confirmed: true, finishNow: finish ? true : nil,
+        version: plan.version, manifest: plan.manifest, seats: plan.seats)
     case .fifteen(let digest, let finish):
       guard let revision, revision.range(of: #"\A[a-f0-9]{32}\z"#, options: .regularExpression) != nil,
         digest.range(of: #"\A[a-f0-9]{64}\z"#, options: .regularExpression) != nil
@@ -1291,6 +1332,7 @@ public struct DemoSessionControls: Sendable {
     }
     public let fifteenDigest: String?
     public let deployment: DemoDeployment.Package?
+    public let pair: PairPlan?
     public var nextTarget: Int? { DemoDeployment.nextTarget(at: at, offset: status.serverOffsetMs ?? 0) }
     public var lastTarget: Int? {
       guard let deployment else { return nil }
@@ -1329,13 +1371,14 @@ public struct DemoSessionControls: Sendable {
     case experiment = "ProvMO 0.1 · 24 小时官方模拟实验"
     case three = "ProvMO 0.1 · 180 秒模拟探索"
     case fifteen = "ProvMO · 15 分钟模拟探索"
+    case pair = "ProvMO · 900 秒配对模拟"
 
     public var action: Action {
       switch self {
       case .monitor: return .monitor
       case .history: return .start
       case .experiment: return .experiment
-      case .three, .fifteen: return .three
+      case .three, .fifteen, .pair: return .three
       }
     }
   }
@@ -1343,8 +1386,17 @@ public struct DemoSessionControls: Sendable {
   public var mode: Mode = .monitor {
     didSet { if oldValue != mode { cancel() } }
   }
+  public var pairSelection: FlowCheck? {
+    didSet { if oldValue != pairSelection && mode == .pair && status?.startedAt == nil { cancel() } }
+  }
+  public var pairSeats = 5 { didSet { if oldValue != pairSeats { cancel() } } }
+  public var selectedPair: PairPlan? {
+    if let status, status.startedAt != nil || status.resumeExits == true { return status.frozenPair }
+    guard let item = pairSelection, item.operators else { return nil }
+    return PairPlan(version: item.version, manifest: item.manifest, strategy: item.strategy, seats: pairSeats)
+  }
   public var deployment: DemoDeployment.Package? {
-    didSet { if oldValue != deployment && confirming?.exitsOnly != true { cancel() } }
+    didSet { if mode != .pair && oldValue != deployment && confirming?.exitsOnly != true { cancel() } }
   }
   public var useCatalog = false { didSet { if oldValue != useCatalog { cancel() } } }
   public var publicInput = false { didSet { if oldValue != publicInput { cancel() } } }
@@ -1375,7 +1427,7 @@ public struct DemoSessionControls: Sendable {
     }
   }
   public var nextStrategy: RunStrategy? {
-    didSet { if oldValue != nextStrategy { cancel() } }
+    didSet { if mode != .pair && oldValue != nextStrategy { cancel() } }
   }
   private var selectedPlan: RunStrategy? { nextStrategy?.selecting(positionLimit) }
   public var selected: Bool {
@@ -1401,7 +1453,7 @@ public struct DemoSessionControls: Sendable {
       cancel()
       configuring = false
     }
-    if value == nil || ((mode == .experiment || mode == .three || mode == .fifteen) && status?.sessionId != value?.sessionId) {
+    if value == nil || ((mode == .experiment || mode == .three || mode == .fifteen || mode == .pair) && status?.sessionId != value?.sessionId) {
       mode = .monitor
     }
     if confirming?.action == .retire && (value?.permitsRetirement != true || value?.finishRemaining != status?.finishRemaining) {
@@ -1411,7 +1463,8 @@ public struct DemoSessionControls: Sendable {
       confirmation.nextTarget != DemoDeployment.nextTarget(at: ms, offset: value?.serverOffsetMs ?? 0) {
       cancel()
     }
-    if confirming?.action == .three && value?.permitsThree(at: ms, fifteen: mode == .fifteen) != true { cancel() }
+    if confirming?.action == .three && value?.permitsThree(at: ms, fifteen: mode == .fifteen || mode == .pair) != true { cancel() }
+    if confirming?.pair != nil && value?.frozenPair != status?.frozenPair { cancel() }
     if confirming?.action == .experiment && value?.permitsExperiment(at: ms) != true { cancel() }
     status = value
     snapshotAt = ms
@@ -1430,6 +1483,15 @@ public struct DemoSessionControls: Sendable {
     guard let status = current(at: now) else { return false }
     switch action {
     case .three:
+      if mode == .pair {
+        guard let plan = selectedPair, plan.valid, status.permitsThree(at: now, fifteen: true),
+          status.startedAt == nil || plan == status.frozenPair,
+          status.resumeExits != true || plan == status.frozenPair,
+          status.resumeExits == true || status.reviewRequired != true
+        else { return false }
+        return submittedRevision != status.revision && fault == nil
+      }
+      if status.pairManifest != nil { return false }
       if mode == .fifteen {
         let digest = status.resumeExits == true ? status.fifteenDigest : deployment?.digest
         if status.resumeExits != true {
@@ -1480,7 +1542,8 @@ public struct DemoSessionControls: Sendable {
     confirming = Confirmation(action: action, at: now, status: status,
       fifteenDigest: action == .three && mode == .fifteen ? status.fifteenDigest ?? deployment?.digest : nil,
       deployment: action == .three && mode == .fifteen && status.resumeExits != true ? deployment : nil,
-      strategy: action == .three && status.resumeExits != true ? pick : nil,
+      pair: action == .three && mode == .pair ? selectedPair : nil,
+      strategy: action == .three && mode != .pair && status.resumeExits != true ? pick : nil,
       publicInput: status.startedAt == nil ? publicInput : status.featureSha256 != nil,
       costAware: status.startedAt == nil ? costAware : status.reviewSha256 != DemoSessionStatus.legacyReview,
       strictCost: status.startedAt == nil ? strictCost : status.reviewSha256 == DemoSessionStatus.reviewContract,
@@ -1501,6 +1564,7 @@ public struct DemoSessionControls: Sendable {
       status.reviewSha256 == proposal.status.reviewSha256,
       status.strategy == proposal.status.strategy, status.budgetChoice == proposal.status.budgetChoice,
       status.intentPolicy == proposal.status.intentPolicy, status.fifteenDigest == proposal.status.fifteenDigest,
+      status.frozenPair == proposal.status.frozenPair,
       status.source == proposal.status.source, status.verifiedAt == proposal.status.verifiedAt,
       allows(proposal.action, at: now, modelReady: modelReady)
     else { return nil }
@@ -1508,6 +1572,11 @@ public struct DemoSessionControls: Sendable {
     case .monitor: return .monitor
     case .three:
       // 本机拒绝过期确认时没有产生请求，不能提前占用后台版本的防重标记。
+      if mode == .pair {
+        guard let plan = proposal.pair, plan == selectedPair else { return nil }
+        submittedRevision = status.revision
+        return .pair(plan, finish: proposal.exitsOnly)
+      }
       if let digest = proposal.fifteenDigest, !proposal.exitsOnly {
         guard proposal.nextTarget == DemoDeployment.nextTarget(at: now, offset: status.serverOffsetMs ?? 0),
           proposal.deployment == deployment, let plan = proposal.strategy,

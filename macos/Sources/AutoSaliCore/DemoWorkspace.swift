@@ -75,13 +75,13 @@ extension DemoSessionControls {
   public func canPrepareExits(at now: Int) -> Bool {
     guard current(at: now)?.resumeExits == true else { return false }
     var draft = self
-    draft.mode = current(at: now)?.horizonSeconds == 900 ? .fifteen : .three
+    draft.mode = current(at: now)?.pairManifest != nil ? .pair : current(at: now)?.horizonSeconds == 900 ? .fifteen : .three
     return draft.allows(.three, at: now, modelReady: false)
   }
 
   public mutating func prepareExits(at now: Int) {
     guard canPrepareExits(at: now) else { cancel(); return }
-    mode = current(at: now)?.horizonSeconds == 900 ? .fifteen : .three
+    mode = current(at: now)?.pairManifest != nil ? .pair : current(at: now)?.horizonSeconds == 900 ? .fifteen : .three
     prepare(.three, at: now, modelReady: false)
   }
 }

@@ -23,6 +23,7 @@ SHAPES = {
     "demoRecover": {"confirmed"},
     "demoRetire": {"confirmed"},
     "demoFifteen": {"model", "confirmed", "contract", "modelDigest"},
+    "demoPair": {"version", "manifest", "seats", "confirmed"},
     "demoThree": {"model", "confirmed", "contract"},
     "demoExperiment": {"model", "confirmed", "contract"},
     "demoStart": {"model", "confirmed"},
@@ -113,6 +114,10 @@ def _error(exc):
         return {"kind": exc.kind if exc.kind in known else "unknown", "code": code}
     if isinstance(exc, Rejected):
         codes = {
+            "配对操作与本场确认的模型、策略、席位或模拟专户不符": "intent_changed",
+            "配对版本已变化": "intent_changed",
+            "请先安装配对模型与算子": "pair_missing",
+            "当前模拟清单已撤销该版本、提交或原件": "pair_unavailable",
             "模型或策略不覆盖下一目标，不能启动": "intent_expired",
             "模型与策略无共同有效期": "intent_expired",
             "模拟部署权重尚未冻结或已过期，请在更新中心核对。原仓保护与退出保持有效。": "intent_expired",
@@ -300,7 +305,12 @@ class DemoController:
                 _refuse()
         immediate = "finishNow" in req
         if immediate:
-            if req["finishNow"] is not True or op not in ("demoEnd", "demoThree", "demoFifteen"):
+            if req["finishNow"] is not True or op not in (
+                "demoEnd",
+                "demoThree",
+                "demoFifteen",
+                "demoPair",
+            ):
                 _refuse()
             required.add("finishNow")
         if set(req) != required or ("confirmed" in fields and req["confirmed"] is not True):
@@ -308,7 +318,7 @@ class DemoController:
         view = self.snapshot()
         if immediate and (
             not view.get("threeMinute")
-            or (op in ("demoThree", "demoFifteen") and not view.get("resumeExits"))
+            or (op in ("demoThree", "demoFifteen", "demoPair") and not view.get("resumeExits"))
         ):
             _refuse()
         if op == "demoPause":
@@ -367,8 +377,38 @@ class DemoController:
             or view["hasPosition"]
         ):
             _refuse()
+        if op == "demoPair":
+            version, manifest, seats = req["version"], req["manifest"], req["seats"]
+            resume = bool(view.get("resumeExits"))
+            if (
+                not self.connected
+                or not self._official(view)
+                or view.get("orderAccess") is not False
+                or not view.get("canFifteen")
+                or not view.get("verified")
+                or type(version) is not str
+                or not re.fullmatch(r"(?:0|[1-9][0-9]{0,5})(?:\.(?:0|[1-9][0-9]{0,5})){2}", version)
+                or type(manifest) is not str
+                or not re.fullmatch("[a-f0-9]{64}", manifest)
+                or type(seats) is not int
+                or not 2 <= seats <= 5
+                or resume != immediate
+                or (not resume and (view["pending"] or view["hasPosition"] or view["finishing"]))
+                or (
+                    (view.get("startedAt") or resume)
+                    and (
+                        view.get("pairVersion") != version
+                        or view.get("pairManifest") != manifest
+                        or view.get("fifteenDigest") != manifest
+                        or (view.get("intentPolicy") or {}).get("limit") != seats
+                    )
+                )
+            ):
+                _refuse()
         if op == "demoFifteen" and (
-            (view.get("resumeExits") and (target or rolling))
+            view.get("pairManifest") is not None
+            or view.get("pairVersion") is not None
+            or (view.get("resumeExits") and (target or rolling))
             or (target and not rolling)
             or (
                 view.get("startedAt")
@@ -465,12 +505,20 @@ class DemoController:
                 keys = DemoKeys(*parts) if req["uid"] else DemoLookup(*parts[1:])
             except Rejected:
                 raise DemoError("authentication", "模拟凭据格式异常") from None
-        if op in ("demoStart", "demoMonitor", "demoExperiment", "demoThree", "demoFifteen"):
+        if op in (
+            "demoStart",
+            "demoMonitor",
+            "demoExperiment",
+            "demoThree",
+            "demoFifteen",
+            "demoPair",
+        ):
             self.cancelled.clear()
         self.revision = uuid4().hex
         self.busy = {
             "demoThree": "starting",
             "demoFifteen": "starting",
+            "demoPair": "starting",
             "demoExperiment": "starting",
             "demoStart": "starting",
             "demoMonitor": "starting",
@@ -484,6 +532,8 @@ class DemoController:
         payload = {k: req[k] for k in identity} if catalog else keys
         if immediate:
             payload = True
+        if op == "demoPair":
+            payload = (req["version"], req["manifest"], req["seats"], immediate)
         if op == "demoFifteen":
             payload = (
                 req["modelDigest"],
@@ -529,6 +579,18 @@ class DemoController:
             demo_vault.delete()
             self._marker(False)
             return _resting(self.conn)
+        if op == "demoPair":
+            version, manifest, seats, immediate = keys
+            if bool(self.session.snapshot().get("resumeExits")) != immediate:
+                _refuse()
+            return self.session.pair_minute(
+                self.cancelled,
+                version=version,
+                manifest=manifest,
+                seats=seats,
+                confirmed=True,
+                fast_finish=immediate,
+            )
         if op == "demoFifteen":
             digest, immediate, resume, policy, seats, mode, target = keys
             if bool(self.session.snapshot().get("resumeExits")) != resume:
@@ -587,9 +649,10 @@ class DemoController:
             row = getattr(exc, "session_fault", None) or demo_fault.details(
                 exc, "connect" if op in ("demoVerify", "demoConfigure") else "session", now_ms()
             )
-            return dict(
-                view, state="blocked", verified=False, canStart=False, fault=row, **_error(exc)
-            )
+            error = _error(exc)
+            if op == "demoPair" and isinstance(exc, Rejected) and error["kind"] == "unknown":
+                error = {"kind": "pair_unavailable"}
+            return dict(view, state="blocked", verified=False, canStart=False, fault=row, **error)
 
     async def _run(self):
         try:
@@ -673,9 +736,11 @@ class DemoController:
                 self.wake.clear()
                 op, keys = self.pending or ("tick", None)
                 self.pending = None
-                if op in ("demoFifteen", "demoThree") and not self.session.snapshot().get(
-                    "resumeExits"
-                ):
+                if op in (
+                    "demoFifteen",
+                    "demoThree",
+                    "demoPair",
+                ) and not self.session.snapshot().get("resumeExits"):
                     seed = await asyncio.to_thread(self.resident.yield_market)
                     self.session.public_history = seed if op == "demoFifteen" else None
                 try:

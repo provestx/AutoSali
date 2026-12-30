@@ -148,15 +148,28 @@ extension DemoSessionStatus {
 
   public var expiryNotice: String? {
     guard state != .ended, horizonSeconds == 900, let until = fifteenUntil,
-      let last = DemoDeployment.lastTarget(before: min(until, intentPolicy?.rule.validUntilMs ?? until)),
       let now = observedAt ?? lastAccountAt else { return nil }
+    let cutoff = min(until, intentPolicy?.rule.validUntilMs ?? until)
+    guard cutoff > 900_000 else { return nil }
+    // 四期限配对最后一格可以跨日。旧版单币时界仍单独核对。
+    let target = pairManifest == nil ? DemoDeployment.lastTarget(before: cutoff)
+      : (cutoff - 1) / 900_000 * 900_000
+    guard let last = target else { return nil }
     if now >= last { return "本场模型或策略已无后续有效目标。核对原仓保护和收尾，新权重需另开场确认。" }
-    if last - now <= 86_400_000 { return "本场模型或策略将在一天内用完有效目标。自动接续仅适用于观察与新场次。" }
+    if last - now <= 86_400_000 {
+      return pairManifest == nil ? "本场模型或策略将在一天内用完有效目标。自动接续仅适用于观察与新场次。"
+        : "本场配对模型或策略将在一天内用完有效目标，后继版本须手动选择并重新确认。"
+    }
     return nil
   }
 
   public var fifteenHeadline: String {
     if state != .running { return title }
+    if pairManifest != nil {
+      guard let count = pairMature else { return "配对观测 · 等待核验" }
+      if count < 96 { return "成熟观测 \(count) / 96 · 暂不新增" }
+      if fifteenOutcome == nil { return "成熟观测 96 / 96 · 等待配对复评" }
+    }
     if fifteenPreview == true { return "预览清单 · 等待下一采集时段" }
     let eligible = fifteenEligible ?? 0
     let ready = fifteenReady ?? 0

@@ -226,6 +226,7 @@ def proposal(
     sizing=None,
     settled=0,
     target_bps=None,
+    exact_units=None,
 ):
     if (
         type(target_percent) is not int
@@ -343,6 +344,18 @@ def proposal(
             )
         if requested < product.minimum:
             raise Rejected(UNSAFE)
+    if exact_units is not None:
+        # 配对仅可收紧既有预算。任何一项上限导致缩量时须由整组重新定价。
+        if not (
+            type(exact_units) is Decimal
+            and exact_units.is_finite()
+            and target_percent in TARGETS[1:]
+            and target_bps is not None
+            and product.minimum <= exact_units <= requested
+            and exact_units % product.lot == 0
+        ):
+            raise Rejected(UNSAFE)
+        requested = exact_units
     entry = Entry(product, direction, 1, target, requested, price, normal, backup, terms)
     plan = allocate(
         product,
@@ -358,6 +371,8 @@ def proposal(
         requested,
         demo_cash=target_percent == FULL,
     )
+    if exact_units is not None and plan.quantity != exact_units:
+        raise Rejected(UNSAFE)
     if target_percent and sizing is not None:
         sizing["plannedQty"] = format(plan.quantity, "f")
         if plan.quantity < requested:

@@ -43,7 +43,7 @@
     func currentVersion(_ channel: Channel) -> String {
       channel == .software
         ? (info?.software ?? Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString")
-          as? String ?? "0.6.11") : (current?.manifest.version ?? "未安装")
+          as? String ?? "0.6.12") : (current?.manifest.version ?? "未安装")
     }
     func refresh() {
       #if !AUTOSALI_MAC_CHECK
@@ -391,7 +391,7 @@
     }
 
     private var flowPanel: some View {
-      Panel("配对模型", "支持安装、四期限预测与配对决策接口。当前模拟会话仍使用原策略，此入口不启动交易。") {
+      Panel("配对模型", "核验与安装不改变当前会话。配对模拟须在会话页选择版本并单独确认。") {
         HStack {
           Button("核验配对模型") { desk.requestFlow() }
             .disabled(!console.connected || console.replacedWindow || desk.flowProgress != nil)
@@ -416,6 +416,10 @@
           if flow.operators {
             Label("配对模型、策略与算子已安装，未切换交易会话", systemImage: "checkmark.circle")
               .foregroundStyle(Style.teal)
+            Button("前往会话选择配对版本") {
+              console.demo.mode = .pair
+              console.page = .demoSession
+            }.disabled(!console.connected || console.replacedWindow || console.demoStatus?.startedAt != nil)
           } else {
             installOperators(flow)
           }

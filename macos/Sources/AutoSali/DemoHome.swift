@@ -237,8 +237,14 @@
         DisclosureGroup("预算与委托明细", isExpanded: $showDetails) {
           VStack(alignment: .leading, spacing: 10) {
             if legs.isEmpty && status.horizonSeconds == 900 { limits }
-            if status.horizonSeconds == 900, let note = status.fifteenReview?.summary { Text(note) }
-            Text(status.targetSummary(status.budgetChoice, slots: book.limit, targetBps: status.intentPolicy?.rule.targetBps))
+            if let plan = status.frozenPair {
+              Text(plan.budget)
+              Text("每 900 秒按原组复评。费用、滑点和资金费须覆盖。")
+              if let terms = status.intentPolicy?.rule.exitSummary { Text(terms) }
+            } else {
+              if status.horizonSeconds == 900, let note = status.fifteenReview?.summary { Text(note) }
+              Text(status.targetSummary(status.budgetChoice, slots: book.limit, targetBps: status.intentPolicy?.rule.targetBps))
+            }
             if let detail = book.cashDetail { Text(detail) }
             Text(status.utilization ?? "名义使用率待仓位核实")
             ForEach(legs) { item in
@@ -399,7 +405,14 @@
       if let target = status.fifteenTarget {
         Text("本格目标 " + DemoSessionStatus.eventTime(target)).fontWeight(.medium)
       }
-      if status.fifteenPreview != true {
+      if let pair = status.frozenPair {
+        Text("ProvMO " + pair.version + " · " + pair.strategy + " · 最多 \(pair.seats) 席")
+        if let n = status.pairMature, status.state == .running {
+          ProgressView(value: Double(n), total: 96).tint(Style.teal)
+            .accessibilityLabel("成熟观测 \(n) / 96")
+          if n < 96 { Text(PairPlan.warmup).font(.callout).foregroundStyle(.secondary) }
+        }
+      } else if status.fifteenPreview != true {
         Text("清单 \(status.fifteenScanned ?? 0) · 候选 \(eligible) · 历史已齐 \(warm) · 就绪 \(ready) · 未核实 \(status.fifteenFailed ?? 0) · 下轮续读 \(status.fifteenDeferred ?? 0)")
         if let ms = status.fifteenBudgetMs, let pages = status.fifteenPagesRemaining {
           Text("快照距冻结 \(ms) ms · 待补 \(pages) 页 · 缓存命中 \(status.fifteenCacheHits ?? 0) · 下载 \(status.fifteenFetched ?? 0) · 重取 \(status.fifteenRefetched ?? 0) · 失效 \(status.fifteenCacheInvalid ?? 0)")
@@ -408,7 +421,7 @@
       }
     }
     var body: some View {
-      Panel("15 分钟模拟") {
+      Panel(status.pairVersion == nil ? "15 分钟模拟" : "900 秒配对模拟") {
         if status.hasPosition == true || status.pending == true || !status.urgentSymbols.isEmpty {
           Label("原仓及在途占席 · 保护与回执请在「持仓与收尾」逐币核对", systemImage: "shield")
             .foregroundStyle(status.urgentSymbols.isEmpty ? Style.amber : Style.loss)
@@ -457,7 +470,7 @@
         .font(.title3.weight(.semibold)).foregroundStyle(Style.ink)
     }
     @ViewBuilder private var countdown: some View {
-      if status.state == .running, let next = status.nextFifteenAt {
+      if status.state == .running, let next = (status.pairVersion == nil ? status.nextFifteenAt : status.nextTargetAt) {
         ScanCountdown(next: next, offset: status.serverOffsetMs ?? 0)
       }
     }

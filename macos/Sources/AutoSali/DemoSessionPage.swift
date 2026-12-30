@@ -53,6 +53,12 @@
       model.demo.mode.action
     }
     private var ready: Bool {
+      if model.demo.mode == .pair {
+        if status?.startedAt == nil {
+          guard let item = desk.flow, item.operators, model.demo.pairSelection == item else { return false }
+        }
+        return model.demo.allows(action, at: model.now, modelReady: false)
+      }
       if model.demo.mode == .fifteen && action == .three {
         if selectedDeployment == nil || model.demo.deployment != selectedDeployment { return false }
         if status?.startedAt == nil && (library.busy || library.state?.choice?.digest != model.demo.nextStrategy?.digest) { return false }
@@ -108,6 +114,9 @@
       .fixedSize(horizontal: false, vertical: true)
       .onChange(of: status?.resident?.digest) { _, value in
         if value != desk.info?.deployment?.installed?.digest { desk.refresh() }
+      }
+      .onChange(of: desk.flow, initial: true) { _, item in
+        if item != model.demo.pairSelection { model.demo.pairSelection = nil }
       }
       .onChange(of: selectedDeployment, initial: true) { _, package in
         model.demo.deployment = package
@@ -192,7 +201,7 @@
     private var modePanel: some View {
       Panel("运行模式") {
         Picker("运行模式", selection: Binding(
-          get: { [.three, .fifteen].contains(model.demo.mode) ? DemoSessionControls.Mode.experiment : model.demo.mode },
+          get: { [.three, .fifteen, .pair].contains(model.demo.mode) ? DemoSessionControls.Mode.experiment : model.demo.mode },
           set: { model.demo.mode = $0 }
         )) {
           Text("仅观察专户").tag(DemoSessionControls.Mode.monitor)
@@ -204,19 +213,22 @@
         .pickerStyle(.segmented).labelsHidden().controlSize(.large)
         .disabled(model.disabled || status?.processing == true)
         .accessibilityIdentifier("demo.mode")
-        if [.experiment, .three, .fifteen].contains(model.demo.mode) {
+        if [.experiment, .three, .fifteen, .pair].contains(model.demo.mode) {
           HStack(spacing: 16) {
             Text("预测时效").fontWeight(.medium)
             Picker("预测时效", selection: $model.demo.mode) {
               Text("24 小时").tag(DemoSessionControls.Mode.experiment)
               Text("180 秒").tag(DemoSessionControls.Mode.three)
-              Text("900 秒 · 15 分钟").tag(DemoSessionControls.Mode.fifteen)
-            }.pickerStyle(.segmented).labelsHidden().controlSize(.large).frame(maxWidth: 380)
+              Text("900 秒 · 单币").tag(DemoSessionControls.Mode.fifteen)
+              Text("900 秒 · 配对").tag(DemoSessionControls.Mode.pair)
+            }.pickerStyle(.segmented).labelsHidden().controlSize(.large).frame(maxWidth: 520)
               .accessibilityIdentifier("demo.horizon")
               .disabled(model.disabled || status?.processing == true)
             Spacer(minLength: 0)
           }
-          if model.demo.mode == .fifteen {
+          if model.demo.mode == .pair {
+            pairSettings
+          } else if model.demo.mode == .fifteen {
             if let package = selectedDeployment {
               Text(package.build + " · " + package.coverage)
               if let last = DemoDeployment.lastTarget(before: package.until) {
@@ -237,6 +249,57 @@
         } else if !hasSession {
           Label(action == .start ? "使用本机 ProvMO 0.1 复算历史样本，不提交委托。" : "只记录专户变化，不调用模型或提交委托。",
             systemImage: "lock").font(.callout).foregroundStyle(.secondary)
+        }
+      }
+    }
+
+    @ViewBuilder private var pairSettings: some View {
+      if hasSession {
+        if let pair = status?.frozenPair {
+          Text("原场配对 · ProvMO " + pair.version + " · " + pair.strategy + " · 最多 \(pair.seats) 席")
+          Text(pair.budget).font(.callout)
+        } else {
+          Text("请先结束原场，再核验专户并选择配对模型。").foregroundStyle(Style.amber)
+        }
+      } else {
+        if let item = desk.flow, item.operators {
+          HStack {
+            Text("已安装 · ProvMO " + item.version + " · " + item.strategy).fontWeight(.medium)
+            Spacer()
+            if model.demo.pairSelection == item {
+              Label("已选本场版本", systemImage: "checkmark.circle").foregroundStyle(Style.teal)
+              Button("取消选择") { model.demo.pairSelection = nil }
+            } else {
+              Button("选择此版本") { model.demo.pairSelection = item }
+                .disabled(model.disabled || status?.processing == true)
+                .accessibilityIdentifier("demo.pair.select")
+            }
+          }
+          Text("清单 SHA-256 " + item.manifest).font(.caption.monospaced()).textSelection(.enabled)
+          if let pair = model.demo.selectedPair {
+            Picker("本场总席位", selection: $model.demo.pairSeats) {
+              ForEach(2...5, id: \.self) { n in Text("\(n) 席").tag(n) }
+            }.pickerStyle(.segmented).frame(maxWidth: 420)
+              .disabled(model.disabled || status?.processing == true)
+              .accessibilityIdentifier("demo.pair.seats")
+            Text(pair.budget)
+          }
+        } else if let progress = desk.flowProgress {
+          HStack { ProgressView().controlSize(.small); Text(progress) }
+        } else {
+          if let issue = desk.flowIssue { Text(issue).foregroundStyle(Style.amber) }
+          if desk.flow == nil {
+            Button("核验已安装的配对版本") { desk.requestFlow() }
+              .disabled(!model.connected || model.replacedWindow)
+          } else {
+            Text("请先安装配对模型、策略和算子。").foregroundStyle(Style.amber)
+          }
+          Button("前往更新中心") { model.page = .updates }
+        }
+        Text("从合格币池动态配对，每 900 秒复评。选择版本不会启动交易，须回到上方核对并确认。")
+        Text(PairPlan.warmup).font(.callout).foregroundStyle(.secondary)
+        if model.demo.selectedPair != nil {
+          Button("返回会话操作", action: scrollToTop).buttonStyle(.link)
         }
       }
     }
@@ -564,7 +627,7 @@
         HStack(spacing: 10) {
           Text(status?.title ?? "等待后台核实").font(.title2.weight(.semibold))
           if status?.horizonSeconds == 900 {
-            Tag(name: "ProvMO · 15 分钟", tint: Style.violet)
+            Tag(name: status?.pairVersion.map { "配对 " + $0 + " · 900 秒" } ?? "ProvMO · 15 分钟", tint: Style.violet)
             if let plan = status?.intentPolicy { Tag(name: plan.allocation) }
           } else if status?.threeMinute == true {
             Tag(name: "ProvMO 0.1 · 180 秒", tint: Style.violet)
@@ -578,8 +641,8 @@
             .accessibilityIdentifier("strategy.runDigest")
         }
         if let digest = status?.fifteenDigest {
-          Text("本场冻结模型 " + String(digest.prefix(12))).font(.caption.monospaced()).help(digest)
-          if let until = status?.fifteenUntil, let last = DemoDeployment.lastTarget(before: until) {
+          Text((status?.pairVersion == nil ? "本场冻结模型 " : "本场配对清单 ") + String(digest.prefix(12))).font(.caption.monospaced()).help(digest)
+          if status?.pairVersion == nil, let until = status?.fifteenUntil, let last = DemoDeployment.lastTarget(before: until) {
             Text("模型最后目标 " + DemoSessionStatus.eventTime(last)).font(.caption.monospacedDigit())
           }
         }
@@ -608,8 +671,8 @@
             .buttonStyle(.borderedProminent).accessibilityIdentifier("demo.pause")
         } else {
           Button(
-            action == .experiment
-                ? (resuming ? "继续模拟实验…" : "启动模拟实验…") : (resuming ? "继续…" : "启动…")
+            model.demo.mode == .pair ? (resuming ? "继续配对模拟…" : "启动配对模拟…") :
+              action == .experiment ? (resuming ? "继续模拟实验…" : "启动模拟实验…") : (resuming ? "继续…" : "启动…")
           ) {
             prepare(action)
           }
@@ -656,6 +719,9 @@
           : "收尾尚未完成。请验证原专户，核实挂单与持仓。"
       }
       if status.state == .ended { return "本次会话已结束。记录保存在「模拟盘观察」。再次启动前请验证连接。" }
+      if status.pairVersion != nil && status.state == .paused {
+        return "选择「900 秒 · 配对」并确认后，仅按原场版本和席位继续。"
+      }
       if status.horizonSeconds == 900 {
         return status.experimentMessage ?? "15 分钟独立模拟探索，同向且风险核验通过时续持。"
       }
@@ -707,6 +773,10 @@
       if !configured { return "先设置模拟盘 API。验证通过后自动监测专户，模型需单独确认。" }
       if !status.verified { return "已保存凭据。请先验证模拟专户身份、权限及连接。" }
       if action == .monitor { return "启动后记录专户变化。各时效的模拟委托均需另行确认。" }
+      if model.demo.mode == .pair {
+        guard let pair = model.demo.selectedPair else { return "请在下方核验并选择已安装的配对版本。" }
+        return "已选 ProvMO " + pair.version + " · " + pair.strategy + "。确认启动后才允许官方模拟委托。"
+      }
       if action == .three && model.demo.mode == .fifteen {
         return "请核对模拟部署、900 秒意图策略、专户和席位。按合约独立核验，允许空仓。"
       }
@@ -784,13 +854,16 @@
           Spacer()
           Text(version).fontWeight(.medium)
         }
-        Text(model.demo.mode == .fifteen ? "15 分钟模型可在后台观察。开启模拟交易须另选兼容策略并确认。" : "一个模型支持 24 小时和 180 秒预测。选择时效不会启动会话。")
+        Text(model.demo.mode == .pair ? "配对场使用对应的签名策略。切换选择不影响原场。" : model.demo.mode == .fifteen ? "15 分钟模型可在后台观察。开启模拟交易须另选兼容策略并确认。" : "一个模型支持 24 小时和 180 秒预测。选择时效不会启动会话。")
           .foregroundStyle(.secondary)
         Button("查看 ProvMO") { model.page = .provmo }
       }
     }
 
     private var version: String {
+      if model.demo.mode == .pair {
+        return status?.pairVersion ?? (desk.flow?.operators == true ? desk.flow?.version ?? "未核实" : "未核实")
+      }
       if desk.busy { return "正在核对…" }
       if model.demo.mode == .fifteen { return selectedDeployment?.build ?? "未核实" }
       if desk.info?.unifiedReady == true { return "ProvMO 0.1" }

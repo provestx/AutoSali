@@ -569,9 +569,14 @@ class DemoAPI:
 
         if fifteen is not None:
             from ..demo_fifteen import Run, options
+            from ..demo_pair import PairRun
 
             if (
-                type(fifteen) is not Run
+                type(fifteen) not in (Run, PairRun)
+                or (
+                    type(fifteen) is PairRun
+                    and (self._source != "okx_demo" or not fifteen.authorized(self, target_percent))
+                )
                 or not public_input
                 or strategy is not None
                 or fifteen.settings != options(fifteen.mode, target_percent)
@@ -1458,6 +1463,22 @@ class DemoAPI:
         return stamp, format(number(row.get("markPx"), positive=True), "f")
 
     @_operation
+    def pair_quotes(self):
+        from ..demo_pair import PairRun
+        from ..flow_orders import quotes
+
+        self._ready()
+        if (
+            type(self._fifteen) is not PairRun
+            or not self._running
+            or self._exits_only
+            or self._write_hold
+            or self._unknown
+        ):
+            raise Rejected("配对模拟场次或对账状态未核实")
+        return quotes(self._reader, self._scan_products) if self._scan_products else {}
+
+    @_operation
     def fifteen_quotes(self):
         from ..demo_scan import quotes
 
@@ -1709,9 +1730,11 @@ class DemoAPI:
 
         from .. import demo_portfolio as portfolio
         from ..demo_experiment_risk import proposal
+        from ..demo_pair import PairRun
         from ..demo_session_orders import QUOTE_MS
         from ..demo_three_strategy import FULL
 
+        pair = type(self._fifteen) is PairRun
         t = forecast["targetStart"]
         self.sizing = {}
         funds = account.balance
@@ -1735,6 +1758,7 @@ class DemoAPI:
             sizing=self.sizing,
             settled=settled,
             target_bps=self._fifteen.rule.targetBps if self._fifteen else None,
+            **({"exact_units": self._fifteen.orders.units(forecast)} if pair else {}),
         )
         portfolio.budget(
             funds,
@@ -1744,7 +1768,9 @@ class DemoAPI:
             cash=cash,
             settled=settled,
         )
-        if self._fifteen and self._fifteen.rule.coverCosts:
+        if pair:
+            self._fifteen.orders.recheck(forecast, order, self.sizing)
+        elif self._fifteen and self._fifteen.rule.coverCosts:
             fresh_cost = sum(
                 number(self.sizing[k]) for k in ("entryFeeBps", "entrySpreadBps", "entrySlipBps")
             )
