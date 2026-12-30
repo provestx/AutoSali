@@ -23,12 +23,18 @@ jobs:
           export HOME="$root/home" CFFIXED_USER_HOME="$root/home" TMPDIR="$root/temp/"
           mkdir -p "$HOME" "$TMPDIR"
           git init -q
-          git fetch -q --no-tags --depth=1 https://github.com/provestx/AutoSali.git 5f1e2eb5325f8ab2bc1b8ab97ee6b94763597788
-          test "$(git rev-parse FETCH_HEAD)" = 5f1e2eb5325f8ab2bc1b8ab97ee6b94763597788
-          test "$(git rev-parse 'FETCH_HEAD^{tree}')" = 39c072c9e5bfa74e124ba9e3d6f86e5833b4fe79
+          git fetch -q --no-tags --depth=1 https://github.com/provestx/AutoSali.git 46cc3c3ec2304fb6a438baf5b2310e65ad29806d
+          test "$(git rev-parse FETCH_HEAD)" = 46cc3c3ec2304fb6a438baf5b2310e65ad29806d
+          test "$(git rev-parse 'FETCH_HEAD^{tree}')" = 1a459484c6aa8a26c914beccb7c70ac3cee6d309
           git archive FETCH_HEAD | tar -xf -
           echo "ROOT610=$root" >> "$GITHUB_ENV"
           /bin/bash scripts/bootstrap.sh prepare
+          swift --version
+          git update-ref HEAD "$(git rev-parse FETCH_HEAD)"
+          .venv/bin/python -IB scripts/package_release.py
+          mv dist/AutoSali-0.6.10.zip candidate.zip
+          unzip -q candidate.zip -d candidate
+          (cd candidate/AutoSali-0.6.10 && shasum -a 256 -c SHA256SUMS) > candidate.log
           xcrun clang -O2 -arch arm64 -mmacosx-version-min=14.0 -framework AppKit -framework Foundation macos/Scripts/DMGLauncher.m -o "$root/FinderLauncher"
           cd macos
           bash Scripts/build-mac.sh --prepare
@@ -70,7 +76,7 @@ jobs:
           git -C "$ROOT610" fetch -q --no-tags --depth=1 https://github.com/provestx/AutoSali.git "$GITHUB_SHA"
           git -C "$ROOT610" show "FETCH_HEAD:verify_legacy_mac.py" > "$root/verify_legacy_mac.py"
           echo "552b41e5f27e63f9041945e9dd81d640254e28febb3807220a8f48c2989fc972  $root/verify_legacy_mac.py" | shasum -a 256 -c -
-          .venv/bin/python -IB "$root/verify_legacy_mac.py" "$ROOT610/scripts/reopen069.py"
+          .venv/bin/python -IB "$root/verify_legacy_mac.py" "$ROOT610/candidate/AutoSali-0.6.10/scripts/reopen069.py"
       - name: 等待正式标签并逐文件核对合入源码树与完整包
         shell: bash
         timeout-minutes: 18
@@ -87,7 +93,7 @@ jobs:
             sleep 10
           done
           git fetch -q --no-tags --depth=1 "$remote" refs/tags/v0.6.10:refs/tags/v0.6.10
-          test "$(git rev-parse 'v0.6.10^{tree}')" = 39c072c9e5bfa74e124ba9e3d6f86e5833b4fe79
+          test "$(git rev-parse 'v0.6.10^{tree}')" = 1a459484c6aa8a26c914beccb7c70ac3cee6d309
           git update-ref HEAD "$(git rev-parse 'v0.6.10^{commit}')"
           git fetch -q --no-tags --depth=1 "$remote" refs/heads/release-files/0.6.10
           git show 'FETCH_HEAD:AutoSali-0.6.10.zip' > "$ROOT610/compare.zip"
