@@ -89,6 +89,12 @@ class Tape:
         require((stamp, f) == (t, forecast), "观察时段或摘要不符")
         return forecast, q15, specs
 
+    def observed_since(self, start, end):
+        with self.connect() as db:
+            return {
+                row[0] for row in db.execute("SELECT t FROM tape WHERE t>=? AND t<?", (start, end))
+            }
+
     def pins(self, t):
         with self.connect() as db:
             return dict(

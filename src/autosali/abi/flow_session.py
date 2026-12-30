@@ -16,7 +16,19 @@ from .pair_review import review
 class PairSession:
     """每场单独创建。进入目标格前完成下载与装载，逐格计算不访问网络或账户。"""
 
-    def __init__(self, *, version, manifest, clock, archive, roster, labels, exclusions=None):
+    def __init__(
+        self,
+        *,
+        version,
+        manifest,
+        clock,
+        archive,
+        roster,
+        labels,
+        exclusions=None,
+        historical=False,
+    ):
+        self._historical = historical is True
         self.materials = flow_install.installed(version=version, manifest=manifest)
         self.kernel = flow_install.kernel()
         self.clock = clock
@@ -114,6 +126,7 @@ class PairSession:
         prior_pin,
         expected,
         recorded_pin=None,
+        history=None,
     ):
         """T 前只登记完整预测和风险记录。调用方在外部保存返回的原件摘要与连续估值。"""
         with self._lock:
@@ -121,6 +134,9 @@ class PairSession:
             require(t > self._last, "重复或倒退的目标格")
             self._published = None
             proof = {"expected_history": expected_history, "expected_keys": expected_keys}
+            require(
+                not history or (self._historical and recorded_pin is not None), "未授权历史预热"
+            )
             if recorded_pin is not None:
                 trusted(prior, prior_pin)
                 require(self._recorded and self._valuation, "本格尚未估值")
@@ -135,7 +151,7 @@ class PairSession:
                     and state_pin == prior_pin,
                     "本格观察或估值来源变化",
                 )
-                receipts = self.store.receipts(window=window, expected=expected)
+                receipts = self.store.receipts(window=window, expected=expected, history=history)
                 anchor = receipts.anchors(t, flow_runtime.risk_key(self.materials, window))
                 self._available(t, anchor.observed_ms, anchor.uncertainty_ms)
                 result = flow_runtime._evaluate(

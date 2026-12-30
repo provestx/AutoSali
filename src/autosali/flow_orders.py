@@ -233,7 +233,10 @@ class Orders:
         for q in self.run.api.pair_quotes():
             if q.symbol in account.positions:
                 q = replace(q, mark=account.positions[q.symbol].mark)
-            elif not self.plan:
+            if q.symbol not in account.positions or (
+                self.plan and q.symbol in {leg["instId"] for leg in self.plan["legs"]}
+            ):
+                # 复核第二腿时，首腿也按已冻结组的同一深度约束定价。
                 # 逐腿预算按不利限价计算，预留与原生组合一致的波动余量。
                 cap = account.balance.equity * self.limits.leg_bps / 10000
                 depth = cap * portfolio.ENTRY_FACTOR / q.side(1)[2]

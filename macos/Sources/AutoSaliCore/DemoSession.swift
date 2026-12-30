@@ -423,7 +423,16 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
   public let horizonSeconds, nextFifteenAt: Int?
   public let fifteenDigest: String?
   public let pairVersion, pairManifest: String?
-  public let pairMature, pairRequired: Int?
+  public let pairMature, pairHistory, pairRequired: Int?
+  public let pairHistorical: Bool?
+
+  /// 旧场只计实际收到的成熟观测。已授权的历史模式缺少计数时不推断进度。
+  public var pairWarmCount: Int? {
+    guard let live = pairMature, (0...96).contains(live) else { return nil }
+    guard pairHistorical == true else { return live }
+    guard let history = pairHistory, (0...(96 - live)).contains(history) else { return nil }
+    return live + history
+  }
   public var frozenPair: PairPlan? {
     guard let version = pairVersion, let manifest = pairManifest, let policy = intentPolicy else { return nil }
     return PairPlan(version: version, manifest: manifest,
@@ -868,11 +877,15 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
       guard horizonSeconds == 900, intentPolicy.valid, intentPolicy.rule.intent,
         intentPolicy.rule.horizons?.contains(900) == true else { throw ClientError.mismatch }
     }
-    if pairVersion != nil || pairManifest != nil || pairMature != nil || pairRequired != nil {
+    if pairVersion != nil || pairManifest != nil || pairMature != nil || pairRequired != nil
+      || pairHistory != nil || pairHistorical == true {
       guard let plan = frozenPair, plan.valid, horizonSeconds == 900, fifteenReview == .strict,
         pairManifest == fifteenDigest, budgetChoice == plan.seats * 5,
         pairRequired == nil || pairRequired == 96,
-        pairMature.map({ (0...96).contains($0) }) != false
+        pairMature.map({ (0...96).contains($0) }) != false,
+        pairHistory.map({ (0...96).contains($0) }) != false,
+        (pairMature ?? 0) + (pairHistory ?? 0) <= 96,
+        pairHistorical == true || (pairHistory ?? 0) == 0
       else { throw ClientError.mismatch }
     }
     if horizonSeconds != nil {
@@ -1159,13 +1172,13 @@ public struct PairPlan: Sendable, Equatable {
   public var budget: String {
     "每腿目标名义不超过权益 4%，总名义预算上限为权益的 \(seats * 5)%（\(seats) 席 × 5%）。"
   }
-  public static let warmup = "首次冷启动需连续积累 96 个成熟观测格，约 26 小时。合格历史可复用，不回填缺失预测。"
+  public static let warmup = "本次确认将允许使用公开历史行情复算，与实收成熟观测合计预热 96 格。历史复算仅用于预热，不补发过去的委托。"
 }
 
 public enum DemoSessionRequest: Sendable {
   case configure(DemoSessionInput)
   case fifteen(String, finish: Bool)
-  case pair(PairPlan, finish: Bool)
+  case pair(PairPlan, finish: Bool, historical: Bool = false)
   case planned(String, RunStrategy, DemoSessionStatus.FifteenReview?, Int)
   case catalog(RunStrategy)
   case configuredThree(RunStrategy?, Int, Bool, Bool, Bool, Bool, previousTrial: Bool)
@@ -1184,6 +1197,7 @@ public enum DemoSessionRequest: Sendable {
       var fullBudget, finishNow: Bool?
       var version, manifest: String?
       var seats: Int?
+      var historical: Bool?
     }
     var body: Body
     var request = self
@@ -1240,10 +1254,12 @@ public enum DemoSessionRequest: Sendable {
       body = Body(op: "demoFifteen", model: DemoSessionStatus.fifteenName, confirmed: true,
         contract: DemoSessionStatus.fifteenContract, modelDigest: digest, strategySha256: pick.digest,
         reviewSha256: review?.rawValue, strategyLimit: pick.limit)
-    case .pair(let plan, let finish):
-      guard let revision, validHex(revision, count: 32), plan.valid else { throw ClientError.mismatch }
+    case .pair(let plan, let finish, let historical):
+      guard let revision, validHex(revision, count: 32), plan.valid, !finish || !historical
+      else { throw ClientError.mismatch }
       body = Body(op: "demoPair", confirmed: true, finishNow: finish ? true : nil,
-        version: plan.version, manifest: plan.manifest, seats: plan.seats)
+        version: plan.version, manifest: plan.manifest, seats: plan.seats,
+        historical: historical ? true : nil)
     case .fifteen(let digest, let finish):
       guard let revision, revision.range(of: #"\A[a-f0-9]{32}\z"#, options: .regularExpression) != nil,
         digest.range(of: #"\A[a-f0-9]{64}\z"#, options: .regularExpression) != nil
@@ -1333,6 +1349,8 @@ public struct DemoSessionControls: Sendable {
     public let fifteenDigest: String?
     public let deployment: DemoDeployment.Package?
     public let pair: PairPlan?
+    public var newPair: Bool { pair != nil && status.startedAt == nil && !exitsOnly }
+    public var originalPairHistory: Bool { status.pairHistorical == true }
     public var nextTarget: Int? { DemoDeployment.nextTarget(at: at, offset: status.serverOffsetMs ?? 0) }
     public var lastTarget: Int? {
       guard let deployment else { return nil }
@@ -1464,7 +1482,10 @@ public struct DemoSessionControls: Sendable {
       cancel()
     }
     if confirming?.action == .three && value?.permitsThree(at: ms, fifteen: mode == .fifteen || mode == .pair) != true { cancel() }
-    if confirming?.pair != nil && value?.frozenPair != status?.frozenPair { cancel() }
+    if confirming?.pair != nil && (value?.frozenPair != status?.frozenPair
+      || value?.startedAt != status?.startedAt || value?.pairHistorical != status?.pairHistorical) {
+      cancel()
+    }
     if confirming?.action == .experiment && value?.permitsExperiment(at: ms) != true { cancel() }
     status = value
     snapshotAt = ms
@@ -1573,9 +1594,12 @@ public struct DemoSessionControls: Sendable {
     case .three:
       // 本机拒绝过期确认时没有产生请求，不能提前占用后台版本的防重标记。
       if mode == .pair {
-        guard let plan = proposal.pair, plan == selectedPair else { return nil }
+        guard let plan = proposal.pair, plan == selectedPair,
+          status.startedAt == proposal.status.startedAt,
+          status.pairHistorical == proposal.status.pairHistorical
+        else { return nil }
         submittedRevision = status.revision
-        return .pair(plan, finish: proposal.exitsOnly)
+        return .pair(plan, finish: proposal.exitsOnly, historical: proposal.newPair)
       }
       if let digest = proposal.fifteenDigest, !proposal.exitsOnly {
         guard proposal.nextTarget == DemoDeployment.nextTarget(at: now, offset: status.serverOffsetMs ?? 0),

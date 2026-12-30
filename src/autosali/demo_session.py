@@ -843,7 +843,15 @@ class DemoSession:
         )
 
     def pair_minute(
-        self, cancelled, *, version, manifest, seats, confirmed=False, fast_finish=False
+        self,
+        cancelled,
+        *,
+        version,
+        manifest,
+        seats,
+        confirmed=False,
+        fast_finish=False,
+        historical=False,
     ):
         """仅显式确认的本机模拟专户。恢复有仓场次只允许查原单、保护和退出。"""
         from .demo_pair import INVALID, PairRun, identity
@@ -855,6 +863,8 @@ class DemoSession:
             if (
                 confirmed is not True
                 or type(fast_finish) is not bool
+                or type(historical) is not bool
+                or (historical and (status["startedAt"] or fast_finish))
                 or not status["canFifteen"]
                 or type(seats) is not int
                 or not 2 <= seats <= 5
@@ -871,7 +881,12 @@ class DemoSession:
             ):
                 raise Rejected(INVALID)
             if status["startedAt"] and (
-                identity(prior) != {"pairVersion": version, "pairManifest": manifest}
+                identity(prior)
+                != {
+                    "pairVersion": version,
+                    "pairManifest": manifest,
+                    "pairHistorical": status.get("pairHistorical", False),
+                }
                 or prior["limit"] != seats
                 or self._state.get("fifteen") != manifest
             ):
@@ -890,7 +905,10 @@ class DemoSession:
 
             if not self._flat_before() or self._review or binding.api._unknown:
                 raise Rejected(portfolio.UNVERIFIED)
+            if status["startedAt"]:
+                historical = identity(prior).get("pairHistorical", False)
             run = PairRun(
+                historical=historical,
                 api=binding.api,
                 version=version,
                 manifest=manifest,
@@ -932,6 +950,7 @@ class DemoSession:
                     verifiedAt=proof["at_ms"],
                     experimentStatus="配对观察预热中，未核清前不新增。",
                     pairMature=0,
+                    pairHistory=0,
                     pairRequired=96,
                     **identity(record),
                     **run.settings,
@@ -2007,7 +2026,9 @@ class DemoSession:
                         if record.get("pair"):
                             from .demo_pair import identity
 
-                            restored.update(identity(record), pairMature=0, pairRequired=96)
+                            restored.update(
+                                identity(record), pairMature=0, pairHistory=0, pairRequired=96
+                            )
                     settings = (record or {}).get("options", {})
                     if any(
                         type(previous.get(key, default)) is not type(settings.get(key, default))

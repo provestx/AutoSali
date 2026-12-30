@@ -303,6 +303,14 @@ class DemoController:
             required.add("revision")
             if req.get("revision") != self.revision:
                 _refuse()
+        if "historical" in req:
+            if (
+                op != "demoPair"
+                or req["historical"] is not True
+                or self.snapshot().get("startedAt")
+            ):
+                _refuse()
+            required.add("historical")
         immediate = "finishNow" in req
         if immediate:
             if req["finishNow"] is not True or op not in (
@@ -533,7 +541,13 @@ class DemoController:
         if immediate:
             payload = True
         if op == "demoPair":
-            payload = (req["version"], req["manifest"], req["seats"], immediate)
+            payload = (
+                req["version"],
+                req["manifest"],
+                req["seats"],
+                immediate,
+                req.get("historical", False),
+            )
         if op == "demoFifteen":
             payload = (
                 req["modelDigest"],
@@ -580,12 +594,13 @@ class DemoController:
             self._marker(False)
             return _resting(self.conn)
         if op == "demoPair":
-            version, manifest, seats, immediate = keys
+            version, manifest, seats, immediate, historical = keys
             if bool(self.session.snapshot().get("resumeExits")) != immediate:
                 _refuse()
             return self.session.pair_minute(
                 self.cancelled,
                 version=version,
+                historical=historical,
                 manifest=manifest,
                 seats=seats,
                 confirmed=True,
