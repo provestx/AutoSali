@@ -39,7 +39,7 @@
         let result = try await DemoResearch.save(session: session, to: file, load: load)
         return "已保存 \(result.count) 条记录，含 \(result.fills) 笔成交和 \(result.labels) 条到期标签。截至 \(DemoSessionStatus.eventTime(result.cutoff))。文件末行附清单和摘要。"
       } catch {
-        return "未能导出。请核对本机后台和会话，选择本地非同步目录中的新文件名。"
+        return DemoResearch.failureMessage(error)
       }
     }
   }
@@ -69,7 +69,7 @@
               else { throw ClientError.mismatch }
               progress.notice = await DemoExportPanel.save(session: session, to: file, load: load)
             } catch {
-              progress.notice = "本次运行记录暂不可用，请检查本机后台或在模拟盘观察中核对。"
+              progress.notice = DemoResearch.failureMessage(error)
             }
           }
         } label: {
@@ -166,7 +166,8 @@
       replay.exportNotice = "正在核对并导出整个会话，筛选条件不影响导出范围。"
       Task {
         defer { replay.exporting = false }
-        replay.exportNotice = await DemoExportPanel.save(session: session, to: file, load: load)
+        let message = await DemoExportPanel.save(session: session, to: file, load: load)
+        replay.exportNotice = "北京 " + DemoTime.stamp(session.startedAt) + " 启动的场次 · " + message
       }
     }
 

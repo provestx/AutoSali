@@ -39,6 +39,62 @@ extension DemoDeployment {
   }
 }
 
+extension DemoSessionStatus.FifteenOutcome {
+  /// 本次目标的计数只从该目标的落账摘要取得。不能借用下一轮正在滚动的清单和就绪数。
+  public func heading(currentTarget: Int?) -> String {
+    let scope = target == currentTarget ? "本格评估" : "最近评估"
+    return scope + " · " + DemoSessionStatus.eventTime(target)
+  }
+
+  private func message(_ raw: String?) -> String? {
+    guard let text = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
+      text.count <= 120,
+      text.range(of: #"\A(?:[0-9]{1,4} 个合约)?(?:[\u4e00-\u9fff，。；、！？（）：“”·]| BTC 或 ETH )+\z"#,
+        options: .regularExpression) != nil
+    else { return nil }
+    return text
+  }
+
+  public var missingForecast: String? {
+    guard predicted == 0 else { return nil }
+    if let cause = message(missedReason) { return cause }
+    if marketCount == 0 { return "该目标没有候选合约。" }
+    if frozenCount == 0 { return "该目标没有可用的冻结行情。" }
+    if issueLeftMs == 0 { return "签发开始时，距该目标已无剩余时间。" }
+    if inferredCount == 0 { return "推理未返回有效输出，具体原因未记录。" }
+    return "该目标未产生有效预测，具体原因未记录。"
+  }
+
+  public var registrationWarning: String? {
+    guard predicted > 0, registered == nil || (registered ?? 0) < predicted else { return nil }
+    if let issue = message(registrationIssue) { return issue }
+    if late == true { return nil }
+    if let registered { return "尚有 \(predicted - registered) 个预测未登记意图，原因待核实。" }
+    return nil
+  }
+
+  public var registrationSummary: String {
+    let count = registered.map(String.init) ?? "未记录"
+    return "有效预测 \(predicted) · 登记意图 \(count) · 入场复核 \(checked) · 拒绝 \(rejected)"
+  }
+
+  public var diagnostics: [String] {
+    func value(_ field: Int?) -> String { field.map(String.init) ?? "未记录" }
+    func ms(_ field: Int?) -> String { field.map { "\($0) ms" } ?? "未记录" }
+    let market = "候选 \(value(marketCount)) · 冻结行情 \(value(frozenCount)) · 其中报价合格 \(value(quotedCount))"
+    let issue = "报价刷新次数 \(value(quoteAttempts)) · 签发开始时剩余 \(ms(issueLeftMs))"
+    let inference = "推理非空返回 \(value(inferredCount)) · 有效预测 \(predicted) · 签发耗时 \(ms(issueMs))"
+    var lines = [market]
+    if referenceFailures != nil || referenceBlocked != nil || pageFailures != nil {
+      let references = "参考合约失败 \(value(referenceFailures)) · 受影响合约 \(value(referenceBlocked))"
+      lines.append(references + " · 分页读取失败 \(value(pageFailures)) 个合约")
+    }
+    lines.append(issue)
+    lines.append(predicted == 0 ? inference : inference + " · 落账耗时 " + ms(commitMs))
+    return lines
+  }
+}
+
 extension DemoSessionStatus {
   public var endLabel: String {
     if finishing == true || state == .finishing { return "收尾中" }
@@ -105,10 +161,9 @@ extension DemoSessionStatus {
     let eligible = fifteenEligible ?? 0
     let ready = fifteenReady ?? 0
     let warm = fifteenWarm ?? ready
-    if warmingFifteen == true && eligible > 0 {
-      return warm < eligible ? "预热历史 · 已补齐 \(warm) / \(eligible)" : "历史已齐 · 等待末段收盘"
-    }
     if let result = fifteenOutcome, result.target == fifteenTarget {
+      if result.predicted == 0 { return "本格未产生有效预测" }
+      if result.registered == 0 && result.late != true { return "本格已有预测 · 未登记意图" }
       if result.late == true { return "本格迟到 · 不补发过期信号" }
       if (result.rechecking ?? 0) > 0 && (fifteenQueue ?? 0) > 0 { return "等待重新核价" }
       if result.predicted > 0 && result.entered == 0 { return "本格无开仓候选" }
@@ -117,8 +172,11 @@ extension DemoSessionStatus {
       if (fifteenQueue ?? 0) > 0 { return "等待入场复核" }
       return "本格已评估 · 请核对回执"
     }
+    if warmingFifteen == true && eligible > 0 {
+      return warm < eligible ? "预热历史 · 已补齐 \(warm) / \(eligible)" : "历史已齐 · 等待末段收盘"
+    }
     if ready > 0 { return "输入就绪 \(ready) / \(eligible) · 等待预测" }
-    return (fifteenFailed ?? 0) > 0 ? "输入缺失 · 查看逐币原因" : "等待本格清单和行情"
+    return (fifteenFailed ?? 0) > 0 ? "尚未核实 · 查看逐币原因" : "等待本格清单和行情"
   }
 }
 

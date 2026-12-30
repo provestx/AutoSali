@@ -30,6 +30,7 @@ public struct DemoObserveQuery: Encodable, Hashable, Sendable {
   {
     struct Envelope: Decodable {
       let ok: Bool
+      let message: String?
       let observation: DemoObservation?
     }
     guard sessionId.map(DemoObservation.validID) ?? true,
@@ -43,6 +44,7 @@ public struct DemoObserveQuery: Encodable, Hashable, Sendable {
       var body = try JSONEncoder().encode(self)
       body.append(10)
       let reply = try JSONDecoder().decode(Envelope.self, from: exchange(body))
+      if !reply.ok, export != nil { throw DemoResearch.Failure(reply: reply.message) }
       guard reply.ok, let result = reply.observation else { throw ClientError.unavailable }
       return try result.checked(for: self)
     }.value

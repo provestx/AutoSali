@@ -74,7 +74,7 @@
             selection.message = "已保存 \(result.sessions) 个场次共 \(result.count) 条，含 \(result.fills) 笔成交和 \(result.labels) 条到期标签。截止北京时间 \(cutoff)，末行附清单和摘要。"
           }
         } catch {
-          selection.message = "未生成新文件。请核对本机后台、日期和记录完整性，并使用本地目录下的新文件名。"
+          selection.message = DemoResearch.failureMessage(error)
         }
       }
     }

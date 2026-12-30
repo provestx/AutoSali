@@ -34,7 +34,7 @@
                     Text(row.instId)
                     Text(row.mode == "native" ? "原生" : "实验外推").foregroundStyle(.secondary)
                     Spacer()
-                    Text(row.up ? "判涨" : "判跌")
+                    Text(row.up ? "判涨" : "非涨")
                     Text("上涨概率 " + DemoNumber.probability(row.probability) + " · 预期 " + DemoNumber.bps(row.mean)).monospacedDigit()
                   }
                 }
@@ -79,7 +79,8 @@
           .font(.callout).foregroundStyle(.secondary)
         Picker("信号", selection: $filters.fifteenKind) {
           ForEach(kinds, id: \.self) { item in
-            Text(item.rawValue + " " + String(status.filteredFifteen(item).count)).tag(item)
+            let label = item == .gap ? "未核实" : item.rawValue
+            Text(label + " " + String(status.filteredFifteen(item).count)).tag(item)
           }
         }.pickerStyle(.segmented).labelsHidden().accessibilityIdentifier("demo.fifteen.filter")
         HStack {

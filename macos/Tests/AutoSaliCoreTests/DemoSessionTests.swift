@@ -1245,3 +1245,126 @@ extension DemoSessionTests {
     }
   }
 }
+
+extension DemoSessionTests {
+  private var emptyAssessment: [String: Any] {
+    ["target":time, "predicted":0, "entered":0, "signal":0, "tail":0,
+     "unverified":0, "other":0, "checked":0, "price":0, "rejected":0]
+  }
+
+  func testZeroForecastKeepsOriginalCollectionAcrossNextScan() throws {
+    var data = runningFifteen
+    let reason = "本格缺少经确认的 BTC 或 ETH 参考行情，未能冻结模型输入。"
+    let assessment = emptyAssessment.merging([
+      "marketCount":39, "frozenCount":0, "quotedCount":0, "quoteAttempts":3, "inferredCount":0,
+      "issueLeftMs":4580, "issueMs":18, "missedReason":reason, "registered":0,
+      "referenceBlocked":38, "pageFailures":1, "referenceFailures":1,
+    ] as [String:Any]) { _, value in value }
+    data["fifteenOutcome"] = assessment
+    data["fifteenTarget"] = time
+    data["fifteenEligible"] = 39
+    data["experimentStatus"] = reason
+    data["warmingFifteen"] = true
+    let first = try status(data)
+    XCTAssertEqual(first.experimentMessage, reason)
+    XCTAssertEqual(first.fifteenHeadline, "本格未产生有效预测")
+    data["fifteenTarget"] = time + 900000
+    data["fifteenEligible"] = 300
+    data["fifteenPredicted"] = 0
+    data["fifteenWarm"] = 120
+    data["experimentStatus"] = "已扫描市场，正在分批回读各币本月已确认分钟线。"
+    data["fifteenReady"] = 35
+    let next = try status(data)
+    let summary = try XCTUnwrap(next.fifteenOutcome)
+    XCTAssertEqual(summary, first.fifteenOutcome)
+    XCTAssertTrue(next.fifteenHeadline.contains("120 / 300"))
+    XCTAssertEqual(summary.missingForecast, reason)
+    XCTAssertNil(summary.registrationWarning)
+    XCTAssertEqual(summary.heading(currentTarget: next.fifteenTarget), "最近评估 · " + DemoSessionStatus.eventTime(time))
+    let details = summary.diagnostics.joined()
+    XCTAssertTrue(details.contains("参考合约失败 1 · 受影响合约 38 · 分页读取失败 1 个合约"))
+    for metric in ["候选 39", "冻结行情 0", "其中报价合格 0", "报价刷新次数 3", "剩余 4580 ms", "推理非空返回 0", "签发耗时 18 ms"] {
+      XCTAssertTrue(details.contains(metric), metric)
+    }
+    XCTAssertFalse(details.contains("300"))
+    XCTAssertFalse(details.contains("筛除"))
+  }
+
+  func testQuotedCountDoesNotControlForecastOrImplyFiltering() throws {
+    var data = runningFifteen
+    data["fifteenTarget"] = time
+    let issue = "39 个合约已有预测，但冻结前缺少有效模拟报价，未登记交易意图。"
+    data["experimentStatus"] = issue
+    data["fifteenScanned"] = 39
+    data["fifteenEligible"] = 39
+    data["fifteenPredicted"] = 39
+    data["fifteenRows"] = [["instId":"BTC-USDT-SWAP","phase":"ready",
+      "reason":"冻结前缺有效模拟报价，仅核验预测，不登记意图"]]
+    var assessment = emptyAssessment.merging([
+      "marketCount":39, "frozenCount":39, "quotedCount":0, "quoteAttempts":2,
+      "inferredCount":39, "predicted":39, "registered":0, "unverified":39, "registrationIssue":issue,
+      "missedReason":"旧原因", "issueLeftMs":4900, "issueMs":190, "commitMs":55,
+    ] as [String:Any]) { _, value in value }
+    data["fifteenOutcome"] = assessment
+    let current = try status(data)
+    XCTAssertEqual(current.experimentMessage, issue)
+    XCTAssertEqual(current.fifteenRows?.first?.label, "输入就绪")
+    XCTAssertNil(current.fifteenRows?.first?.action)
+    XCTAssertTrue(current.fifteenHeadline.contains("已有预测"))
+    let unregistered = try XCTUnwrap(current.fifteenOutcome)
+    XCTAssertNil(unregistered.missingForecast)
+    XCTAssertEqual(unregistered.registrationWarning, issue)
+    XCTAssertTrue(unregistered.diagnostics.joined().contains("落账耗时 55 ms"))
+    XCTAssertTrue(unregistered.registrationSummary.contains("有效预测 39 · 登记意图 0"))
+    assessment["registered"] = 30
+    assessment["unverified"] = 9
+    assessment["signal"] = 30
+    let partial = "9 个合约已有预测，但冻结前缺少有效模拟报价，未登记交易意图。"
+    assessment["registrationIssue"] = partial
+    assessment["quotedCount"] = 30
+    data["fifteenOutcome"] = assessment
+    XCTAssertEqual(try status(data).fifteenOutcome?.registrationWarning, partial)
+    assessment["registered"] = 39
+    assessment["unverified"] = 0
+    assessment["signal"] = 39
+    assessment["quotedCount"] = 39
+    data["fifteenOutcome"] = assessment
+    XCTAssertNil(try status(data).fifteenOutcome?.registrationWarning)
+    assessment["registered"] = 40
+    data["fifteenOutcome"] = assessment
+    XCTAssertThrowsError(try status(data))
+  }
+
+  func testLateForecastAndLateIntentBothSurviveValidation() throws {
+    var data = runningFifteen
+    data["fifteenTarget"] = time
+    var assessment = emptyAssessment.merging([
+      "predicted":39, "registered":0, "unverified":39, "late":true,
+    ] as [String:Any]) { _, value in value }
+    data["fifteenOutcome"] = assessment
+    XCTAssertTrue(try status(data).fifteenHeadline.contains("迟到"))
+    assessment["unverified"] = 0
+    assessment["signal"] = 34
+    assessment["entered"] = 5
+    data["fifteenOutcome"] = assessment
+    let late = try status(data)
+    XCTAssertTrue(late.fifteenHeadline.contains("迟到"))
+    XCTAssertNil(late.fifteenOutcome?.registrationWarning)
+    XCTAssertNil(late.fifteenOutcome?.missingForecast)
+  }
+
+  func testMissingDiagnosticsRemainUnknownAndInvalidCountersFailValidation() throws {
+    var data = runningFifteen
+    data["fifteenOutcome"] = emptyAssessment
+    let legacy = try XCTUnwrap(status(data).fifteenOutcome)
+    XCTAssertTrue(legacy.missingForecast?.contains("未记录") == true)
+    XCTAssertTrue(legacy.diagnostics.joined().contains("候选 未记录"))
+    data["fifteenOutcome"] = emptyAssessment.merging(["missedReason":"debug 123"]) { _, value in value }
+    XCTAssertTrue(try status(data).fifteenOutcome?.missingForecast?.contains("未记录") == true)
+    for field in ["frozenCount","quotedCount","issueLeftMs","inferredCount","quoteAttempts","marketCount",
+      "referenceBlocked","referenceFailures","pageFailures","registered","issueMs","commitMs"] {
+      data["fifteenOutcome"] = emptyAssessment.merging([field:-1]) { _, value in value }
+      XCTAssertThrowsError(try status(data), field)
+    }
+  }
+}

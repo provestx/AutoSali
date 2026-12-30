@@ -426,11 +426,18 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
   public struct FifteenOutcome: Decodable, Equatable, Sendable {
     public let target, predicted, entered, signal, tail, unverified, other, checked, price, rejected: Int
     public let rechecking, registered, issueMs, commitMs: Int?
+    public let missedReason, registrationIssue: String?
+    public let marketCount, frozenCount, quotedCount, inferredCount, quoteAttempts, issueLeftMs: Int?
+    public let referenceBlocked, pageFailures, referenceFailures: Int?
     public let longCount, shortCount, longTransfer, shortTransfer, standby, coveredSignals: Int?
     public let late: Bool?
     public let lastSymbol: String?
     var valid: Bool {
-      target > 0 && target % 900000 == 0
+      let counters = [marketCount, frozenCount, quotedCount, inferredCount, quoteAttempts, referenceBlocked, pageFailures,
+        referenceFailures, issueLeftMs, issueMs, commitMs, registered]
+      // 预测可在报价缺失时单独落账。意图落账迟到时已有分类，实际登记数仍为零。
+      guard counters.compactMap({ $0 }).allSatisfy({ $0 >= 0 }), (registered ?? 0) <= predicted else { return false }
+      return target > 0 && target % 900000 == 0
         && [predicted, entered, signal, tail, unverified, other, checked, price, rejected, rechecking ?? 0].allSatisfy { (0...4096).contains($0) }
         && entered + signal + tail + unverified + other <= predicted
         && price <= entered && rejected <= checked && (rechecking ?? 0) <= price
@@ -506,7 +513,7 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
       case "exit": return "退出"
       case "hold": return "续持"
       case "skip": return "观望"
-      default: return ["queued":"待回读", "loading":"预热中", "gap":"行情缺失", "ready":"输入就绪"][phase] ?? "待核实"
+      default: return ["queued":"待回读", "loading":"预热中", "gap":"未核实", "ready":"输入就绪"][phase] ?? "待核实"
       }
     }
   }
@@ -629,6 +636,10 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
 
   public var experimentMessage: String? {
     guard let experimentStatus, !experimentStatus.isEmpty else { return nil }
+    if let outcome = fifteenOutcome,
+      experimentStatus == outcome.missingForecast || experimentStatus == outcome.registrationWarning {
+      return experimentStatus
+    }
     guard
       experimentStatus.range(
         of: #"\A[\u4e00-\u9fff，。；、！？（）：“”·]{1,80}\z"#, options: .regularExpression
