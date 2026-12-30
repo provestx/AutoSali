@@ -173,9 +173,10 @@
           Text(mode == "native" ? "原生" : "实验外推 · 未验证").foregroundStyle(.secondary)
         }
         if let up = row.decisionUp {
-          let score = DemoNumber.formatted(row.decisionScore.map { $0 * 100 }, digits: 3)
-          Text("方向分 " + score + "% · " + (up ? "判涨" : "非涨") +
-            " · 上涨概率 " + DemoNumber.probability(row.probabilityUp))
+          let score = row.decisionScore.map { DemoNumber.formatted($0 * 100, digits: 3) + "%" } ?? "待核实"
+          let direction = up ? "判涨" : "非涨"
+          let probability = DemoNumber.probability(row.probabilityUp)
+          Text(verbatim: "方向分 \(score) · \(direction) · 上涨概率 \(probability)")
         } else if let p = row.probabilityUp {
           Text("上涨概率 " + DemoNumber.probability(p))
         }
@@ -390,7 +391,8 @@
         if let at = position?.uTime { Text("持仓最后变更 " + DemoSessionStatus.eventTime(at)).font(.caption) }
         if let warning { Text(warning).foregroundStyle(Style.loss) }
         if let amount = leg.notional, let n = Double(amount), let e = Double(equity), e > 0 {
-          Text("实际名义 " + amount + " USDT · 占权益 " + Style.percent(n / e) + " · 保证金预占 " + leg.reservedMargin + " USDT")
+          let share = Style.percent(n / e)
+          Text(verbatim: "实际名义 \(amount) USDT · 占权益 \(share) · 保证金预占 \(leg.reservedMargin) USDT")
         }
         if let sizing = leg.sizing { Text(sizing) }
         if let caps = leg.capsSummary { Text("各项上限（张） · " + caps).font(.callout) }
