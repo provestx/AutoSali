@@ -440,6 +440,12 @@ class Manager:
         old = target_version == "0.3.0"
         if old:
             require(target["hash"] == LEGACY_PIN)
+        else:
+            # previousSoftware 的版本参与部署兼容性判断和 release 标记，不能只核对目录摘要。
+            require(
+                software_version(read(path / "pyproject.toml", 128 * 1024)) == target_version,
+                "回退记录与上一版目录的版本不一致，未切换",
+            )
         sql = path / "src" / ("autookx" if old else "autosali") / "sql"
         require(
             {p.name: sha(read(p)) for p in sql.glob("*.sql")} == sql_hashes(),

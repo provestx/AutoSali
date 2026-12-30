@@ -1050,6 +1050,14 @@ class DemoAPI:
         if deadline is not None:
             if product != approval[1] or number(leverage["lever"], positive=True) != approval[2]:
                 raise EntryCheck("entry_spec")
+            # 最小张数与按比例开仓都重新核对两端上限。合约对象未包含这些可变限制。
+            from ..demo_experiment_risk import FULL, max_size
+
+            ceiling = max_size(
+                single(raw_public), single(raw_account), disclosed_only=not self._target_percent
+            )
+            if ceiling is not None and size > ceiling:
+                raise EntryCheck("entry_exchange")
             if len(approval) == 7:
                 from .. import demo_portfolio as portfolio
                 from ..demo_session_orders import Account
@@ -1086,13 +1094,7 @@ class DemoAPI:
                     raise EntryCheck("held_inventory") from None
                 if symbol in held or len(held) >= limit:
                     raise EntryCheck("held_seat_cap")
-                from ..demo_experiment_risk import FULL, max_size
-
                 cash = self._target_percent == FULL
-                if self._target_percent and size > max_size(
-                    single(raw_public), single(raw_account)
-                ):
-                    raise EntryCheck("entry_exchange")
                 if (
                     self._fifteen
                     and extra.notional * 10000 > fresh.balance.equity * self._fifteen.rule.targetBps
@@ -1258,7 +1260,7 @@ class DemoAPI:
         nets = net_positions(rows)
         averages = {r["instId"]: r["avgPx"] for r in rows if r["instId"] in symbols}
         results = {}
-        sent = {}
+        queued, dispatched = {}, {}
         with ThreadPoolExecutor(max_workers=len(exits), thread_name_prefix="demo-reduce") as pool:
             for body, average in exits:
                 symbol, key = body["instId"], body["clOrdId"]
@@ -1272,23 +1274,28 @@ class DemoAPI:
                     results[key] = (None, DemoError("validation", "原仓方向、均价或数量已改变"))
                     continue
                 try:
-                    future = self._submit(body, cancel=False, pool=pool)
-                    sent[key] = (symbol, self.submitted_at(key), future)
+                    future = self._submit(body, cancel=False, pool=pool, dispatched=dispatched)
+                    queued[key] = (symbol, future)
                 except DemoError as exc:
                     results[key] = (None, exc)
                     # 一旦闸门失效，同波次未交给传输的其余意图一并作废。
-                    for other in keys - sent.keys() - results.keys():
+                    for other in keys - queued.keys() - results.keys():
                         results[other] = (None, exc)
                     break
-            for key, (symbol, at, future) in sent.items():
+            for key, (symbol, future) in queued.items():
+                # 等待本币线程结束后再读交接时间。只有传输前明确拒绝才可标记未发送。
+                error = future.exception()
+                if key not in dispatched and isinstance(error, DemoError):
+                    results[key] = (None, error)
+                    continue
                 try:
                     result = self._write_result(symbol, key, False, future.result, grouped=True)
                 except DemoError as exc:
                     result = exc
-                results[key] = (at, result)
+                results[key] = (dispatched.get(key), result)
         return results
 
-    def _submit(self, body: dict, *, cancel: bool, deadline=None, pool=None):
+    def _submit(self, body: dict, *, cancel: bool, deadline=None, pool=None, dispatched=None):
         symbol, client_id = body["instId"], body["clOrdId"]
         target = "/api/v5/trade/cancel-order" if cancel else "/api/v5/trade/order"
         self._reader.throttle(target)
@@ -1309,6 +1316,41 @@ class DemoAPI:
                 "OK-ACCESS-SIGN": keys.signature(stamp, target.encode("ascii"), body=content),
             },
         )
+
+        def transmit():
+            return self._client.send(request, auth=None, follow_redirects=False)
+
+        if pool is not None:
+            # 工作线程可能排队。只减仓权限也必须在交给 HTTP 前核对，不持锁等待网络。
+            if cancel or not body["reduceOnly"] or dispatched is None:
+                raise DemoError("validation", "并发通道只允许已核实的只减仓")
+            with self._switch:
+                generation = self._generation
+                if (
+                    not self._running
+                    or not self._exits_only
+                    or not self._verified
+                    or self._write_hold
+                ):
+                    raise DemoError("paused", "没有模拟收尾权限")
+
+            def dispatch_exit():
+                _environment()
+                with self._switch:
+                    if (
+                        self._generation != generation
+                        or not self._running
+                        or not self._exits_only
+                        or not self._verified
+                        or self._write_hold
+                    ):
+                        raise DemoError("paused", "收尾权限已变化，排队中的委托未发送")
+                    dispatched[client_id] = self._reader.server_ms()
+                    self._submitted[client_id] = body
+                return transmit()
+
+            return pool.submit(dispatch_exit)
+
         with self._switch:
             if self._exits_only and (cancel or not body["reduceOnly"]):
                 raise DemoError("paused", "正在收尾，禁止新增或撤单")
@@ -1322,14 +1364,9 @@ class DemoAPI:
             else:
                 self._submitted[client_id] = body
 
-        def transmit():
-            return self._client.send(request, auth=None, follow_redirects=False)
-
         if not cancel:
             # 本机交给 HTTP 传输层的时刻，不能证明对端已受理。
             self._last_dispatch = (client_id, sent_at)
-        if pool is not None:
-            return pool.submit(transmit)
         return self._write_result(symbol, client_id, cancel, transmit)
 
     def _write_result(self, symbol, client_id, cancel, transmit, *, grouped=False):

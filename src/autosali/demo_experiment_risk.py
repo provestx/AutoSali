@@ -36,13 +36,15 @@ STALE = "报价或专户条件已变化，禁止新增。"
 UNSAFE = "无法核实最小张数、费率、逐仓杠杆、风险或盘口，禁止新增。"
 
 
-def max_size(public, account):
+def max_size(public, account, *, disclosed_only=False):
     # SWAP 的 IOC 与市价保护单均以张为单位。取公开及账户规格的较小上限。
-    return min(
+    limits = (
         number(row.get(key), positive=True)
         for row in (public, account)
         for key in ("maxLmtSz", "maxMktSz", "maxStopSz", "maxTriggerSz")
+        if not disclosed_only or key in row
     )
+    return min(limits, default=None)
 
 
 def _spec(reader, symbol, sized):
@@ -87,17 +89,10 @@ def _spec(reader, symbol, sized):
     fee = abs(number(rate.get("taker"), signed=True))
     if fee >= D(".01"):
         raise Rejected(UNSAFE)
-    caps = (
-        {"exchange": max_size(public, account), "tier": number(tier["maxSz"], positive=True)}
-        if sized
-        else {}
-    )
-    if not sized:
-        # 最小张数也必须遵守两边已披露的交易所数量上限。
-        for row in (public, account):
-            for key in ("maxLmtSz", "maxMktSz", "maxStopSz", "maxTriggerSz"):
-                if key in row and number(row[key], positive=True) < product.minimum:
-                    raise Rejected(UNSAFE)
+    ceiling = max_size(public, account, disclosed_only=not sized)
+    if not sized and ceiling is not None and ceiling < product.minimum:
+        raise Rejected(UNSAFE)
+    caps = {"exchange": ceiling, "tier": number(tier["maxSz"], positive=True)} if sized else {}
     return product, int(lever), mmr, fee, caps
 
 

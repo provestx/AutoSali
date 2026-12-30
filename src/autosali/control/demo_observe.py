@@ -661,8 +661,10 @@ _SUMMARY = """
            AND payload->>'mode'=CASE WHEN payload->>'instId'='BTC-USDT-SWAP' THEN 'native' ELSE 'extrapolated' END)
            OR (payload->>'predictionKind'='fifteen_minute_label' AND NOT (payload ? 'mode'))), false)
       ELSE NOT (payload ? 'mode') OR coalesce(payload->>'mode' IN ('demo','okx_demo'),false)
-    END) AS allowed
+    END) AS allowed, min(id), count(*),
+    min(id) FILTER (WHERE %s AND payload->>'kind'='session' AND jsonb_typeof(payload->'startedAt')='number')
  FROM snapshots WHERE category='demo_events' AND id BETWEEN %s AND %s
+   AND (%s::text[] IS NULL OR payload->>'sessionId'=ANY(%s::text[]))
  GROUP BY 1,2,3 ORDER BY last_id DESC
 """
 _ORIGINS = {
@@ -672,7 +674,7 @@ _ORIGINS = {
 }
 
 
-def _sessions(conn, at, *, metadata=None):
+def _sessions(conn, at, *, metadata=None, requested=None, exporting=False):
     recent = {}
     end = 2**63 - 1
     while True:
@@ -680,22 +682,40 @@ def _sessions(conn, at, *, metadata=None):
         if last_id is None:
             break
         end = last_id - _CHUNK
-        for sid, kind, source, start, last, key, model, valid in conn.execute(
-            _SUMMARY, (end + 1, last_id)
+        # 导出只需核实指定场。列表满后仍查旧段同场污染，其他旧场无需再聚合。
+        wanted = [requested] if exporting else None
+        if len(recent) >= SESSIONS:
+            wanted = list(recent)
+            if requested and requested not in recent:
+                wanted.append(requested)
+        for sid, kind, source, start, last, key, model, valid, low, count, launched in conn.execute(
+            _SUMMARY, (exporting, end + 1, last_id, wanted, wanted)
         ):
-            if len(recent) == SESSIONS and sid not in recent:
+            if (
+                len(recent) >= SESSIONS
+                and sid not in recent
+                and (requested is None or sid != requested)
+            ):
                 continue
             group = recent.setdefault(
                 sid,
                 {
                     "start": start,
                     "last": last,
+                    "low": low,
+                    "high": key,
+                    "count": 0,
+                    "launched": None,
                     "origins": set(),
                     "valid": True,
                     "kinds": {},
                     "model": None,
                 },
             )
+            group["low"] = min(group["low"], low)
+            group["count"] += count
+            if launched:
+                group["launched"] = min(group["launched"] or launched, launched)
             group["start"] = min(group["start"], start)
             group["last"] = max(group["last"], last)
             group["origins"].add(source)
@@ -703,6 +723,9 @@ def _sessions(conn, at, *, metadata=None):
             group["kinds"].setdefault(kind, key)
             if kind == "session" and model:
                 group["model"] = max(group["model"] or 0, model)
+    # 最近 100 场是选择器的容量。明确指定更早的一场时以它替换列表末项。
+    if len(recent) > SESSIONS:
+        del recent[next(s for s in reversed(recent) if s != requested)]
     references = [
         key for g in recent.values() for key in (g["kinds"].get("session"), g["model"]) if key
     ]
@@ -760,8 +783,11 @@ def _rows(
     first=0,
     timeline=False,
     has_fills=True,
+    bounds,
 ):
     # 受理、累计数量不产生逐笔成交。同一合约成交号重复时只展示首次，跨页规则相同。
+    low, high = bounds
+    high = min(high, through)
     kinds = [kind] if kind else list(KINDS)
     if "risk" in kinds:
         kinds.extend(("error", "protection", "forecast"))
@@ -781,12 +807,12 @@ def _rows(
                  payload->>'ordId',payload->>'side',payload->>'fillTime',payload->>'fillSz',
                  payload->>'fillPx',payload->>'fee',payload->>'feeCcy',payload->>'fillPnl'
              )) AS variants FROM snapshots
-             WHERE %s AND category='demo_events' AND payload->>'sessionId'=%s AND payload->>'kind'='fill' AND id <= %s
+             WHERE %s AND category='demo_events' AND payload->>'sessionId'=%s AND payload->>'kind'='fill' AND id BETWEEN %s AND %s
              GROUP BY payload->>'instId',payload->>'tradeId'
         )
         SELECT id,at_ms,payload,variants FROM snapshots LEFT JOIN trades ON id=first_id
         WHERE category='demo_events' AND payload->>'sessionId'=%s
-          AND payload->>'kind'=ANY(%s) AND id >= %s
+          AND payload->>'kind'=ANY(%s) AND id BETWEEN %s AND %s
           AND (CASE WHEN %s THEN (at_ms,id)<(%s,%s) ELSE id<%s END)
           AND (NOT %s OR payload->>'kind' IN ('decision','order','fill','protection','forecast')
             OR (payload->>'kind'='risk' AND (
@@ -795,23 +821,27 @@ def _rows(
                OR NOT (payload ? 'predictionKind')
                OR id IN (SELECT max(id) FROM snapshots
                    WHERE category='demo_events' AND payload->>'sessionId'=%s
-                   AND payload->>'predictionKind'='three_scan' GROUP BY payload->>'scanAt'))))
+                   AND id BETWEEN %s AND %s AND payload->>'predictionKind'='three_scan' GROUP BY payload->>'scanAt'))))
           AND (%s::text IS NULL OR payload->>'decisionId'=%s)
           AND (payload->>'kind' <> 'fill' OR first_id IS NOT NULL)
         ORDER BY CASE WHEN %s THEN at_ms ELSE id END DESC, id DESC LIMIT %s""",
         (
             has_fills and "fill" in kinds,
             sid,
-            through,
+            low,
+            high,
             sid,
             kinds,
-            first,
+            max(first, low),
+            high,
             timeline,
             cutoff,
             before,
             before,
             timeline,
             sid,
+            low,
+            high,
             decision_id,
             decision_id,
             timeline,
@@ -822,16 +852,13 @@ def _rows(
         raise Rejected("重复成交记录冲突，待核实")
     page = [(key, at, row) for key, at, row, _ in rows[:limit]]
     if timeline or through != 2**63 - 1:
-        trade_timeline.link(conn, sid, page, through)
+        trade_timeline.link(conn, sid, page, high, low=low)
     return page, len(rows) > limit
 
 
-def _export(conn, sid, cursor, at):
+def _export(conn, sid, cursor, at, group):
     if not cursor:
-        through = conn.execute(
-            """SELECT max(id) FROM snapshots WHERE category='demo_events' AND payload->>'sessionId'=%s""",
-            (sid,),
-        ).fetchone()[0]
+        through = group["high"]
         cutoff, before = at, through + 1
     else:
         if set(cursor) != {"through", "before", "at"} or not all(
@@ -842,35 +869,40 @@ def _export(conn, sid, cursor, at):
         if not 0 < cutoff <= at or not 0 < before <= through < 2**63 - 1:
             raise Rejected("研究导出范围无效")
     # 同一次验证可能早于点击启动。旧记录没有启动字段时仍可导出整次核查。
-    first = (
-        conn.execute(
-            """SELECT min(id) FROM snapshots WHERE category='demo_events' AND payload->>'sessionId'=%s
-           AND id <= %s AND payload->>'kind'='session' AND jsonb_typeof(payload->'startedAt')='number'""",
-            (sid, through),
-        ).fetchone()[0]
-        or 0
-    )
+    started = group["launched"]
+    first = started if started and started <= through else group["low"]
+    has_fills = "fill" in group["kinds"]
     rows, more = _rows(
-        conn, sid, None, before, through=through, limit=research.EXPORT_PAGE, first=first
+        conn,
+        sid,
+        None,
+        before,
+        through=through,
+        limit=research.EXPORT_PAGE,
+        first=first,
+        bounds=(group["low"], group["high"]),
+        has_fills=has_fills,
     )
     # 所有金额、标识与回执先通过界面共用的核对，再按研究白名单投影。
     for item in rows:
         _event(*item)
     result = research.export_page(conn, rows, through, cutoff, more)
-    if not cursor:
+    if not cursor and not has_fills and first == group["low"]:
+        result["recordedCount"] = group["count"]
+    elif not cursor:
         # 单场按 _rows 的成交去重口径冻结总数，额外派生的 24h 标签不占原记录。
         result["recordedCount"] = conn.execute(
             """SELECT count(*) FILTER (WHERE first_id >= %s) FROM (
                    SELECT min(id) AS first_id FROM snapshots
                    WHERE category='demo_events' AND payload->>'sessionId'=%s
-                     AND id <= %s AND payload->>'kind'='fill'
+                     AND id BETWEEN %s AND %s AND payload->>'kind'='fill'
                    GROUP BY payload->>'instId',payload->>'tradeId'
                    UNION ALL
                    SELECT id FROM snapshots WHERE category='demo_events'
                      AND payload->>'sessionId'=%s AND id BETWEEN %s AND %s
                      AND payload->>'kind'<>'fill'
                ) AS original""",
-            (first, sid, through, sid, first, through),
+            (first, sid, group["low"], through, sid, first, through),
         ).fetchone()[0]
     return result
 
@@ -911,7 +943,11 @@ def observe(conn, req: dict, *, clock=None) -> dict:
         conn.execute("SET LOCAL statement_timeout='1500ms'")
         at = (clock or now_ms)()
         metadata = {}
-        sessions = [] if daily else _sessions(conn, at, metadata=metadata)
+        sessions = (
+            []
+            if daily
+            else _sessions(conn, at, metadata=metadata, requested=sid, exporting="export" in req)
+        )
         result = {
             "schema": 1,
             "mode": "demo",
@@ -945,8 +981,10 @@ def observe(conn, req: dict, *, clock=None) -> dict:
                 raise Rejected("此会话环境、来源或时间待核实，已隔离")
             raise Rejected("本机未找到此模拟会话")
         result["sessionId"] = sid
+        group = metadata[sid]
+        bounds = (group["low"], group["high"])
         if "export" in req:
-            result["export"] = _export(conn, sid, req["export"], at)
+            result["export"] = _export(conn, sid, req["export"], at, group)
             return result
         latest_ids = metadata[sid]["kinds"]
         decision = (
@@ -1007,8 +1045,8 @@ def observe(conn, req: dict, *, clock=None) -> dict:
             conn.execute(
                 """SELECT DISTINCT ON (at_ms) at_ms, payload FROM snapshots
                WHERE category='demo_events' AND payload->>'sessionId'=%s AND payload->>'kind'='account'
-               ORDER BY at_ms DESC,id DESC LIMIT %s""",
-                (sid, SAMPLES),
+               AND id BETWEEN %s AND %s ORDER BY at_ms DESC,id DESC LIMIT %s""",
+                (sid, *bounds, SAMPLES),
             ).fetchall()
             if "account" in latest_ids
             else []
@@ -1057,6 +1095,7 @@ def observe(conn, req: dict, *, clock=None) -> dict:
             decision_id=trace,
             timeline=timeline,
             has_fills="fill" in latest_ids,
+            bounds=bounds,
         )
         for item in rows:
             if item[2].get("predictionKind") == "fifteen_minute_label":
@@ -1065,7 +1104,7 @@ def observe(conn, req: dict, *, clock=None) -> dict:
                 if current_labels.setdefault(key, value) != value:
                     current_labels[key] = "同一决策的市场标签冲突，待核实"
         if timeline:
-            trade_timeline.groups(conn, sid, rows)
+            trade_timeline.groups(conn, sid, rows, bounds)
             result["events"] = [
                 trade_timeline.describe(display(*item), item[2], display_time) for item in rows
             ]

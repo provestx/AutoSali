@@ -4,6 +4,7 @@ import asyncio
 import json
 import os
 import secrets
+import socket
 import stat
 import sys
 import time
@@ -22,7 +23,7 @@ from autosali.okx.wire import Rejected, now_ms
 from autosali.ops import Lease
 from autosali.settings import data_home
 from autosali.store import MarketStore, database
-from autosali.updates.payload import decode
+from autosali.updates.payload import decode, read, sha
 
 from . import demo_equity
 from .account import AccountView
@@ -64,6 +65,41 @@ def _read_observation(dsn, schema, req, clock):
 
 
 class Control:
+    window = None
+    instance = None
+
+    def window_request(self, req, peer):
+        """受管界面仅接受本代窗口及内核报告的同一进程，旧窗退出后不继承写权。"""
+        token = req.pop("_window", None)
+        if not self.window:
+            if token is None:
+                return
+        elif token is None and req.get("op") in (
+            "updateStatus",
+            "snapshot",
+            "stopForUpdate",
+            "stopLocal",
+            "demoObserve",
+            "demoEquity",
+        ):
+            return
+        elif isinstance(token, str):
+            try:
+                record = decode(read(self.archive.parent / "run/current-window.json", 1024))
+                if sys.platform == "darwin":
+                    pid = peer.getsockopt(0, 2)  # SOL_LOCAL / LOCAL_PEERPID
+                else:
+                    import struct
+
+                    pid = struct.unpack(
+                        "3i", peer.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12)
+                    )[0]
+                if record == {"instance": self.instance, "pid": pid, "token": token}:
+                    return
+            except (OSError, ValueError):
+                pass
+        raise Rejected("窗口与当前后台不匹配，请从原入口重新打开")
+
     def __init__(self, conn, lease: Lease, reports: Path, archive: Path, *, dsn=None):
         self.dsn = dsn
         self.equity_lock = asyncio.Lock()
@@ -174,6 +210,15 @@ class Control:
         cmd = req.get("op")
         if cmd == "updateStatus" and req == {"op": "updateStatus"} and self.managed:
             return {
+                **(
+                    {
+                        "window": self.window,
+                        "instance": self.instance,
+                        "root": sha(os.fsencode(Path.cwd().resolve())),
+                    }
+                    if self.window and self.account is None
+                    else {}
+                ),
                 "version": version("autosali"),
                 "reopenable": self.reopenable and not self.stopping and self.account is None,
                 "stopping": self.stopping,
@@ -221,6 +266,10 @@ class Control:
             data["checks"] = readiness(data, note)
             return {"data": data}
         if cmd == "stopLocal":
+            if "instance" in req:
+                if not self.window or not self.instance or req["instance"] != self.instance:
+                    raise Rejected("仅允许原窗口管理器请求本轮后台停止")
+                req = {k: v for k, v in req.items() if k != "instance"}
             if (
                 not self.managed
                 or req != {"op": "stopLocal", "confirmed": True}
@@ -366,6 +415,7 @@ class Control:
                 req = decode(line)
                 if not isinstance(req, dict):
                     raise Rejected("管理请求格式异常")
+                self.window_request(req, writer.get_extra_info("socket"))
                 if req.get("op") == "demoObserve":
                     data = await self.observation(req)
                 elif req.get("op") == "demoEquity":
@@ -397,11 +447,23 @@ class Control:
 
 
 async def serve(
-    dsn: str, archive: Path, reports: Path, *, keys=None, managed=False, reopenable=False
+    dsn: str,
+    archive: Path,
+    reports: Path,
+    *,
+    keys=None,
+    managed=False,
+    reopenable=False,
+    window=None,
 ):
     path = directory() / "control.sock"
     with database(dsn) as conn, Lease(conn, SCOPE) as lease, ExitStack() as stack:
         control = Control(conn, lease, reports, archive, dsn=dsn)
+        if window:
+            if not managed or keys is not None or window not in ("desktop", "standalone"):
+                raise Rejected("本机窗口模式不受支持")
+            control.window = window
+            control.instance = uuid4().hex
         control.managed = managed
         control.reopenable = reopenable
         if path.exists() or path.is_symlink():

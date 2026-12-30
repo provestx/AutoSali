@@ -772,3 +772,44 @@ def test_flat_publish_before_slow_read_then_reconcile_before_entry(
         assert order == ["read", "evaluate"]
         assert view["fifteenOutcome"]["target"] == T and view["fifteenOutcome"]["registered"]
         assert not exchange.posts
+
+
+@pytest.mark.postgres
+def test_fifteen_account_read_hold_never_injects_three_minute_panel(
+    pg_db, clock, venues, tmp_path, monkeypatch
+):
+    rule = replace(
+        Frozen.policy,
+        engine="probability-mean.v1",
+        targetBps=2500,
+        longProbBps=5500,
+        shortProbBps=4500,
+    )
+    f = prepare_policy(monkeypatch, venues, clock, tmp_path, rule)
+    with closing(DemoSession(pg_db[0], KEYS, home=tmp_path)) as s:
+        s.connect()
+        s.fifteen_minute(Event(), f.digest, policy_digest=rule.digest, seats=1, mode=m.DYNAMIC)
+        before = submit_window(s, clock, 0)
+        assert before["hasPosition"] and len(venues.posts) == 1
+        original = venues.data["account/balance"]
+        venues.data["account/balance"] = [
+            {"details": [dict(multi.DETAIL, uTime=str(clock[0] + 250))]}
+        ]
+        hold = s.tick()
+        assert hold["recoveryChecks"] == 0 and not hold["verified"]
+        venues.data["account/balance"] = original
+        first, recovered = s.tick(), s.tick()
+        assert first["recoveryChecks"] == 1 and recovered["verified"]
+        assert recovered["hasPosition"] and recovered["state"] == "running"
+        for frame in (before, hold, first, recovered):
+            assert frame["sessionId"] == before["sessionId"] and frame["horizonSeconds"] == 900
+            for key in (
+                "threePoints",
+                "threeScan",
+                "scanRows",
+                "scanQueued",
+                "scanWaiting",
+                "publicFilters",
+            ):
+                assert frame.get(key) is None, key
+        assert len(venues.posts) == 1

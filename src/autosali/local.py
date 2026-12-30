@@ -188,7 +188,7 @@ def cluster(home, *, maintenance=False):
 def child(role):
     dsn = setting("DSN")
     home = directory()
-    if role in ("public", "account", "standalone"):
+    if role in ("public", "account", "standalone", "desktop", "terminal"):
         keys = None
         if role == "account":
             from .vault import keychain, load
@@ -201,7 +201,8 @@ def child(role):
                 home / "reports",
                 keys=keys,
                 managed=True,
-                reopenable=role == "standalone",
+                reopenable=role in ("standalone", "terminal"),
+                window={"desktop": "desktop", "terminal": "standalone"}.get(role),
             )
         )
     elif role == "observer":
@@ -235,7 +236,7 @@ def connected(home):
 
 
 @contextmanager
-def services(home, dsn, mode, *, market=True, quiet=False, reopenable=False):
+def services(home, dsn, mode, *, market=True, quiet=False, reopenable=False, window=None):
     if mode not in ("public", "account"):
         raise Rejected("不支持此启动模式")
     env = {k: v for k, v in os.environ.items() if not k.startswith((PREFIX, LEGACY, "PG"))}
@@ -255,7 +256,9 @@ def services(home, dsn, mode, *, market=True, quiet=False, reopenable=False):
         )
 
     try:
-        launch("standalone" if reopenable and mode == "public" else mode)
+        if window and (mode != "public" or window not in ("desktop", "terminal")):
+            raise Rejected("此后台模式不能接回窗口")
+        launch(window or ("standalone" if reopenable and mode == "public" else mode))
         deadline = time.monotonic() + 60
         while time.monotonic() < deadline:
             if procs[0].poll() is not None:
@@ -301,7 +304,7 @@ def history(home):
     print("数据已就绪，分钟线条数", totals["分钟线"])
 
 
-def run(mode):
+def run(mode, *, channel=None):
     home = directory()
     if mode == "history":
         with exclusive(home, "history.lock"):
@@ -316,17 +319,31 @@ def run(mode):
     from . import desktop
 
     finder = mode == "desktop"
-    if finder or mode == "public":
+    if channel is None and (finder or mode == "public"):
         selected = desktop.next_release(home, Path.cwd(), source=not finder)
+        if selected:
+            # 已安装新版但旧版仍有活动会话时，先恢复原本同版窗口，显式切换仍走更新器。
+            try:
+                info = desktop.service_request(home, {"op": "updateStatus"})
+                if desktop._compatible(home, info):
+                    selected = None
+            except (OSError, ValueError):
+                pass
         if selected:
             print("启动阶段：切换已核验版本", flush=True)
             os.chdir(selected)
             os.execv("/bin/bash", ["/bin/bash", "scripts/mac.sh", "desktop"])
+        if finder:
+            return desktop.guard_launcher()
     with desktop.launch_slot(home, mode) as reopen:
+        if reopen is desktop.REATTACHED:
+            desktop.announce(channel, True)
+            return
         if reopen:
             print("启动阶段：重新打开现有后台的管理窗口", flush=True)
             app = desktop.native_app(Path.cwd() / "macos", cache=True)
             subprocess.run(["/usr/bin/open", app], check=True)
+            desktop.announce(channel, True)
             return
         if connected(home):
             raise Rejected("本机管理服务正在运行，请先关闭原服务")
@@ -339,7 +356,7 @@ def run(mode):
         if mode != "backup":
             app = desktop.native_app(
                 Path.cwd() / "macos",
-                cache=finder or (mode == "public" and Path("SHA256SUMS").is_file()),
+                cache=finder or mode == "public",
             )
         if finder:
             print("启动阶段：核对数据库和备份", flush=True)
@@ -350,10 +367,21 @@ def run(mode):
             if finder:
                 print("启动阶段：等待本机管理服务就绪", flush=True)
             with services(
-                home, dsn, "public" if finder else mode, quiet=finder, reopenable=mode == "public"
+                home,
+                dsn,
+                "public" if finder else mode,
+                quiet=finder,
+                reopenable=mode == "public",
+                window="desktop" if finder else "terminal" if mode == "public" else None,
             ) as procs:
                 if finder:
                     print("启动阶段：打开管理窗口", flush=True)
+                    return desktop.show(home, app, procs, channel=channel)
+                if mode == "public":
+                    print(
+                        "后台常驻。关闭应用不会停止后台。请在管理窗口核实会话、持仓和委托后停止。",
+                        flush=True,
+                    )
                     return desktop.show(home, app, procs)
                 subprocess.run(["/usr/bin/open", "-n", app], check=True)
                 print("后台运行中。行情首次补齐需要几分钟。关闭应用不会停止后台。", flush=True)
@@ -368,7 +396,12 @@ def run(mode):
 def main():
     os.umask(0o077)
     check_environment()
-    if len(sys.argv) == 3 and sys.argv[1] == "child":
+    if len(sys.argv) == 3 and sys.argv[1] == "desktop-owner":
+        with socket.socket(fileno=int(sys.argv[2])) as channel:
+            if channel.family != socket.AF_UNIX or channel.type != socket.SOCK_STREAM:
+                raise Rejected("启动通道不符")
+            run("desktop", channel=channel)
+    elif len(sys.argv) == 3 and sys.argv[1] == "child":
         child(sys.argv[2])
     elif len(sys.argv) == 2:
         run(sys.argv[1])
@@ -388,8 +421,17 @@ if __name__ == "__main__":
     except KeyboardInterrupt:
         print("进程已停止。")
     except Rejected as exc:
+        from . import desktop
+
         print("操作中止 ·", exc, file=sys.stderr)
-        raise SystemExit(1) from None
+        code = (
+            16
+            if isinstance(exc, desktop.Incompatible)
+            else 17
+            if isinstance(exc, desktop.WindowUnavailable)
+            else 1
+        )
+        raise SystemExit(code) from None
     except Exception as exc:  # noqa: BLE001  本地启动器不把数据库、凭证和私有路径写入诊断
         print(
             f"本机服务启动或运行失败（{type(exc).__name__}）。请核实开发工具、磁盘空间和数据目录权限。",

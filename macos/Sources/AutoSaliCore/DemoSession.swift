@@ -860,7 +860,10 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
     }
     if horizonSeconds != nil {
       guard horizonSeconds == 900, model == Self.fifteenName, strategy == nil, threeMinute == true,
-        featureSha256 == nil, canThree != true, threeScan == nil, threePoints == nil,
+        // 旧版账户读故障会留下空面板。接受空容器，拒绝跨周期内容与时间。
+        featureSha256 == nil, canThree != true, threeScan == nil, nextThreeAt == nil,
+        threePoints?.isEmpty != false, scanRows?.isEmpty != false,
+        scanQueued?.isEmpty != false, scanWaiting?.isEmpty != false, publicFilters?.isEmpty != false,
         (fifteenReview == nil ? budgetChoice == 0 && sizingSha256 == nil : intentPolicy != nil),
         fifteenDigest?.range(of: #"\A[a-f0-9]{64}\z"#, options: .regularExpression) != nil
       else { throw ClientError.mismatch }
@@ -1279,7 +1282,12 @@ public struct DemoSessionControls: Sendable {
     fileprivate let status: DemoSessionStatus
     public func remainingSeconds(at now: Int) -> Int {
       guard now >= at, now - at < 60_000 else { return 0 }
-      return 60 - (now - at) / 1000
+      let remaining = 60 - (now - at) / 1000
+      // 开启 900 秒评估只授权预览中的目标。原仓收尾没有新目标，不受此限制。
+      guard deployment != nil else { return remaining }
+      let (exchange, overflow) = now.addingReportingOverflow(status.serverOffsetMs ?? 0)
+      guard !overflow, let target = nextTarget, exchange < target else { return 0 }
+      return min(remaining, (target - exchange + 999) / 1000)
     }
     public let fifteenDigest: String?
     public let deployment: DemoDeployment.Package?
@@ -1409,8 +1417,12 @@ public struct DemoSessionControls: Sendable {
     snapshotAt = ms
   }
 
+  static func isFresh(_ at: Int, at now: Int) -> Bool {
+    at > 0 && now >= at && now - at < 20_000
+  }
+
   public func current(at now: Int) -> DemoSessionStatus? {
-    guard snapshotAt > 0, now >= snapshotAt, now - snapshotAt < 20_000 else { return nil }
+    guard Self.isFresh(snapshotAt, at: now) else { return nil }
     return status
   }
 
@@ -1495,16 +1507,20 @@ public struct DemoSessionControls: Sendable {
     switch proposal.action {
     case .monitor: return .monitor
     case .three:
-      submittedRevision = status.revision
-      if let digest = proposal.fifteenDigest {
-        if proposal.exitsOnly { return .fifteen(digest, finish: true) }
+      // 本机拒绝过期确认时没有产生请求，不能提前占用后台版本的防重标记。
+      if let digest = proposal.fifteenDigest, !proposal.exitsOnly {
         guard proposal.nextTarget == DemoDeployment.nextTarget(at: now, offset: status.serverOffsetMs ?? 0),
           proposal.deployment == deployment, let plan = proposal.strategy,
           plan == (status.startedAt == nil ? selectedPlan : status.intentPolicy)
         else { return nil }
+        submittedRevision = status.revision
         return .planned(digest, plan, proposal.fifteenReview, proposal.notionalPercent)
       }
-      if proposal.exitsOnly { return .resumeNow }
+      submittedRevision = status.revision
+      if proposal.exitsOnly {
+        if let digest = proposal.fifteenDigest { return .fifteen(digest, finish: true) }
+        return .resumeNow
+      }
       if (proposal.rolling || proposal.publicInput) && !proposal.exitsOnly {
         return .configuredThree(proposal.strategy, proposal.notionalPercent, proposal.rolling, proposal.publicInput, proposal.costAware, proposal.strictCost, previousTrial: proposal.usesPreviousTrial)
       }

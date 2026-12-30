@@ -2226,7 +2226,8 @@ class DemoSession:
             protection = None
         self._view = {**self._view, "protection": protection}
         if not self._binding.executor or self._binding.experiment:
-            sampled = self.timeline_ms()
+            # 本轮可能先完成保护、成交或收尾查询。不能用这些工作的结束时间刷新旧样本。
+            sampled = account.read_at_ms if account.read_at_ms is not None else self.timeline_ms()
             self._track(current, sampled)
             bills = self._view.get("bills") or {}
             change = self._view.get("change") or {}
@@ -2950,14 +2951,17 @@ class DemoSession:
             if not retain:
                 self._interrupt_scan()
                 self._scan = None
-                self._view.update(
-                    threeScan=None,
-                    threePoints=[],
-                    scanRows=[],
-                    scanQueued=[],
-                    scanWaiting=[],
-                    publicFilters={},
-                )
+                # 900 秒也共用读取恢复和写入暂停，但没有三分钟扫描面板。
+                # 向其投影空数组会令旧管理端持续拒绝整份持仓快照。
+                if self._view.get("horizonSeconds") != 900:
+                    self._view.update(
+                        threeScan=None,
+                        threePoints=[],
+                        scanRows=[],
+                        scanQueued=[],
+                        scanWaiting=[],
+                        publicFilters={},
+                    )
         retry = self._recovery
         retry["checks"] = 0
         retry["failures"] += 1
@@ -3176,8 +3180,8 @@ class DemoSession:
             and not pending.get("cancelRequested")
             and pending["sessionId"] == self._journal.session_id
             and pending["body"]["clOrdId"] in self._binding.api._owned
-            and not self._review
-            and not self._binding.api._unknown
+            and pending["ordId"] == self._binding.api._ids.get(pending["body"]["clOrdId"])
+            and pending["body"]["clOrdId"] not in self._binding.api._unresolved_ids
         )
         tracked = bool(
             pending
