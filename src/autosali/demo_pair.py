@@ -22,7 +22,8 @@ def identity(record):
         return {}
     require(
         type(pair) is dict
-        and set(pair) == {"schema", "version", "manifest", "selection"}
+        and set(pair) - {"historical"} == {"schema", "version", "manifest", "selection"}
+        and ("historical" not in pair or pair["historical"] is True)
         and pair["schema"] == SCHEMA
         and pair["manifest"] == record["model"]
         and type(pair["version"]) is str
@@ -31,7 +32,11 @@ def identity(record):
         and record["options"] == fifteen.options(fifteen.STRICT, record["limit"] * 5),
         INVALID,
     )
-    return {"pairVersion": pair["version"], "pairManifest": pair["manifest"]}
+    return {
+        "pairVersion": pair["version"],
+        "pairManifest": pair["manifest"],
+        "pairHistorical": pair.get("historical", False),
+    }
 
 
 class PairRun:
@@ -39,14 +44,16 @@ class PairRun:
     flat_account = None
     entered = 0
 
-    def __init__(self, *, api, version, manifest, seats, root):
+    def __init__(self, *, api, version, manifest, seats, root, historical=False):
         require(type(seats) is int and 2 <= seats <= 5, INVALID)
         self.api = api
         self.seats = seats
         self.target = 5 * seats
         self.settings = fifteen.options(self.mode, self.target)
         self.closed = Event()
-        self.market = FlowMarket(version=version, manifest=manifest, root=root)
+        self.market = FlowMarket(
+            version=version, manifest=manifest, root=root, historical=historical
+        )
         try:
             m = self.market.materials
             self.binding = m.binding
@@ -67,6 +74,8 @@ class PairRun:
                 manifest=manifest,
                 selection=list(self.binding.digests),
             )
+            if historical is True:
+                self.pair["historical"] = True
             self.orders = flow_orders.Orders(self)
             self._handled = None
             self._progress = None
@@ -141,10 +150,17 @@ class PairRun:
             return
         self._progress = progress
         n = min(96, max(0, progress["mature"]))
+        hist = progress.get("history", 0)
+        summary = (
+            f"历史 {hist} · 实收 {n} · 合计 {n + hist}/96"
+            if self.pair.get("historical")
+            else f"配对实收 {n}/96"
+        )
         session._view.update(
             pairMature=n,
+            pairHistory=hist,
             pairRequired=96,
-            experimentStatus=f"配对实收 {n}/96 · 行情 {progress['ready']}/{progress['pool']} · {progress['reason']}",
+            experimentStatus=f"{summary} · 行情 {progress['ready']}/{progress['pool']} · {progress['reason']}",
         )
         if progress.get("targetMs"):
             session._view["nextTargetAt"] = progress["targetMs"]

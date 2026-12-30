@@ -156,7 +156,9 @@ class Public:
             "uncertainty_ms": u,
             "ready_ms": self.clock()[0],
         }
-        entries, _ = _catalog(doc, "okx-public", t)
+        entries, proof = _catalog(doc, "okx-public", t)
+        # 历史代理按公告生效时刻另筛，不把当前已禁用状态套到此前各格。
+        self.history_catalog = (t, proof, entries)
         blocked = banned_at(t - FREEZE) | quarantined(t - FREEZE)
         out = {}
         for k, v in sorted(entries.items()):
@@ -209,6 +211,24 @@ class Public:
                     continue  # 时钟不明、字段未知的币不提供当前成本。
         return fees
 
+    def schedule(self, name, start, end):
+        """用固定起止边界独取结算时间索引，不从待核费率明细推算。两次查询同属 OKX。"""
+        before = start - 9 * HOUR
+        rows, at, u = self.get(
+            FEES, instId=name, before=str(before), after=str(end + 1), limit="96"
+        )
+        dates = tuple(timestamp(row["fundingTime"]) for row in reversed(rows))
+        require(
+            len(rows) < 96
+            and all(row.get("instId") == name and row.get("instType") == "SWAP" for row in rows)
+            and before < dates[0] <= dates[-1] <= end
+            and dates[-1] <= at - u
+            and all(not x % HOUR for x in dates)
+            and all(b - a in (HOUR, 2 * HOUR, 4 * HOUR, 8 * HOUR) for a, b in pairwise(dates)),
+            "独立结算时点查询边界或顺序异常",
+        )
+        return dates, (at, u)
+
     def history(self, name, after, limit):
         rows, at, u = self.get(FEES, instId=name, after=str(after), limit=str(limit))
         fees = [history_funding(row, name, received_ms=at, uncertainty_ms=u) for row in rows]
@@ -221,6 +241,30 @@ class Public:
             "历史资金费请求边界或顺序异常",
         )
         return fees
+
+
+def calendar(stamp, listed, dates, edges):
+    """保留先前实收的变频预告。时间索引缺笔、明细缺笔或预告不符时均不通过。"""
+    start, end = stamp - 25 * HOUR, stamp - HOUR
+    expected = tuple(x for x in dates if start < x <= end)
+    require(
+        expected
+        and expected[0] >= listed
+        and expected[0] - max(start, listed) <= 8 * HOUR
+        and end - expected[-1] < 8 * HOUR,
+        "独立结算时点覆盖不足",
+    )
+    for k, (following, at, u) in edges.items():
+        if at + u > stamp - FREEZE or following <= start or k > end:
+            continue
+        # 两个相邻结算之间不能再出现第三笔。
+        require(
+            (k <= start or k in expected)
+            and (following > end or following in expected)
+            and not any(k < x < following for x in expected),
+            "独立预告与结算索引冲突",
+        )
+    return expected
 
 
 class Book:
@@ -331,61 +375,9 @@ class Book:
         t = self.end + MINUTE
         start, end = t - 25 * HOUR, t - HOUR
         edges = dict(self.edges.get(name, {}))
-        # 独立查询受检窗口之前的四笔，只允许三个等长小时周期。不能用待验值倒推日历。
-        listed = int(self.specs[name]["listTime"])
-        root = max(start, listed - 1)
-        crossing = [k for k, v in edges.items() if k <= root < v[0]]
-        stamps = []
-        stable = False
-        stride = None
-        expected = []
-        if crossing:
-            cursor = max(crossing)
-        elif listed > start:
-            # 独立预告必须在上市后、首个可能结算整点前实收，不按未来间隔回填。
-            first_hour = ((listed + HOUR - 1) // HOUR) * HOUR
-            announced = [
-                (at, k)
-                for k, (_, at, u) in edges.items()
-                if listed <= at - u and at + u < min(first_hour, k)
-            ]
-            require(announced, "新币缺少上市首笔独立结算预告")
-            cursor = min(announced)[1]
-            if cursor <= end:
-                expected.append(cursor)
-        else:
-            prior = self.feed.history(name, start + 1, 4)
-            dates = tuple(f.funding_ms for f in prior)
-            cursor = dates[0]
-            stride = dates[0] - dates[1] if len(dates) == 4 else None
-            stable = (
-                stride in (HOUR, 2 * HOUR, 4 * HOUR, 8 * HOUR)
-                and all(a - b == stride for a, b in pairwise(dates))
-                and cursor + stride > start
-            )
-            stamps.append((prior[0].received_ms, prior[0].uncertainty_ms))
-        while cursor <= end:
-            edge = edges.get(cursor)
-            if edge is None:
-                require(stable, "缺少独立结算日历")
-                following = cursor + stride
-            else:
-                following, at, u = edge
-                stamps.append((at, u))
-                stable = False
-            require(
-                following % HOUR == 0
-                and following - cursor in (HOUR, 2 * HOUR, 4 * HOUR, 8 * HOUR)
-                and not any(cursor < k < following for k in edges),
-                "结算日历冲突",
-            )
-            if start < following <= end:
-                expected.append(following)
-            cursor = following
-        anchor = self.feed.clock()[0]
-        require(expected and expected[0] >= listed, "独立结算日历不全")
-        at, u = max(stamps)
-        cal = FundingCalendar(name, start, end, tuple(expected), at, anchor, u)
+        dates, (at, u) = self.feed.schedule(name, start, end)
+        expected = calendar(t, int(self.specs[name]["listTime"]), dates, edges)
+        cal = FundingCalendar(name, start, end, expected, at, self.feed.clock()[0], u)
         actual = self.feed.history(name, end + 1, 32)
         reads = tuple(
             FeeRead(f, self.feed.clock()[0]) for f in actual if start < f.funding_ms <= end

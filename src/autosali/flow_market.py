@@ -47,7 +47,7 @@ def _reason(exc):
 class FlowMarket:
     """构造时核对已装组件。step 只更新本机库存快照，绝不等待公共采集或模型。"""
 
-    def __init__(self, *, version, manifest, root):
+    def __init__(self, *, version, manifest, root, historical=False):
         require(
             type(manifest) is str
             and re.fullmatch("[0-9a-f]{64}", manifest)
@@ -78,6 +78,7 @@ class FlowMarket:
             self._tape = Tape(root, manifest)
             self._pair = PairSession(
                 version=version,
+                historical=historical,
                 manifest=manifest,
                 clock=self._feed.clock,
                 archive=self._tape.archive,
@@ -87,6 +88,13 @@ class FlowMarket:
             )
             self.materials = self._pair.materials
             self._book = Book(self._feed)
+            self._first_live = None
+            self._baseline = {}
+            self._history = None
+            if historical is True:
+                from .flow_history_feed import History
+
+                self._history = History(self._book)
             self._book.edges = {
                 s: {int(k): v for k, v in table.items()}
                 for s, table in self._tape.schedules().items()
@@ -203,8 +211,69 @@ class FlowMarket:
             finally:
                 self._evidence = None
         complete = {k: v for k, v in pins.items() if v is not None}
-        self._show(mature=len(complete), labelReason=missing[0] if missing else "")
+        self._show(mature=len(complete), history=0, labelReason=missing[0] if missing else "")
         return complete
+
+    def _bootstrap(self, t, live, prior):
+        """只补本场开始前的基准。实收已出现但未核清或有孤件的格绝不改走历史。"""
+        feed, tape, pair = self._feed, self._tape, self._pair
+        if self._history is None or len(live) == 96:
+            self._baseline.clear()
+            return {}, prior
+        from .abi.flow_history import replay
+        from .updates.payload import sha
+
+        stamps = range(t - 104 * STEP, t - 8 * STEP, STEP)
+        recorded = tape.pins(t)
+        missing = {s for s in stamps if s not in recorded and s < (self._first_live or t)}
+        self._baseline = {s: b for s, b in self._baseline.items() if s in missing}
+        self._show(history=len(self._baseline))
+        if not missing:
+            return {}, prior
+        profile = pair.store._profile(t)
+        try:
+            if self._baseline.keys() != missing or prior is None:
+                self._show(status="replay", reason="准备公开历史与独立结算日历", ready=0)
+                self._history.collect(
+                    t, deadline=t - 105_000, progress=lambda n: self._show(ready=n)
+                )
+            if prior is None:
+                # 历史只能用于启动成交额。已有的真实成交额和估值状态优先。
+                existing = tape.observed_since(t - 95 * STEP, t)
+                prefix = []
+                for s in range(t - 95 * STEP, t, STEP):
+                    if s in existing:
+                        q15 = tape.data(s)[1]
+                    else:
+                        require(s < (self._first_live or t), "中途缺格，保留真实估值边界")
+                        q15 = self._history.q15(s)
+                    prefix.append([s // MINUTE, q15])
+                raw = pair.warm(t, prefix, history_pin=pair.kernel.marks.digest(prefix))
+                prior = raw, sha(raw)
+            self._show(status="replay", reason="按当时截止线逐格复算历史")
+            gaps = 0
+            for s in sorted(missing - self._baseline.keys(), reverse=True):
+                if self._stop.is_set() or feed.sync()[0] >= t - 95_000:
+                    break
+                try:
+                    require(
+                        not any(
+                            pair.store._path(profile, s, k).exists() for k in ("forecast", "labels")
+                        ),
+                        "实收孤件禁止历史覆盖",
+                    )
+                    slot = self._history.slot(s)
+                    self._baseline[s] = replay(pair, s, slot, feed.sync)
+                    self._show(history=len(self._baseline))
+                except (ValueError, KeyError, TypeError, ArithmeticError, IndexError) as e:
+                    gaps += 1
+                    if gaps == 1:
+                        self._show(labelReason="历史复算未齐，" + _reason(e))
+            if gaps == 0 and len(self._baseline) + len(live) < 96:
+                self._show(labelReason="历史复算尚未齐备，下一格继续")
+        except (ValueError, KeyError, TypeError, ArithmeticError, OSError, sqlite3.Error) as e:
+            self._show(labelReason="历史预热未完成，" + _reason(e))
+        return self._baseline.copy(), prior
 
     def _slot(self, t):
         feed, book, pair, tape = self._feed, self._book, self._pair, self._tape
@@ -235,6 +304,7 @@ class FlowMarket:
             raise Rejected(f"预热缺 {len(gaps)} 币，{first} {gaps[first]}")
         self._show(status="funding", reason="核对独立结算日历与实际结算")
         fees, errors = feed.batch(book.funding, book.names, book.end - 10_000, attempts=2)
+        historical, prior = self._bootstrap(t, expected, prior)
         # 任何一个进入排名的币缺费率，均由独立冻结检查拒绝本格。
         self._show(status="tail", reason="等待末根确认，收盘后补尾")
         feed.until(book.end - 10_000)
@@ -272,6 +342,8 @@ class FlowMarket:
         # 无风险窗也先收预测。未对账、超时、风险超限均不能擦掉已登记的观察。
         pin = pair.record(data, **proof)
         tape.record(t, pin, q15, catalog)
+        if self._first_live is None:
+            self._first_live = t
         self._show(
             recorded=t,
             status="observed",
@@ -282,7 +354,7 @@ class FlowMarket:
         state, state_pin = prior
         advanced = pair.advance(t, pin, state, state_pin)
         tape.advance(t, advanced)
-        if len(expected) < 96:
+        if len(expected) + len(historical) < 96:
             return
         require(extra, "本格缺少可核定的资金费上界")
         with self._lock:
@@ -298,9 +370,10 @@ class FlowMarket:
             prior_pin=state_pin,
             expected=expected,
             recorded_pin=pin,
+            history=historical,
         )
         self._price = (t, extra, pair.published)
-        self._show(status="issued", reason="实收与风险已核对，等待当格库存复核")
+        self._show(status="issued", reason="当格预测与风险已核对，等待库存复核")
 
     def _loop(self):
         feed = self._feed

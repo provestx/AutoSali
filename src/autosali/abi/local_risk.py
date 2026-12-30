@@ -37,6 +37,7 @@ class Anchors:
     roster_sha256: str
     receipt_sha256: str
     exclusion_sha256: str | None = None
+    history_slots: tuple[int, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -246,9 +247,30 @@ def _assess(key, receipts, anchors, cutoff):
         for item in proofs:
             fields(item, "targetMs", "receivedMs", "excluded")
             require(type(item["targetMs"]) is type(item["receivedMs"]) is int)
+    history = anchors.history_slots
+    require(
+        type(history) is tuple
+        and tuple(sorted(set(history))) == history
+        and all(
+            type(t) is int and key[0] - 104 * STEP <= t <= key[0] - 9 * STEP and t % STEP == 0
+            for t in history
+        ),
+        "E_GATE_BINDING 历史补充窗口异常",
+    )
     totals = [0] * 7
     for i, (group, row) in enumerate(zip(roster, rows, strict=True)):
         t = key[0] - (1560 - 15 * i) * MINUTE
+        if t in history:
+            audit = row.pop("history")
+            fields(audit, "schema", "inputSha256", "cutoffMs", "computedUpperMs")
+            require(
+                audit["schema"] == "autosali.public-replay.v1"
+                and re.fullmatch("[0-9a-f]{64}", audit["inputSha256"])
+                and type(audit["cutoffMs"]) is type(audit["computedUpperMs"]) is int
+                and audit["cutoffMs"] == t - MINUTE
+                and row["receivedMs"] <= audit["computedUpperMs"] <= cutoff,
+                "E_GATE_BINDING 历史基准时钟或输入不符",
+            )
         values = _group(group, row, t, cutoff, proofs)
         totals = [a + b for a, b in zip(totals, values, strict=True)]
     require(not proofs, "E_GATE_EVIDENCE 多余、错序或重复的缺标证据")

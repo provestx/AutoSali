@@ -284,7 +284,7 @@ class ReceiptStore:
             },
         )
 
-    def receipts(self, *, window, expected):
+    def receipts(self, *, window, expected, history=None):
         """由预先核验的本格 Window 和独立实收摘要表构造两次检查共用的不可变字节快照。"""
         require(
             type(window) is Window
@@ -295,10 +295,26 @@ class ReceiptStore:
         )
         t = window.target_ms
         profile = self._profile(t)
+        from .flow_history import Baseline
+
         pins = expected.copy()
+        historical = {} if history is None else history.copy()
+        require(
+            not pins.keys() & historical.keys() and len(pins) + len(historical) == risk.COUNT,
+            "E_GATE_BINDING 实收与历史不可重叠或少格",
+        )
         rosters, rows, proofs = [], [], []
         for index in range(risk.COUNT):
             stamp = t - (1560 - 15 * index) * risk.MINUTE
+            if stamp in historical:
+                baseline = historical[stamp]
+                require(type(baseline) is Baseline, "E_GATE_BINDING 历史来源不符")
+                baseline.verify(stamp, self.materials)
+                rosters.append(baseline.roster)
+                rows.append(baseline.row)
+                if baseline.proof is not None:
+                    proofs.append(baseline.proof)
+                continue
             require(stamp in pins, "E_GATE_BINDING 缺少连续 96 格独立摘要")
             raw = _get(self._path(profile, stamp, "labels"), pins[stamp])
             # 先验外部摘要，内部已录入的十进制原件直接串接，避免浮点转换或重排。
@@ -333,6 +349,7 @@ class ReceiptStore:
             sha(roster),
             sha(records),
             sha(proof) if proof else None,
+            tuple(sorted(historical)),
         )
 
         def source(value):

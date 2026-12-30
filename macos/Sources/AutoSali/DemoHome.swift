@@ -407,10 +407,18 @@
       }
       if let pair = status.frozenPair {
         Text("ProvMO " + pair.version + " · " + pair.strategy + " · 最多 \(pair.seats) 席")
-        if let n = status.pairMature, status.state == .running {
+        let live = status.pairMature.map { "\($0) 格" } ?? "待核实"
+        let history = status.pairHistorical == true
+          ? status.pairHistory.map { "\($0) 格" } ?? "待核实" : "未启用"
+        Text("实收成熟观测 \(live) · 公开历史复算 \(history)")
+          .font(.callout.monospacedDigit())
+        if let n = status.pairWarmCount, status.state == .running {
           ProgressView(value: Double(n), total: 96).tint(Style.teal)
-            .accessibilityLabel("成熟观测 \(n) / 96")
-          if n < 96 { Text(PairPlan.warmup).font(.callout).foregroundStyle(.secondary) }
+            .accessibilityLabel("预热合计 \(n) / 96")
+          if status.pairHistorical == true {
+            Text("历史复算仅用于预热。新增委托仍需当前信号、账户和风险核验通过。")
+              .font(.callout).foregroundStyle(.secondary)
+          }
         }
       } else if status.fifteenPreview != true {
         Text("清单 \(status.fifteenScanned ?? 0) · 候选 \(eligible) · 历史已齐 \(warm) · 就绪 \(ready) · 未核实 \(status.fifteenFailed ?? 0) · 下轮续读 \(status.fifteenDeferred ?? 0)")

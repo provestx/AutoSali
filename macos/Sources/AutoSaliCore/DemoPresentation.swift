@@ -166,9 +166,9 @@ extension DemoSessionStatus {
   public var fifteenHeadline: String {
     if state != .running { return title }
     if pairManifest != nil {
-      guard let count = pairMature else { return "配对观测 · 等待核验" }
-      if count < 96 { return "成熟观测 \(count) / 96 · 暂不新增" }
-      if fifteenOutcome == nil { return "成熟观测 96 / 96 · 等待配对复评" }
+      guard let count = pairWarmCount else { return "配对预热 · 等待核验" }
+      if count < 96 { return "预热 \(count) / 96 · 暂不新增" }
+      if fifteenOutcome == nil { return "预热 96 / 96 · 等待配对复评" }
     }
     if fifteenPreview == true { return "预览清单 · 等待下一采集时段" }
     let eligible = fifteenEligible ?? 0
