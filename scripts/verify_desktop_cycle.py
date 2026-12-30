@@ -28,15 +28,6 @@ from autosali.settings import Rejected
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = "provestx/AutoSali/.github/workflows/mac.yml@refs/heads/publish/arm64-0610"
-QUIT = """
-import AppKit
-let args = CommandLine.arguments
-guard args.count == 3, let pid = Int32(args[1]),
-      let app = NSRunningApplication(processIdentifier: pid),
-      app.bundleIdentifier == "local.autosali.manager",
-      app.executableURL?.resolvingSymlinksInPath().path == args[2],
-      app.terminate() else { exit(1) }
-"""
 
 
 def check(ok, message):
@@ -172,7 +163,7 @@ class Handler(socketserver.StreamRequestHandler):
             pass  # SIGKILL 可与正在写出的只读回包相交。
 
 
-def cycles(home, app, quit_tool):
+def cycles(home, app):
     fixture = Fixture(home)
     children = {}
     opener = desktop.open_manager
@@ -247,11 +238,9 @@ def cycles(home, app, quit_tool):
                 if crash:
                     child.kill()  # 仅持有本次真实 opener 返回并经内核 PID 复核的 Popen。
                 else:
-                    subprocess.run(
-                        [quit_tool, str(child.pid), app / "Contents/MacOS/AutoSali"],
-                        check=True,
-                        timeout=10,
-                    )
+                    # 仅本次 Popen 创建、且控制端从内核确认过的进程。应用内走
+                    # window.performClose，默认 SIGTERM 退出码 -15 不能算作正常关窗。
+                    child.terminate()
                 check(
                     child.wait(timeout=20) == (-signal.SIGKILL if crash else 0), "窗口退出状态异常"
                 )
@@ -318,12 +307,7 @@ def main():
         }
         with patch.dict(os.environ, env, clear=True):
             check(desktop.directory() == home, "验证目录不符")
-            source, tool = home / "quit.swift", home / "quit"
-            source.write_text(QUIT)
-            subprocess.run(
-                ["/usr/bin/xcrun", "swiftc", source, "-o", tool], check=True, timeout=120
-            )
-            cycles(home, app, tool)
+            cycles(home, app)
 
 
 if __name__ == "__main__":

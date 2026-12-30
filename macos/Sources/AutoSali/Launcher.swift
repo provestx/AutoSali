@@ -3,6 +3,8 @@ import Foundation
 
 #if os(macOS)
   import AppKit
+  import Darwin
+  import Dispatch
   import SwiftUI
 
   /// 用原生窗口拖动保留跨屏操作。只覆盖标识和留白，不拦截按钮、表格或输入框。
@@ -19,7 +21,21 @@ import Foundation
 
   @MainActor
   final class ManagementDelegate: NSObject, NSApplicationDelegate {
+    private var termination: DispatchSourceSignal?
+
     func applicationDidFinishLaunching(_ notification: Notification) {
+      // 系统请求正常结束时，和点击关闭按钮共用 AppKit 关窗路径。交易守护独立决定能否退出。
+      signal(SIGTERM, SIG_IGN)
+      let source = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
+      source.setEventHandler {
+        if let window = NSApp.windows.first(where: { $0.canBecomeMain }) {
+          window.performClose(nil)
+        } else {
+          NSApp.terminate(nil)
+        }
+      }
+      termination = source
+      source.resume()
       NSApp.setActivationPolicy(.regular)
       NSApp.activate(ignoringOtherApps: true)
     }
