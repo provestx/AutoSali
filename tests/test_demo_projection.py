@@ -77,10 +77,17 @@ def test_replay_matches_39_live_symbols_and_legacy_rows(pg_db):
 @pytest.mark.postgres
 def test_trace_900_forecast_intent_and_label(pg_db):
     conn = pg_db[0]
-    insert(conn, FORECAST, INTENT, start=T - 1000)
+    signal = {
+        "engine": "direction-mean.v1",
+        "vote": "0.51",
+        "meanThresholdBps": "0.25",
+        "meanAfterCostBps": "-12.25",
+    }
+    insert(conn, FORECAST, dict(INTENT, signalCheck=signal), start=T - 1000)
     query = REQ | {"sessionId": "s1", "decisionId": "d1", "timeline": True}
     events = demo_observe.observe(conn, query, clock=lambda: T)["events"]
     assert len(events) == 2 and "目标期尚未结束" in str(events)
+    assert "模型方向分" in str(events) and "-12.25" in str(events)
     missing = demo_observe.observe(conn, query, clock=lambda: T + 900010)["events"]
     assert "尚无匹配的封存标签" in str(missing)
     insert(conn, LABEL, start=T + 900002)

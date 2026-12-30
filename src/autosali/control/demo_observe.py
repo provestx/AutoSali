@@ -233,6 +233,17 @@ def _event(key, at, row):
             "行情来源",
             "离线夹具" if source == "fixture" else "OKX " + origin + " · history-candles · 1m",
         )
+    if kind == "risk" and row.get("entryVwap"):
+        add("按计划张数估算均价", research.amount(row, "entryVwap"))
+        for metric, label in (
+            ("entrySlipBps", "单侧保守滑点"),
+            ("entryImpactBps", "跨档冲击"),
+            ("entryDriftBps", "标记相对预测基准漂移"),
+            ("entrySpreadBps", "买卖价差"),
+            ("entryFeeBps", "预计单侧费用"),
+        ):
+            if value := research.amount(row, metric):
+                add(label, value + " 基点")
     if row.get("sizeReason") in (
         "budget",
         "exposure",
@@ -367,6 +378,15 @@ def _event(key, at, row):
         }.get(intent.get("reason"), "详见同笔决策的执行复核")
         _forecast_facts(row, add)
         add("估算成本（基点）", research.amount(row, "estimatedCostBps"))
+        signal = row.get("signalCheck")
+        if isinstance(signal, dict):
+            basis = {"direction-mean.v1": "模型方向分", "probability-mean.v1": "上涨概率"}.get(
+                signal.get("engine")
+            )
+            add("策略判向依据", basis)
+            add("实际判向输入", research.amount(signal, "vote"))
+            add("均值门槛（基点）", research.amount(signal, "meanThresholdBps"))
+            add("判向后预计扣费差（基点）", research.amount(signal, "meanAfterCostBps"))
     elif kind == "decision":
         event["originAt"] = row.get("signalAt")
         title = (

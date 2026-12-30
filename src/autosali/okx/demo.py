@@ -1533,7 +1533,7 @@ class DemoAPI:
     @_operation
     def review_market(self, symbol, leg):
         """只取既有净仓的退出侧报价、深度与现行费率，不产生意图或取得交易权。"""
-        from ..demo_experiment_risk import SIDES, _quote, _spec
+        from ..demo_experiment_risk import SIDES, _quote, _spec, _weighted_price
 
         self._ready()
         if not self._running or self._write_hold or self._exits_only or self._unknown:
@@ -1552,10 +1552,14 @@ class DemoAPI:
             or abs(net) > min(caps.values())
         ):
             raise Rejected("原仓规格或杠杆不符")
+        ladder = []
         mark, edge, quote, depth, spread = _quote(
-            self._reader, product, SIDES["sell" if net > 0 else "buy"]
+            self._reader, product, SIDES["sell" if net > 0 else "buy"], ladder=ladder
         )
-        return mark, quote, depth, spread, fee * 10000, abs(mark - edge) * 10000 / mark
+        # 深度不足时调用方优先报告深度失败，不从可见部分外推全仓价格。
+        vwap = _weighted_price(ladder, abs(net)) if depth >= abs(net) else edge
+        slip = max(abs(mark - edge), abs(mark - vwap)) * 10000 / mark
+        return mark, quote, depth, spread, fee * 10000, slip
 
     @_operation
     def short_horizon_order(self, account, forecast, book):
