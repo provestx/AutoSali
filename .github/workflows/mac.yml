@@ -7,7 +7,7 @@ permissions:
 jobs:
   mac:
     if: github.repository == 'provestx/AutoSali' && github.actor == 'provestx'
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 65
     steps:
       - name: 编译正式发行源码树并验证签名和原生窗口七轮重开
@@ -23,9 +23,9 @@ jobs:
           export HOME="$root/home" CFFIXED_USER_HOME="$root/home" TMPDIR="$root/temp/"
           mkdir -p "$HOME" "$TMPDIR"
           git init -q
-          git fetch -q --no-tags --depth=1 https://github.com/provestx/AutoSali.git 46cc3c3ec2304fb6a438baf5b2310e65ad29806d
-          test "$(git rev-parse FETCH_HEAD)" = 46cc3c3ec2304fb6a438baf5b2310e65ad29806d
-          test "$(git rev-parse 'FETCH_HEAD^{tree}')" = 1a459484c6aa8a26c914beccb7c70ac3cee6d309
+          git fetch -q --no-tags --depth=1 https://github.com/provestx/AutoSali.git ac519055990dc27dfee7a3c00b5e1c405bdb0700
+          test "$(git rev-parse FETCH_HEAD)" = ac519055990dc27dfee7a3c00b5e1c405bdb0700
+          test "$(git rev-parse 'FETCH_HEAD^{tree}')" = 5535d31706095bc5a6a1bd5b2ab0a45b5c8801ae
           git archive FETCH_HEAD | tar -xf -
           echo "ROOT610=$root" >> "$GITHUB_ENV"
           /bin/bash scripts/bootstrap.sh prepare
@@ -93,7 +93,7 @@ jobs:
             sleep 10
           done
           git fetch -q --no-tags --depth=1 "$remote" refs/tags/v0.6.10:refs/tags/v0.6.10
-          test "$(git rev-parse 'v0.6.10^{tree}')" = 1a459484c6aa8a26c914beccb7c70ac3cee6d309
+          test "$(git rev-parse 'v0.6.10^{tree}')" = 5535d31706095bc5a6a1bd5b2ab0a45b5c8801ae
           git update-ref HEAD "$(git rev-parse 'v0.6.10^{commit}')"
           git fetch -q --no-tags --depth=1 "$remote" refs/heads/release-files/0.6.10
           git show 'FETCH_HEAD:AutoSali-0.6.10.zip' > "$ROOT610/compare.zip"
