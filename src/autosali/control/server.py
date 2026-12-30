@@ -54,10 +54,20 @@ def directory() -> Path:
     return folder
 
 
+def _read_observation(dsn, schema, req, clock):
+    with psycopg.connect(dsn, connect_timeout=2, autocommit=True) as conn:
+        conn.read_only = True
+        conn.execute(
+            psycopg.sql.SQL("SET search_path TO {}").format(psycopg.sql.Identifier(schema))
+        )
+        return observe(conn, req, clock=clock)
+
+
 class Control:
     def __init__(self, conn, lease: Lease, reports: Path, archive: Path, *, dsn=None):
         self.dsn = dsn
         self.equity_lock = asyncio.Lock()
+        self.observe_lock = asyncio.Lock()
         self.conn = conn
         self.lease = lease
         self.reports = reports
@@ -219,6 +229,10 @@ class Control:
                 raise Rejected("停止请求不属于本机套件")
             if self.task and not self.task.done():
                 raise Rejected("研究任务尚在运行，完成后再停止")
+            if self.demo is not None and not self.demo.can_restart():
+                raise Rejected(
+                    "模拟会话、余仓或未决委托尚未核清，后台继续守护。请先在会话页结束并核实。"
+                )
             self.stopping = True
             return {"message": "正在停止本机套件"}
         if cmd == "drill":
@@ -304,6 +318,25 @@ class Control:
                 }[state],
             )
 
+    async def observation(self, req):
+        async with self.observe_lock:
+            if (
+                not self.dsn
+                or not self.managed
+                or self.account is not None
+                or self.demo is None
+                or self.stopping
+            ):
+                raise Rejected("模拟会话观察不可用")
+            self.lease.heartbeat()
+            schema = self.conn.execute("SELECT current_schema()").fetchone()[0]
+            result = await asyncio.to_thread(
+                _read_observation, self.dsn, schema, req, self.demo.session.timeline_ms
+            )
+            if self.stopping:
+                raise Rejected("后台正在退出，请稍后重试")
+            return {"observation": result}
+
     async def equity(self, req):
         async with self.equity_lock:
             if (
@@ -333,7 +366,12 @@ class Control:
                 req = decode(line)
                 if not isinstance(req, dict):
                     raise Rejected("管理请求格式异常")
-                data = await self.equity(req) if req.get("op") == "demoEquity" else self.handle(req)
+                if req.get("op") == "demoObserve":
+                    data = await self.observation(req)
+                elif req.get("op") == "demoEquity":
+                    data = await self.equity(req)
+                else:
+                    data = self.handle(req)
                 reply = {"ok": True, **data}
             except DemoError as exc:
                 reply = {"ok": False, "kind": exc.kind, "message": "请核对模拟盘配置和会话状态"}

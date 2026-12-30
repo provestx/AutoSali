@@ -139,6 +139,45 @@ def _slippage(row, price):
     return f"{bps:+.2f} 基点 · 相对 {reference}，正值为不利"
 
 
+def _label_key(row):
+    return tuple(
+        row.get(k) for k in ("decisionId", "instId", "targetStart", "targetEnd", "modelDigest")
+    )
+
+
+def _forecast_facts(row, add):
+    add("模型摘要", research.digest(row.get("modelDigest")))
+    for key, field in (
+        ("targetStart", "目标开始"),
+        ("targetEnd", "目标结束"),
+        ("issuedAt", "签发"),
+        ("availableAt", "取得"),
+    ):
+        if stamp := research.time_ms(row.get(key)):
+            add(field + "（北京时间）", display_time(stamp))
+    if row.get("mode") in ("native", "extrapolated"):
+        add("适用范围", "原生" if row["mode"] == "native" else "实验外推")
+    if type(row.get("decisionUp")) is bool:
+        add("模型方向", "判涨" if row["decisionUp"] else "判非涨")
+    if row.get("probabilityUp") is not None:
+        probability = number(row["probabilityUp"])
+        if probability > 1:
+            raise Rejected("概率记录异常")
+        add("上涨概率", f"{probability:.2%}")
+    add("预期收益（基点）", research.amount(row, "expectedReturnBps"))
+    for field, name in (("q05Bps", "5%"), ("q50Bps", "50%"), ("q95Bps", "95%")):
+        if value := _finite_bps(row.get(field)):
+            add(name + " 分位（基点）", value)
+
+
+def _finite_bps(value):
+    if type(value) in (int, float):
+        decimal = Decimal(str(value))
+        if decimal.is_finite() and abs(decimal) < 10**12:
+            return format(decimal, ".6f")
+    return None
+
+
 def _event(key, at, row):
     kind, source = row["kind"], row["source"]
     symbol = check_symbol(row["instId"]) if row.get("instId") else None
@@ -280,8 +319,33 @@ def _event(key, at, row):
             ):
                 if safe.get(field):
                     add(title + "（北京时间）", display_time(safe[field]))
-    if kind == "forecast":
-        # 只在界面风险流中展示可核对的 900 秒策略意图，不投影成订单或成交。
+    if kind == "forecast" and row.get("predictionKind") == "fifteen_minute":
+        event["kind"] = "risk"
+        title = "15 分钟 · 模型预测"
+        detail = "原始方向、概率与收益，未确认策略意图或成交。"
+        _forecast_facts(row, add)
+    elif kind == "forecast" and row.get("predictionKind") == "fifteen_minute_label":
+        event["kind"] = "risk"
+        title = "15 分钟 · 市场标签"
+        _forecast_facts(row, add)
+        realized = _finite_bps(row.get("actualBps"))
+        end, ready = (
+            research.time_ms(row.get("targetEnd")),
+            research.time_ms(row.get("availableAt")),
+        )
+        if not (
+            realized
+            and end
+            and ready
+            and end <= ready <= at
+            and type(row.get("actualUp")) is bool
+            and row["actualUp"] == (row["actualBps"] > 0)
+        ):
+            detail = "标签时间或方向待核实"
+        else:
+            detail = ("上涨" if row["actualUp"] else "未上涨") + " · 市场收益 " + realized + " 基点"
+    elif kind == "forecast":
+        # 原始预测、策略意图、到期标签按同一决策号追踪，均不投影成订单或成交。
         event["kind"] = "risk"
         intent = row.get("intent") or {}
         if row.get("predictionKind") != "strategy_intent" or not isinstance(intent, dict):
@@ -301,13 +365,8 @@ def _event(key, at, row):
             "accepted": "待执行层复核，实际成交以回执为准",
             "requires_vacancy": "等待空席和原仓退出回执",
         }.get(intent.get("reason"), "详见同笔决策的执行复核")
-        add("适用范围", "原生" if row.get("mode") == "native" else "实验外推")
-        add("目标（北京时间）", display_time(row["targetStart"]))
-        probability = number(row["probabilityUp"])
-        if probability > 1:
-            raise Rejected("概率记录异常")
-        add("上涨概率", f"{probability:.2%}")
-        add("预期收益（基点）", research.amount(row, "expectedReturnBps"))
+        _forecast_facts(row, add)
+        add("估算成本（基点）", research.amount(row, "estimatedCostBps"))
     elif kind == "decision":
         event["originAt"] = row.get("signalAt")
         title = (
@@ -423,6 +482,22 @@ def _event(key, at, row):
             ("fundingFee", "持仓累计资金费"),
         ):
             add(name, balance[field] + " USDT" if balance[field] is not None else None)
+        for field, name in (
+            ("netRealized", "本场已实现净额"),
+            ("unrealized", "本场未实现"),
+            ("sessionNet", "本场账面净额"),
+            ("exitEstimate", "估算退出费（5 基点）"),
+            ("exitImpactEstimate", "压力价格偏差（20 基点）"),
+            ("stressExitNet", "压力退出净额"),
+            ("changeAmount", "权益变化"),
+            ("netTransfers", "净转入"),
+            ("attributionGap", "归因差额"),
+        ):
+            add(name + "（USDT）", research.amount(row, field))
+        if through := research.time_ms(row.get("billsThrough")):
+            add("账单截至（北京时间）", display_time(through))
+        if issue := row.get("reconciliationIssue"):
+            add("净额缺项", research.reason({"reason": issue}))
         for pos in positions or []:
             value = pos.get("currentNet")
             label = f"{Decimal(value):+.6f} USDT" if value else "待核实"
@@ -526,64 +601,111 @@ def _event(key, at, row):
     return dict(event, title=title, detail=detail)
 
 
-def _sessions(conn, at):
-    # 所有页面共用同一数据库快照。只有同一会话内的本机决策和官方回执可并列。
-    rows = conn.execute(
-        """WITH recent AS (
-            SELECT payload->>'sessionId' AS sid, min(at_ms) AS started, max(at_ms) AS updated,
-                max(id) AS last_id,
-                max(id) FILTER (WHERE payload->>'kind'='session') AS state_id,
-                max(id) FILTER (WHERE payload->>'kind'='session' AND payload ? 'model') AS model_id,
-                array_agg(DISTINCT payload->>'source') AS sources,
-                bool_and((
-                    (COALESCE(payload->>'mode','demo') IN ('demo','okx_demo')
-                     AND COALESCE(payload->>'kind','') IN
-                        ('decision','order','fill','account','risk','error','session','protection'))
-                    OR COALESCE((
-                        payload->>'kind'='forecast' AND payload->>'source' IN ('local','fixture')
-                        AND payload->>'horizon_seconds'='900'
-                        AND payload->>'modelDigest' ~ '^[a-f0-9]{64}$'
-                        AND payload->>'instId' ~ '^[A-Z0-9]{1,32}-USDT-SWAP$'
-                        AND ((payload->>'predictionKind' IN ('fifteen_minute','strategy_intent')
-                              AND payload->>'mode'=CASE WHEN payload->>'instId'='BTC-USDT-SWAP'
-                                  THEN 'native' ELSE 'extrapolated' END)
-                          OR (payload->>'predictionKind'='fifteen_minute_label'
-                              AND NOT (payload ? 'mode')))
-                    ), false))
-                    AND (payload->>'source'<>'local' OR payload->>'kind' NOT IN ('fill','account'))
-                    AND (payload->>'dataSource' IS DISTINCT FROM 'fixture' OR payload->>'source'='fixture')
-                    AND (payload->>'source'<>'okx_demo' OR payload->>'kind' IN ('account','order','fill','protection'))
-                    AND COALESCE(payload->>'environment','demo')='demo'
-                    AND COALESCE(payload->>'x-simulated-trading','1')='1') AS allowed
-            FROM snapshots WHERE category='demo_events'
-            GROUP BY payload->>'sessionId' ORDER BY max(id) DESC LIMIT %s
-        )
-        SELECT sid,started,updated,sources,allowed,s.payload->>'state',m.payload->'model'
-        FROM recent LEFT JOIN snapshots s ON s.id=state_id LEFT JOIN snapshots m ON m.id=model_id
-        ORDER BY last_id DESC""",
-        (SESSIONS,),
+# 不改旧库的迁移历史。按主键倒序分段完成来源核验，避免把全部 JSON、来源
+# DISTINCT 和排序塞进一次限时语句。旧段同场的污染也必须否决，不能只查最近一页。
+_CHUNK = 16_384
+_SUMMARY = """
+ SELECT payload->>'sessionId' AS sid, payload->>'kind' AS kind, payload->>'source' AS source,
+    min(at_ms), max(at_ms), max(id) AS last_id,
+    max(id) FILTER (WHERE payload ? 'model') AS model_id,
+    bool_and(CASE
+      WHEN payload->>'kind'<>'forecast' AND NOT (payload ?| ARRAY['environment','x-simulated-trading','mode','dataSource']) THEN true
+      WHEN payload ? 'environment' AND payload->>'environment' IS DISTINCT FROM 'demo' THEN false
+      WHEN payload ? 'x-simulated-trading' AND payload->>'x-simulated-trading' IS DISTINCT FROM '1' THEN false
+      WHEN payload->>'dataSource'='fixture' AND payload->>'source'<>'fixture' THEN false
+      WHEN payload->>'kind'='forecast' THEN coalesce(
+          payload->>'horizon_seconds'='900'
+          AND length(payload->>'modelDigest')=64
+          AND translate(payload->>'modelDigest','abcdef0123456789','')=''
+          AND payload->>'instId' ~ '^[A-Z0-9]{1,32}-USDT-SWAP$'
+          AND ((payload->>'predictionKind' IN ('fifteen_minute','strategy_intent')
+           AND payload->>'mode'=CASE WHEN payload->>'instId'='BTC-USDT-SWAP' THEN 'native' ELSE 'extrapolated' END)
+           OR (payload->>'predictionKind'='fifteen_minute_label' AND NOT (payload ? 'mode'))), false)
+      ELSE NOT (payload ? 'mode') OR coalesce(payload->>'mode' IN ('demo','okx_demo'),false)
+    END) AS allowed
+ FROM snapshots WHERE category='demo_events' AND id BETWEEN %s AND %s
+ GROUP BY 1,2,3 ORDER BY last_id DESC
+"""
+_ORIGINS = {
+    "fixture": {*KINDS, "error", "protection", "forecast"},
+    "local": {"decision", "order", "risk", "error", "session", "protection", "forecast"},
+    "okx_demo": {"account", "order", "fill", "protection"},
+}
+
+
+def _sessions(conn, at, *, metadata=None):
+    recent = {}
+    end = 2**63 - 1
+    while True:
+        last_id = conn.execute("SELECT max(id) FROM snapshots WHERE id<=%s", (end,)).fetchone()[0]
+        if last_id is None:
+            break
+        end = last_id - _CHUNK
+        for sid, kind, source, start, last, key, model, valid in conn.execute(
+            _SUMMARY, (end + 1, last_id)
+        ):
+            if len(recent) == SESSIONS and sid not in recent:
+                continue
+            group = recent.setdefault(
+                sid,
+                {
+                    "start": start,
+                    "last": last,
+                    "origins": set(),
+                    "valid": True,
+                    "kinds": {},
+                    "model": None,
+                },
+            )
+            group["start"] = min(group["start"], start)
+            group["last"] = max(group["last"], last)
+            group["origins"].add(source)
+            group["valid"] &= bool(valid and kind in _ORIGINS.get(source, ()))
+            group["kinds"].setdefault(kind, key)
+            if kind == "session" and model:
+                group["model"] = max(group["model"] or 0, model)
+    references = [
+        key for g in recent.values() for key in (g["kinds"].get("session"), g["model"]) if key
+    ]
+    states = (
+        {
+            key: (status, model)
+            for key, status, model in conn.execute(
+                """SELECT id,payload->>'state',payload->'model' FROM snapshots
+               WHERE category='demo_events' AND id=ANY(%s)""",
+                (references,),
+            )
+        }
+        if references
+        else {}
     )
     sessions = []
-    for sid, start, last, sources, allowed, state, model in rows:
+    for sid, group in recent.items():
+        sources = group["origins"]
         if (
-            not allowed
+            not group["valid"]
             or not isinstance(sid, str)
             or not SESSION_ID.fullmatch(sid)
-            or not 0 < start <= last <= at
-            or not (set(sources) == {"fixture"} or set(sources) <= {"okx_demo", "local"})
+            or not 0 < group["start"] <= group["last"] <= at
+            or not (sources == {"fixture"} or sources <= {"okx_demo", "local"})
         ):
-            raise Rejected("会话环境、来源或时间待核实")
-        source = "okx_demo" if "okx_demo" in sources else sources[0]
+            continue
+        state = states.get(group["kinds"].get("session"), (None, None))[0]
+        model = states.get(group["model"], (None, None))[1]
         sessions.append(
             {
                 "id": sid,
-                "startedAt": start,
-                "lastAt": last,
-                "source": source,
+                "startedAt": group["start"],
+                "lastAt": group["last"],
+                "source": "okx_demo" if "okx_demo" in sources else next(iter(sources)),
                 "status": STATES.get(state, "待核实"),
                 "model": research.model_name(model),
             }
         )
+    if recent and not sessions:
+        raise Rejected("会话环境、来源或时间待核实")
+    if metadata is not None:
+        metadata.update(recent)
     return sessions
 
 
@@ -598,6 +720,7 @@ def _rows(
     decision_id=None,
     first=0,
     timeline=False,
+    has_fills=True,
 ):
     # 受理、累计数量不产生逐笔成交。同一合约成交号重复时只展示首次，跨页规则相同。
     kinds = [kind] if kind else list(KINDS)
@@ -621,14 +744,13 @@ def _rows(
                  payload->>'ordId',payload->>'side',payload->>'fillTime',payload->>'fillSz',
                  payload->>'fillPx',payload->>'fee',payload->>'feeCcy',payload->>'fillPnl'
              )) AS variants FROM snapshots
-             WHERE category='demo_events' AND payload->>'sessionId'=%s AND payload->>'kind'='fill' AND id <= %s
+             WHERE %s AND category='demo_events' AND payload->>'sessionId'=%s AND payload->>'kind'='fill' AND id <= %s
              GROUP BY payload->>'instId',payload->>'tradeId'
         )
         SELECT id,at_ms,payload,variants FROM snapshots LEFT JOIN trades ON id=first_id
         WHERE category='demo_events' AND payload->>'sessionId'=%s
           AND payload->>'kind'=ANY(%s) AND id >= %s
           AND (CASE WHEN %s THEN (at_ms,id)<(%s,%s) ELSE id<%s END)
-          AND (payload->>'kind'<>'forecast' OR payload->>'predictionKind'='strategy_intent')
           AND (NOT %s OR payload->>'kind' IN ('decision','order','fill','protection','forecast')
             OR (payload->>'kind'='risk' AND (
                payload->>'decisionId' IS NOT NULL OR payload->>'predictionKind'='hourly_shadow'
@@ -641,6 +763,7 @@ def _rows(
           AND (payload->>'kind' <> 'fill' OR first_id IS NOT NULL)
         ORDER BY CASE WHEN %s THEN at_ms ELSE id END DESC, id DESC LIMIT %s""",
         (
+            has_fills and "fill" in kinds,
             sid,
             through,
             sid,
@@ -734,12 +857,14 @@ def observe(conn, req: dict, *, clock=None) -> dict:
         conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         conn.execute("SET LOCAL statement_timeout='1500ms'")
         at = (clock or now_ms)()
-        sessions = [] if daily else _sessions(conn, at)
+        metadata = {}
+        sessions = [] if daily else _sessions(conn, at, metadata=metadata)
         result = {
             "schema": 1,
             "mode": "demo",
             "at": at,
             "sessions": sessions,
+            "quarantinedSessions": len(metadata) - len(sessions),
             "sessionId": None,
             "curve": [],
             "positions": None,
@@ -759,22 +884,43 @@ def observe(conn, req: dict, *, clock=None) -> dict:
             if not sessions:
                 return result
             sid = sessions[0]["id"]
+            if sid != next(iter(metadata)):
+                # “最新”不能在来源异常时悄悄切成上一场。仍可按编号直接查已核实的场次。
+                raise Rejected("最新会话环境、来源或时间待核实，已隔离")
         if not any(s["id"] == sid for s in sessions):
+            if sid in metadata:
+                raise Rejected("此会话环境、来源或时间待核实，已隔离")
             raise Rejected("本机未找到此模拟会话")
         result["sessionId"] = sid
         if "export" in req:
             result["export"] = _export(conn, sid, req["export"], at)
             return result
-        decision = conn.execute(
-            """SELECT id, at_ms, payload FROM snapshots WHERE category='demo_events'
-               AND payload->>'sessionId'=%s AND payload->>'kind'='decision'
-               ORDER BY id DESC LIMIT 1""",
-            (sid,),
-        ).fetchone()
+        latest_ids = metadata[sid]["kinds"]
+        decision = (
+            conn.execute(
+                """SELECT id, at_ms, payload FROM snapshots WHERE category='demo_events'
+                   AND payload->>'sessionId'=%s AND id=%s""",
+                (sid, latest_ids["decision"]),
+            ).fetchone()
+            if "decision" in latest_ids
+            else None
+        )
         labels = {}
+        current_labels = {}
 
         def display(key, recorded, row):
             event = _event(key, recorded, row)
+            if row.get("predictionKind") in ("fifteen_minute", "strategy_intent"):
+                end = research.time_ms(row.get("targetEnd"))
+                value = current_labels.get(_label_key(row))
+                if not value:
+                    if end and at < end:
+                        value = "目标期尚未结束"
+                    elif trace and not result["more"] and "before" not in req and end:
+                        value = "已到期，尚无匹配的封存标签"
+                    else:
+                        value = "按决策号追踪到期标签"
+                event["facts"].append({"label": "市场标签", "value": value})
             if row["kind"] != "decision":
                 return event
             reference = tuple(
@@ -804,20 +950,24 @@ def observe(conn, req: dict, *, clock=None) -> dict:
 
         if decision:
             result["decision"] = display(*decision)
-        samples = conn.execute(
-            """SELECT DISTINCT ON (at_ms) at_ms, payload FROM snapshots
+        samples = (
+            conn.execute(
+                """SELECT DISTINCT ON (at_ms) at_ms, payload FROM snapshots
                WHERE category='demo_events' AND payload->>'sessionId'=%s AND payload->>'kind'='account'
                ORDER BY at_ms DESC,id DESC LIMIT %s""",
-            (sid, SAMPLES),
-        ).fetchall()
+                (sid, SAMPLES),
+            ).fetchall()
+            if "account" in latest_ids
+            else []
+        )
         if samples:
             if any(row["source"] == "local" for _, row in samples):
                 raise Rejected("资金快照来源待核实")
             result["curve"] = [_balance(t, row) for t, row in reversed(samples)]
             t, latest = samples[0]
-            result["positions"] = research.positions(latest)
+            result["positions"] = research.positions(latest, observed=True)
             if "symbolTotals" in latest:
-                result["symbolTotals"] = research.totals(latest)
+                result["symbolTotals"] = research.totals(latest, observed=True)
             if timeline and result["positions"] is not None:
                 book = latest.get("portfolio") or {}
                 if book.get("verified") is True and type(book.get("limit")) is int:
@@ -838,7 +988,29 @@ def observe(conn, req: dict, *, clock=None) -> dict:
                         result.update(positionLimit=limit, occupiedSlots=len(symbols))
             if result["positions"] is not None:
                 result["positionsAt"] = t
-        rows, result["more"] = _rows(conn, sid, kind, before, decision_id=trace, timeline=timeline)
+        if timeline:
+            visible = {"risk", "decision", "order", "fill", "protection", "forecast"}
+        elif kind == "risk":
+            visible = {"risk", "error", "protection", "forecast"}
+        else:
+            visible = {kind} if kind else set(latest_ids)
+        if not (visible & latest_ids.keys()) and not (timeline and "before" in req):
+            return result
+        rows, result["more"] = _rows(
+            conn,
+            sid,
+            kind,
+            before,
+            decision_id=trace,
+            timeline=timeline,
+            has_fills="fill" in latest_ids,
+        )
+        for item in rows:
+            if item[2].get("predictionKind") == "fifteen_minute_label":
+                key = _label_key(item[2])
+                value = _event(*item)["detail"]
+                if current_labels.setdefault(key, value) != value:
+                    current_labels[key] = "同一决策的市场标签冲突，待核实"
         if timeline:
             trade_timeline.groups(conn, sid, rows)
             result["events"] = [

@@ -50,14 +50,20 @@ def reason(row):
     return "原因已隐藏，请核对会话状态"
 
 
-def totals(row):
+def totals(row, *, observed=False):
+    fields = (*results.TOTALS, *results.ESTIMATES, "unrealized") if observed else results.TOTALS
     return [
-        {"symbol": check_symbol(x["symbol"]), **{key: amount(x, key) for key in results.TOTALS}}
+        {"symbol": check_symbol(x["symbol"]), **{key: amount(x, key) for key in fields}}
         for x in objects(row["symbolTotals"])
     ]
 
 
-def positions(row):
+def positions(row, *, observed=False):
+    fields = (
+        (*results.MONEY, "exitImpactEstimate", "stressExitNet", "unrealized")
+        if observed
+        else results.MONEY
+    )
     if row.get("positions") is None:
         return None
     positions = {}
@@ -77,7 +83,7 @@ def positions(row):
             "realizedPnl": amount(item, "realizedPnl"),
             "fee": amount(item, "fee"),
             "fundingFee": amount(item, "fundingFee"),
-            **{k: amount(item, k) for k in results.MONEY if k in item},
+            **{k: amount(item, k) for k in fields if k in item},
             "updatedAt": time_ms(item.get("uTime")),
         }
     return list(positions.values())
