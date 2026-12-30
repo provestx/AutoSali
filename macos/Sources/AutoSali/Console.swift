@@ -315,147 +315,164 @@
       }.tag(item)
     }
 
-    var body: some View {
-      NavigationSplitView {
-        VStack(spacing: 0) {
-          HStack(spacing: 11) {
-            AutoSaliLogo(size: 46)
-            VStack(alignment: .leading, spacing: 3) {
-              Text("AutoSali").font(.system(size: 21, weight: .bold, design: .rounded))
-                .foregroundStyle(Style.ink)
-              Text("v" + version).font(.callout.monospacedDigit()).foregroundStyle(.secondary)
+    private var sidebar: some View {
+      VStack(spacing: 0) {
+        HStack(spacing: 11) {
+          AutoSaliLogo(size: 46)
+          VStack(alignment: .leading, spacing: 3) {
+            Text("AutoSali").font(.system(size: 21, weight: .bold, design: .rounded))
+              .foregroundStyle(Style.ink)
+            Text("v" + version).font(.callout.monospacedDigit()).foregroundStyle(.secondary)
+          }
+          Spacer(minLength: 0)
+        }.padding(.horizontal, 17).padding(.vertical, 18)
+          .overlay { WindowDragHandle().accessibilityHidden(true) }
+          .help("拖动此处移动窗口")
+        List(selection: $model.page) {
+          Section("欧易模拟盘") {
+            ForEach([Page.demoSession, .demoObserve, .scanner, .executions, .safety, .funds]) { item in
+              navigationItem(item)
             }
-            Spacer(minLength: 0)
-          }.padding(.horizontal, 17).padding(.vertical, 18)
-            .overlay { WindowDragHandle().accessibilityHidden(true) }
-            .help("拖动此处移动窗口")
-          List(selection: $model.page) {
-            Section("欧易模拟盘") {
-              ForEach([Page.demoSession, .demoObserve, .scanner, .executions, .safety, .funds]) { item in
+          }
+          Section("工具") {
+            ForEach([Page.provmo, .logs, .updates]) { item in navigationItem(item) }
+            DisclosureGroup("离线研究与演练") {
+              ForEach([Page.overview, .pool, .orders, .risk, .study, .versions]) { item in
                 navigationItem(item)
               }
             }
-            Section("工具") {
-              ForEach([Page.provmo, .logs, .updates]) { item in navigationItem(item) }
-              DisclosureGroup("离线研究与演练") {
-                ForEach([Page.overview, .pool, .orders, .risk, .study, .versions]) { item in
-                  navigationItem(item)
+          }
+        }.listStyle(.sidebar).environment(\.defaultMinListRowHeight, 34)
+          .scrollContentBackground(.hidden)
+        Divider()
+        VStack(alignment: .leading, spacing: 9) {
+          HStack {
+            Circle().fill(model.connected ? Style.teal : Color.orange).frame(width: 8, height: 8)
+            Text(model.connected ? "本机后台已连接" : "仅供查看 · 自动重连中").fontWeight(.medium)
+              .help("关闭窗口不代表会话结束。有未结案场次时，后台将继续守护。请从原入口重新打开。")
+            Spacer()
+          }
+          Label("仅虚拟资金 · 实盘禁用", systemImage: "lock.fill")
+            .foregroundStyle(.secondary).font(.callout)
+          Text("Powered by ProvMO 0.x")
+            .font(.system(size: 11, weight: .medium, design: .rounded))
+            .foregroundStyle(Style.navigationIcon).padding(.top, 3)
+        }.padding(.horizontal, 17).padding(.vertical, 14)
+      }
+      .background(Style.surface.ignoresSafeArea())
+      .navigationSplitViewColumnWidth(min: 195, ideal: 218, max: 255)
+    }
+
+    @ViewBuilder private var connectionNotices: some View {
+      if model.connected { DemoSessionRibbon() }
+      if let note = model.notice {
+        HStack {
+          Image(systemName: "info.circle")
+          Text(note)
+          Spacer()
+          Button {
+            model.notice = nil
+          } label: {
+            Image(systemName: "xmark")
+          }.buttonStyle(.plain).help("关闭提示").accessibilityLabel("关闭提示")
+        }.padding(.horizontal, 24).padding(.vertical, 10).background(
+          Color.accentColor.opacity(0.09))
+      }
+      if !model.connected {
+        if let snapshot = model.snapshot, let previous = snapshot.demo, previous.source == .official {
+          let time = DemoSessionStatus.eventTime(snapshot.at)
+          Text(verbatim: "只读旧记录 · \(time) · \(previous.title)。当前委托、仓位和保护须在模拟盘另行核对。")
+            .font(.callout).foregroundStyle(Style.loss).padding(.horizontal, 24)
+        }
+        HStack {
+          Label(model.connectionSummary, systemImage: "externaldrive.badge.exclamationmark")
+            .foregroundStyle(Style.amber)
+          Spacer()
+          Button("重试连接") { Task { await model.refresh(manual: true) } }
+          Button("连接说明") { model.showConnectionHelp.toggle() }
+        }.font(.callout).padding(.horizontal, 24).padding(.vertical, 10)
+          .background(Color.orange.opacity(0.10))
+        if model.showConnectionHelp {
+          Text("每次读取失败后等两秒再重试，不会重发交易指令。关窗不代表会话结束。请核对模拟专户，若持续失败请从原入口重新打开并核对软件版本。")
+            .font(.callout).foregroundStyle(.secondary).padding(.horizontal, 24)
+        }
+      }
+    }
+
+    private var pageContent: some View {
+      ScrollViewReader { proxy in
+        ScrollView {
+          VStack(alignment: .leading, spacing: 19) {
+            switch model.page ?? .demoSession {
+            case .demoSession:
+              DemoSessionPage(desk: model.desk) {
+                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
+                  proxy.scrollTo("session.top", anchor: .top)
                 }
               }
+            case .demoObserve: DemoObservePage(load: { try await Client().demoObserve($0) })
+            case .scanner: ScannerPage()
+            case .safety: ProtectionPage()
+            case .executions: DemoObservePage(focus: .executions, link: model.linkedDecision) { try await Client().demoObserve($0) }
+            case .funds: DemoObservePage(focus: .funds) { try await Client().demoObserve($0) }
+            case .overview: Overview()
+            case .pool: PoolView()
+            case .orders: OrdersView()
+            case .risk: RiskView()
+            case .study: ResearchView()
+            case .versions: VersionsView()
+            case .logs: LogsView()
+            case .provmo: ProvMOPage(desk: model.desk)
+            case .updates: UpdateCenter(desk: model.desk)
             }
-          }.listStyle(.sidebar).environment(\.defaultMinListRowHeight, 34)
-            .scrollContentBackground(.hidden)
-          Divider()
-          VStack(alignment: .leading, spacing: 9) {
-            HStack {
-              Circle().fill(model.connected ? Style.teal : Color.orange).frame(width: 8, height: 8)
-              Text(model.connected ? "本机后台已连接" : "仅供查看 · 自动重连中").fontWeight(.medium)
-                .help("关闭窗口不代表会话结束。有未结案场次时，后台将继续守护。请从原入口重新打开。")
-              Spacer()
-            }
-            Label("仅虚拟资金 · 实盘禁用", systemImage: "lock.fill")
-              .foregroundStyle(.secondary).font(.callout)
-            Text("Powered by ProvMO 0.x")
-              .font(.system(size: 11, weight: .medium, design: .rounded))
-              .foregroundStyle(Style.navigationIcon).padding(.top, 3)
-          }.padding(.horizontal, 17).padding(.vertical, 14)
+          }.frame(maxWidth: 1420, alignment: .leading).padding(.horizontal, 24).padding(.vertical, 20)
         }
-        .background(Style.surface.ignoresSafeArea())
-        .navigationSplitViewColumnWidth(min: 195, ideal: 218, max: 255)
+        #if AUTOSALI_MAC_CHECK
+          .onAppear { [page = model.page] in MacCheck.presented = page }
+        #endif
+      }
+      // 只在用户切换页面时重置滚动位置，刷新快照时保留焦点和展开状态。
+      .id(model.page ?? .demoSession)
+    }
+
+    private var detail: some View {
+      VStack(spacing: 0) {
+        connectionNotices
+        pageContent
+      }
+      .background(Style.canvas.ignoresSafeArea())
+      .navigationTitle("AutoSali · " + (model.page ?? .demoSession).rawValue)
+      .toolbar {
+        ToolbarItemGroup(placement: .primaryAction) {
+          if model.busy { ProgressView().controlSize(.small).accessibilityLabel("操作进行中") }
+          if [.overview, .pool, .orders, .study, .risk].contains(model.page ?? .demoSession) {
+            Picker("研究区间", selection: $model.period) {
+              Text("前段").tag("前段")
+              Text("保留期").tag("保留期")
+            }.pickerStyle(.segmented).frame(width: 145).labelsHidden()
+            Picker("研究组别", selection: $model.group) {
+              ForEach(Parameters.groups, id: \.self) { Text($0).tag($0) }
+            }.frame(width: 76).labelsHidden().help("切换冻结回放组别")
+          }
+          Button {
+            model.enableNotifications()
+          } label: {
+            Image(systemName: model.notifications ? "bell.badge.fill" : "bell")
+          }.help(model.notifications ? "停用本次运行的系统通知" : "开启本次运行的系统通知，关闭窗口或断网后须自行核对专户")
+          Button {
+            Task { await model.refresh(manual: true) }
+          } label: {
+            Image(systemName: "arrow.clockwise")
+          }.help("刷新状态  ⌘R").accessibilityLabel("刷新状态")
+        }
+      }
+    }
+
+    var body: some View {
+      NavigationSplitView {
+        sidebar
       } detail: {
-        VStack(spacing: 0) {
-          if model.connected { DemoSessionRibbon() }
-          if let note = model.notice {
-            HStack {
-              Image(systemName: "info.circle")
-              Text(note)
-              Spacer()
-              Button {
-                model.notice = nil
-              } label: {
-                Image(systemName: "xmark")
-              }.buttonStyle(.plain).help("关闭提示").accessibilityLabel("关闭提示")
-            }.padding(.horizontal, 24).padding(.vertical, 10).background(
-              Color.accentColor.opacity(0.09))
-          }
-          if !model.connected {
-            if let snapshot = model.snapshot, let previous = snapshot.demo, previous.source == .official {
-              Text("只读旧记录 · " + DemoSessionStatus.eventTime(snapshot.at) + " · " + previous.title + "。当前委托、仓位和保护须在模拟盘另行核对。")
-                .font(.callout).foregroundStyle(Style.loss).padding(.horizontal, 24)
-            }
-            HStack {
-              Label(model.connectionSummary, systemImage: "externaldrive.badge.exclamationmark")
-                .foregroundStyle(Style.amber)
-              Spacer()
-              Button("重试连接") { Task { await model.refresh(manual: true) } }
-              Button("连接说明") { model.showConnectionHelp.toggle() }
-            }.font(.callout).padding(.horizontal, 24).padding(.vertical, 10)
-              .background(Color.orange.opacity(0.10))
-            if model.showConnectionHelp {
-              Text("每次读取失败后等两秒再重试，不会重发交易指令。关窗不代表会话结束。请核对模拟专户，若持续失败请从原入口重新打开并核对软件版本。")
-                .font(.callout).foregroundStyle(.secondary).padding(.horizontal, 24)
-            }
-          }
-          ScrollViewReader { proxy in
-            ScrollView {
-              VStack(alignment: .leading, spacing: 19) {
-                switch model.page ?? .demoSession {
-                case .demoSession:
-                  DemoSessionPage(desk: model.desk) {
-                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
-                      proxy.scrollTo("session.top", anchor: .top)
-                    }
-                  }
-                case .demoObserve: DemoObservePage(load: { try await Client().demoObserve($0) })
-                case .scanner: ScannerPage()
-                case .safety: ProtectionPage()
-                case .executions: DemoObservePage(focus: .executions, link: model.linkedDecision) { try await Client().demoObserve($0) }
-                case .funds: DemoObservePage(focus: .funds) { try await Client().demoObserve($0) }
-                case .overview: Overview()
-                case .pool: PoolView()
-                case .orders: OrdersView()
-                case .risk: RiskView()
-                case .study: ResearchView()
-                case .versions: VersionsView()
-                case .logs: LogsView()
-                case .provmo: ProvMOPage(desk: model.desk)
-                case .updates: UpdateCenter(desk: model.desk)
-                }
-              }.frame(maxWidth: 1420, alignment: .leading).padding(.horizontal, 24).padding(.vertical, 20)
-            }
-            #if AUTOSALI_MAC_CHECK
-              .onAppear { [page = model.page] in MacCheck.presented = page }
-            #endif
-          }
-          // 只在用户切换页面时重置滚动位置，刷新快照时保留焦点和展开状态。
-          .id(model.page ?? .demoSession)
-        }
-        .background(Style.canvas.ignoresSafeArea())
-        .navigationTitle("AutoSali · " + (model.page ?? .demoSession).rawValue)
-        .toolbar {
-          ToolbarItemGroup(placement: .primaryAction) {
-            if model.busy { ProgressView().controlSize(.small).accessibilityLabel("操作进行中") }
-            if [.overview, .pool, .orders, .study, .risk].contains(model.page ?? .demoSession) {
-              Picker("研究区间", selection: $model.period) {
-                Text("前段").tag("前段")
-                Text("保留期").tag("保留期")
-              }.pickerStyle(.segmented).frame(width: 145).labelsHidden()
-              Picker("研究组别", selection: $model.group) {
-                ForEach(Parameters.groups, id: \.self) { Text($0).tag($0) }
-              }.frame(width: 76).labelsHidden().help("切换冻结回放组别")
-            }
-            Button {
-              model.enableNotifications()
-            } label: {
-              Image(systemName: model.notifications ? "bell.badge.fill" : "bell")
-            }.help(model.notifications ? "停用本次运行的系统通知" : "开启本次运行的系统通知，关闭窗口或断网后须自行核对专户")
-            Button {
-              Task { await model.refresh(manual: true) }
-            } label: {
-              Image(systemName: "arrow.clockwise")
-            }.help("刷新状态  ⌘R").accessibilityLabel("刷新状态")
-          }
-        }
+        detail
       }
       .background(Style.canvas.ignoresSafeArea())
       .tint(Style.copper)
