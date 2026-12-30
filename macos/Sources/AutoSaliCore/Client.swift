@@ -124,7 +124,20 @@ public struct Client: Sendable {
     return try await query.load { try self.exchange($0) }
   }
 
-  private func exchange(_ request: Data) throws -> Data {
+  public func checkFlow() async throws -> FlowCheck {
+    try await pairedFlow(installing: nil)
+  }
+
+  public func installFlowOperators(confirmed item: FlowCheck) async throws -> FlowCheck {
+    try await pairedFlow(installing: item)
+  }
+
+  private func pairedFlow(installing item: FlowCheck?) async throws -> FlowCheck {
+    guard unambiguous else { throw ClientError.mismatch }
+    return try await FlowCheck.load(installing: item) { try self.exchange($0, receiveSeconds: 125) }
+  }
+
+  private func exchange(_ request: Data, receiveSeconds: Int = 5) throws -> Data {
     let request = try WindowIdentity.authorize(request, directory: directory)
     let file = directory.appendingPathComponent("control.sock")
     for (url, kind) in [(directory, FileAttributeType.typeDirectory), (file, .typeSocket)] {
@@ -190,12 +203,14 @@ public struct Client: Sendable {
     var data = Data()
     var buffer = [UInt8](repeating: 0, count: 16384)
     // SO_RCVTIMEO 仅约束单次 recv，分块回包不得一直占用窗口的同步任务。
-    let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+    let deadline = ContinuousClock.now.advanced(by: .seconds(receiveSeconds))
     while true {
       guard ContinuousClock.now < deadline else { throw ClientError.timeout }
       let n = buffer.withUnsafeMutableBytes { recv(fd, $0.baseAddress, $0.count, 0) }
       if n < 0 && errno == EINTR { continue }
       if n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == ETIMEDOUT) {
+        // 只为配对操作延长首字节等待，绝不重发请求。普通命令仍为 5 秒。
+        if receiveSeconds > 5 && data.isEmpty && ContinuousClock.now < deadline { continue }
         throw ClientError.timeout
       }
       guard n > 0 else { throw ClientError.unavailable }

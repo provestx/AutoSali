@@ -22,6 +22,13 @@
     @Published var failed = false
     @Published var selected = 0
     @Published var lastChannel: Channel?
+
+    // 两个模型页面共用一次核验结果，不持有更新任务、选版或交易权限。
+    @Published private(set) var flow: FlowCheck?
+    @Published private(set) var flowProgress: String?
+    @Published private(set) var flowIssue: String?
+    @Published private(set) var flowAt = 0
+    @Published var confirmOperators = false
     @Published var offset = 0
     @Published var sampleID = ""
     @Published var split = "holdout24"
@@ -36,13 +43,41 @@
     func currentVersion(_ channel: Channel) -> String {
       channel == .software
         ? (info?.software ?? Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString")
-          as? String ?? "0.6.10") : (current?.manifest.version ?? "未安装")
+          as? String ?? "0.6.11") : (current?.manifest.version ?? "未安装")
     }
     func refresh() {
       #if !AUTOSALI_MAC_CHECK
         if !busy { send(UpdateRequest(op: "status", channel: .software)) }
       #endif
     }
+    func requestFlow(installing item: FlowCheck? = nil) {
+      guard flowProgress == nil else { return }
+      if let item {
+        guard confirmOperators, item == flow, !item.operators else { return }
+      }
+      confirmOperators = false
+      flow = nil
+      flowIssue = nil
+      flowProgress = item == nil ? "正在核验签名、配对原件与本机算子…" : "正在复核同一版本并安装配对模型与算子…"
+      Task {
+        defer { flowProgress = nil }
+        do {
+          let result: FlowCheck
+          if let item {
+            result = try await Client().installFlowOperators(confirmed: item)
+          } else {
+            result = try await Client().checkFlow()
+          }
+          flowAt = Int(Date.now.timeIntervalSince1970 * 1000)
+          flow = result
+        } catch ClientError.rejected(let hint) {
+          flowIssue = hint
+        } catch {
+          flowIssue = "未收到可核实的结果。请检查后台连接并重新核验。"
+        }
+      }
+    }
+
     func locatePrevious() {
       let chooser = NSOpenPanel()
       chooser.canChooseDirectories = true
@@ -237,6 +272,7 @@
 
     var body: some View {
       VStack(alignment: .leading, spacing: 16) {
+        if !software { flowPanel }
         Group {
           if software { softwarePanel } else { modelPanel }
         }.disabled(desk.busy || (software && console.replacedWindow))
@@ -350,6 +386,67 @@
         softwareActions
         DisclosureGroup("从本机 ZIP 安装") {
           Button("选择已核验的软件包…") { desk.selectFile(.software) }.disabled(pending)
+        }
+      }
+    }
+
+    private var flowPanel: some View {
+      Panel("配对模型", "支持安装、四期限预测与配对决策接口。当前模拟会话仍使用原策略，此入口不启动交易。") {
+        HStack {
+          Button("核验配对模型") { desk.requestFlow() }
+            .disabled(!console.connected || console.replacedWindow || desk.flowProgress != nil)
+            .accessibilityIdentifier("model.flow.check")
+          if let progress = desk.flowProgress {
+            ProgressView().controlSize(.small)
+            Text(progress + " 最多等待 120 秒。").foregroundStyle(.secondary)
+          } else if !console.connected {
+            Text(console.replacedWindow ? SnapshotIssue.window.rawValue : "请等待本机后台重连。")
+              .foregroundStyle(Style.amber)
+          }
+          Spacer()
+        }
+        if let issue = desk.flowIssue {
+          Label(issue, systemImage: "exclamationmark.triangle").foregroundStyle(Style.amber)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        if let flow = desk.flow {
+          Label("上次核验 · " + Style.date(desk.flowAt), systemImage: "clock")
+            .font(.caption).foregroundStyle(.secondary)
+          Text("ProvMO " + flow.version + " 原件及签名已核验 · 签名策略 " + flow.strategy + " 已匹配")
+          if flow.operators {
+            Label("配对模型、策略与算子已安装，未切换交易会话", systemImage: "checkmark.circle")
+              .foregroundStyle(Style.teal)
+          } else {
+            installOperators(flow)
+          }
+          DisclosureGroup("核验依据") {
+            VStack(alignment: .leading, spacing: 5) {
+              Text("ProvMO 提交 " + flow.commit)
+              Text("清单 SHA-256 " + flow.manifest)
+            }.font(.caption.monospaced()).textSelection(.enabled)
+          }
+        }
+      }
+    }
+
+    private func installOperators(_ flow: FlowCheck) -> some View {
+      VStack(alignment: .leading, spacing: 7) {
+        Label("本机尚未安装配对模型与算子", systemImage: "shippingbox")
+          .foregroundStyle(Style.amber)
+        if desk.confirmOperators {
+          Text("将下载并核验模型、策略和宿主指定的算子，写入本机独立目录，随后载入检查。不会启用交易。")
+          Text("~/Library/Application Support/AutoSali/ 下的 Operators 和 PairModels")
+            .font(.caption.monospaced()).textSelection(.enabled)
+          HStack {
+            Button("取消") { desk.confirmOperators = false }
+            Button("确认安装") { desk.requestFlow(installing: flow) }
+              .disabled(!console.connected || console.replacedWindow)
+              .accessibilityIdentifier("model.flow.confirm")
+          }
+        } else {
+          Button("安装配对模型与算子") { desk.confirmOperators = true }
+            .disabled(!console.connected || console.replacedWindow)
+            .accessibilityIdentifier("model.flow.install")
         }
       }
     }

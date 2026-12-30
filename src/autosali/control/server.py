@@ -25,7 +25,7 @@ from autosali.settings import data_home
 from autosali.store import MarketStore, database
 from autosali.updates.payload import decode, read, sha
 
-from . import demo_equity
+from . import demo_equity, flow_check
 from .account import AccountView
 from .demo import DemoController
 from .demo_observe import observe
@@ -67,6 +67,8 @@ def _read_observation(dsn, schema, req, clock):
 class Control:
     window = None
     instance = None
+    flow_task = None
+    flow_offer = None
 
     def window_request(self, req, peer):
         """受管界面仅接受本代窗口及内核报告的同一进程，旧窗退出后不继承写权。"""
@@ -367,6 +369,42 @@ class Control:
                 }[state],
             )
 
+    async def check_flow(self, req, window):
+        if not self.managed or self.account is not None or self.demo is None or self.stopping:
+            raise flow_check.Failure("flowUnavailable")
+        if self.flow_task is not None:
+            raise flow_check.Failure("flowBusy")
+        install = None
+        if req != {"op": "checkFlow"}:
+            # 写操作必须来自通过内核 PID 核对的同一代窗口，且只确认刚核验的未安装项。
+            if not self.window or not window or not self.flow_offer:
+                raise flow_check.Failure("flowChanged")
+            prior, install = self.flow_offer
+            if (
+                prior != window
+                or req.get("confirmed") is not True
+                or req
+                != {
+                    "op": "installFlowOperators",
+                    "confirmed": True,
+                    "commit": install["commit"],
+                    "manifest": install["manifest"],
+                }
+            ):
+                raise flow_check.Failure("flowChanged")
+        self.flow_offer = None
+        self.lease.heartbeat()
+        self.flow_task = asyncio.create_task(flow_check.run(install))
+        try:
+            result = await self.flow_task
+        finally:
+            self.flow_task = None
+        if self.stopping:
+            raise flow_check.Failure("flowUnavailable")
+        if not result["flow"]["operators"] and window:
+            self.flow_offer = (window, result["flow"])
+        return result
+
     async def observation(self, req):
         async with self.observe_lock:
             if (
@@ -415,14 +453,19 @@ class Control:
                 req = decode(line)
                 if not isinstance(req, dict):
                     raise Rejected("管理请求格式异常")
+                window = req.get("_window")
                 self.window_request(req, writer.get_extra_info("socket"))
-                if req.get("op") == "demoObserve":
+                if req.get("op") in ("checkFlow", "installFlowOperators"):
+                    data = await self.check_flow(req, window)
+                elif req.get("op") == "demoObserve":
                     data = await self.observation(req)
                 elif req.get("op") == "demoEquity":
                     data = await self.equity(req)
                 else:
                     data = self.handle(req)
                 reply = {"ok": True, **data}
+            except flow_check.Failure as exc:
+                reply = {"ok": False, "kind": exc.kind, "message": str(exc)}
             except DemoError as exc:
                 reply = {"ok": False, "kind": exc.kind, "message": "请核对模拟盘配置和会话状态"}
             except Rejected as exc:
@@ -493,6 +536,9 @@ async def serve(
         finally:
             control.stopping = True
             path.unlink(missing_ok=True)
+            if control.flow_task and not control.flow_task.done():
+                control.flow_task.cancel()
+                await asyncio.gather(control.flow_task, return_exceptions=True)
             if control.demo:
                 await control.demo.close()
             if account_task:

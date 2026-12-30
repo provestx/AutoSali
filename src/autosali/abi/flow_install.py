@@ -1,0 +1,216 @@
+"""宿主算子与数据发行分离。仅用户显式安装时取固定版本，模型没有指定代码的权限。"""
+
+import os
+import stat
+import sys
+from importlib.abc import SourceLoader
+from importlib.util import module_from_spec, spec_from_loader
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import RLock
+from types import ModuleType
+
+from autosali.settings import Rejected
+from autosali.strategies.contract import encode
+from autosali.updates.model_source import API, RAW
+from autosali.updates.payload import decode, read, require, sha, trusted
+
+from . import demo_flow, flow_source
+
+# 固定的独立宿主实现。更新数据、权重或策略不能改变路径、模块集合、加载顺序或源码摘要。
+_IMPLEMENTATION = "bae23c9f102bbf208c3b1cb408ef5dec91de228e"
+_ROOT = "/contents/research/fifteen_minute/decision_c/"
+_ORDER = ("portable54", "marks54", "kernel57")
+_PIN = sha(encode(demo_flow.OPERATORS))
+_PACKAGE = "_autosali_host_" + _PIN
+_LOCK = RLock()
+_LIMIT = 256 * 1024
+
+
+def directory():
+    return Path.home() / "Library/Application Support/AutoSali/Operators" / _PIN
+
+
+def _private(folder):
+    s = folder.lstat()
+    require(
+        stat.S_ISDIR(s.st_mode) and s.st_uid == os.getuid() and not s.st_mode & 0o077,
+        "配对算子目录须归当前用户独占，未改动已有目录",
+    )
+
+
+def _read(folder):
+    _private(folder)
+    require(
+        {p.name for p in folder.iterdir()} == demo_flow.OPERATORS.keys(),
+        "配对算子目录不完整或含额外文件",
+    )
+    contents = {}
+    for name, pin in demo_flow.OPERATORS.items():
+        raw = read(folder / name, _LIMIT)
+        trusted(raw, pin)
+        contents[name] = raw
+    return contents
+
+
+class _Local(SourceLoader):
+    """只使用刚刚通过宿主固定摘要的内存字节。不按搜索路径导入，不接受 pyc。"""
+
+    def __init__(self, name, data):
+        self.path = str(directory() / (name + ".py"))
+        self.data = data
+
+    def get_data(self, path):
+        require(path == self.path)
+        return self.data
+
+    def get_filename(self, fullname):
+        return self.path
+
+
+def kernel():
+    with _LOCK:
+        contents = _read(directory())
+        if _PACKAGE in sys.modules:
+            result = sys.modules[_PACKAGE].kernel57
+        else:
+            pkg = ModuleType(_PACKAGE)
+            pkg.__path__ = []
+            sys.modules[_PACKAGE] = pkg
+            loaded = [_PACKAGE]
+            try:
+                for name in _ORDER:
+                    key = _PACKAGE + "." + name
+                    require(key not in sys.modules)
+                    loader = _Local(name, contents[name + ".py"])
+                    module = module_from_spec(spec_from_loader(key, loader))
+                    sys.modules[key] = module
+                    loaded.append(key)
+                    loader.exec_module(module)
+                    setattr(pkg, name, module)
+                result = pkg.kernel57
+            except BaseException:
+                for key in loaded:
+                    sys.modules.pop(key, None)
+                raise
+        demo_flow.operators(result)
+        return result
+
+
+def _stage(client):
+    folder = directory()
+    folder.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+    _private(folder.parent)
+    if folder.is_symlink() or folder.exists():
+        _read(folder)
+        return
+    require(client.identity() is True)
+    with TemporaryDirectory(dir=folder.parent) as tmp:
+        for name, pin in demo_flow.OPERATORS.items():
+            raw = client._read(API, _ROOT + name + "?ref=" + _IMPLEMENTATION, RAW, _LIMIT)
+            trusted(raw, pin)
+            path = Path(tmp) / name
+            with path.open("xb") as f:
+                os.fchmod(f.fileno(), 0o600)
+                f.write(raw)
+                f.flush()
+                os.fsync(f.fileno())
+        _read(Path(tmp))
+        try:
+            os.rename(tmp, folder)
+        except OSError:
+            if not folder.exists():
+                raise
+            _read(folder)
+
+
+def _store(origin, material, files, write):
+    """按内容寻址并排保存。已存在的不同内容不被覆盖。"""
+    folder = directory().parent.parent / "PairModels" / material.digest
+    files = {pin + ".bin": data for pin, data in files.items()}
+    files["manifest.json"] = origin.manifest
+    files["strategy.json"] = encode(material.entries[3]["spec"])
+    if not folder.exists() and not folder.is_symlink():
+        if not write:
+            return False
+        folder.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        _private(folder.parent)
+        with TemporaryDirectory(dir=folder.parent) as tmp:
+            for name, raw in files.items():
+                with (Path(tmp) / name).open("xb") as f:
+                    os.fchmod(f.fileno(), 0o600)
+                    f.write(raw)
+                    f.flush()
+                    os.fsync(f.fileno())
+            origin.confirm()
+            try:
+                os.rename(tmp, folder)
+            except OSError:
+                if not folder.exists():
+                    raise
+    _private(folder)
+    require({p.name for p in folder.iterdir()} == files.keys(), "配对模型文件不完整")
+    for name, raw in files.items():
+        trusted(read(folder / name, len(raw)), sha(raw))
+    return True
+
+
+def installed(*, version, manifest):
+    """会话准备时重新核实正式清单、撤销和配套策略，离线缓存本身不构成授权。"""
+    origin = flow_source.source(version)
+    require(sha(origin.manifest) == manifest, "配对版本已变化")
+    materials, present = _materials(origin, False)
+    require(present, "请先安装配对模型与算子")
+    return materials
+
+
+def _materials(origin, write, expected_commit=None, expected_manifest=None):
+    files = {}
+
+    def fetch(pin):
+        files[pin] = origin.read(pin)
+        return files[pin]
+
+    materials = demo_flow.inspect(origin.manifest, fetch)
+    if write:
+        require(
+            (expected_commit, expected_manifest)
+            in ((None, None), (origin.commit, materials.digest)),
+            "已核验的模型版本发生变化，请重新检查",
+        )
+        origin.confirm()
+        _stage(origin._client)
+    present = directory().exists() or directory().is_symlink()
+    if present:
+        kernel()
+        present = _store(origin, materials, files, write)
+    origin.confirm()
+    return materials, present
+
+
+def _inspect(install_operators, expected_commit=None, expected_manifest=None):
+    try:
+        origin = flow_source.source()
+        materials, present = _materials(
+            origin, install_operators, expected_commit, expected_manifest
+        )
+        strategy = materials.entries[3]
+        return {
+            "version": decode(origin.manifest)["version"],
+            "commit": origin.commit,
+            "strategy": strategy["id"] + " " + strategy["version"],
+            "operators": present,
+            "manifest": materials.digest,
+        }
+    except Rejected:
+        raise
+    except (OSError, TypeError, ValueError, ImportError, AttributeError, KeyError, RecursionError):
+        raise Rejected("配对原件或本机算子不可用，原会话与选择未变") from None
+
+
+def check():
+    return _inspect(False)
+
+
+def install(*, expected_commit=None, expected_manifest=None):
+    return _inspect(True, expected_commit, expected_manifest)
