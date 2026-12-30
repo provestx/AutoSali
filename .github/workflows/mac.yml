@@ -7,7 +7,7 @@ permissions:
 jobs:
   mac:
     if: github.repository == 'provestx/AutoSali' && github.actor == 'provestx'
-    runs-on: macos-26
+    runs-on: macos-15
     timeout-minutes: 65
     steps:
       - name: 编译正式发行源码树并验证签名和原生窗口七轮重开
