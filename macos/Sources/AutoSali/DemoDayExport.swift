@@ -32,6 +32,10 @@
                 .environment(\.calendar, Calendar(identifier: .gregorian))
               Button("今天") { selection.day = Date() }
             }.disabled(selection.writing)
+            if let bounds = try? DemoResearch.dayBounds(selection.day) {
+              Text("北京时间 " + ShanghaiClock.event(bounds.start) + " 至 " + ShanghaiClock.event(bounds.end) + "（不含）")
+                .font(.caption.monospacedDigit())
+            }
             Text("文件含虚拟金额，不含账户身份或凭据。仅供研究复盘，请保存到本地非同步目录。")
               .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             if !selection.message.isEmpty {

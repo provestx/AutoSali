@@ -9,7 +9,7 @@
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-      Panel("发单准备", "本机观察与演练 · 模拟和实盘下单均已锁定") {
+      Panel("离线发单准备", "仅演练账本 · 检查结果不授予模拟盘权限。官方模拟会话状态请单独核对。") {
         VStack(alignment: .leading, spacing: 12) {
           ForEach(checks) { item in
             HStack(alignment: .firstTextBaseline, spacing: 12) {

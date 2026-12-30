@@ -89,6 +89,8 @@
       @Published var date = Date()
       @Published var writing = false
       @Published var notice = ""
+      @Published var lastWrite: Int?
+      @Published var failures = 0
     }
     @StateObject private var filter = Filter()
 
@@ -110,7 +112,18 @@
         }.disabled(filter.writing)
         Text("从本版开始按北京时间滚动保留近 30 天，每日最多约 8 MiB。旧版、窗口关闭、采样间隔和写入失败均可能有缺口。只保存到本地，不上传。")
           .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        Text("本次打开后最近写入 " + (filter.lastWrite.map(DemoSessionStatus.eventTime) ?? "尚未确认") +
+          " · 写入或轮转失败 " + String(filter.failures) + " 次")
+          .font(.caption.monospacedDigit()).foregroundStyle(filter.failures > 0 ? Style.amber : Color.secondary)
         if !filter.notice.isEmpty { Text(filter.notice).textSelection(.enabled) }
+      }
+      .task {
+        while !Task.isCancelled {
+          let status = await OperationsLog.journal.writeStatus()
+          filter.lastWrite = status.last
+          filter.failures = status.failures
+          do { try await Task.sleep(for: .seconds(10)) } catch { break }
+        }
       }
       .onChange(of: filter.all) { _, _ in filter.notice = "" }
       .onChange(of: filter.date) { _, _ in filter.notice = "" }

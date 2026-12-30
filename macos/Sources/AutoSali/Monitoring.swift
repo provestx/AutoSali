@@ -218,7 +218,8 @@
           Text("空头").tag(-1)
         }.pickerStyle(.segmented).frame(width: 210).labelsHidden()
       }
-      Panel("评分排名  ·  \(filtered.count)", "分数范围 0–100，严格突破前 24 根完整小时线且 ≥ 75 分才标记候选。") {
+      let poolCount = (live ? current?.ranks : model.study?.ranks)?.count ?? 0
+      Panel("评分排名  ·  \(filtered.count) / \(poolCount)", "小时评分独立于 900 秒信号。分数范围 0–100，严格突破前 24 根完整小时线且 ≥ 75 分才标记候选。") {
         if live && current == nil {
           Label("名单、行情或评分尚未就绪。请查看总览中的检查结果。", systemImage: "clock").foregroundStyle(.secondary)
         } else if filtered.isEmpty {
@@ -274,7 +275,7 @@
     }
     @StateObject private var filters = OrderFilters()
     var body: some View {
-      Heading(title: "委托与成交", detail: "\(model.period) · \(model.group) · 仅显示最近的离线回放明细，金额以 USDT 计")
+      Heading(title: "离线回放 · 委托与成交", detail: "\(model.period) · \(model.group) · 仅显示最近的离线回放明细，金额以 USDT 计")
       HStack {
         FilterField(prompt: "查找合约或编号", text: $filters.query).frame(maxWidth: 240)
         Toggle("只看有成交的委托", isOn: $filters.filledOnly)

@@ -22,7 +22,7 @@
     static func destination(start: Int) -> URL? {
       let panel = NSSavePanel()
       panel.title = "导出本机研究记录"
-      panel.message = "保存本次会话截至导出首批记录时的事件和到期标签，含虚拟金额，排除账户身份与凭据。仅供本机复盘，无 A13 独立评估资格。请选择本地非同步目录。"
+      panel.message = "从北京 " + DemoTime.stamp(start) + " 起至首次读取，导出完整会话，忽略当前筛选。含委托、成交、到期标签与虚拟金额，排除账户身份与凭据。仅供本机复盘，无 A13 独立评估资格。请选择本地非同步目录。"
       panel.nameFieldStringValue = "AutoSali-研究-北京-\(ShanghaiClock.filename(start)).jsonl"
       if let type = UTType(filenameExtension: "jsonl") { panel.allowedContentTypes = [type] }
       return panel.runModal() == .OK ? panel.url : nil
@@ -103,6 +103,8 @@
     private final class Replay: ObservableObject {
       @Published var data: DemoObservation?
       @Published var failed = false
+      @Published var problem = ""
+      @Published var linkedSymbol: String?
       @Published var selected = ""
       @Published var kind: DemoObservation.Kind?
       @Published var cursors: [Int] = []
@@ -115,13 +117,16 @@
       @Published var section = 0
       let focus: Focus
 
-      init(focus: Focus) {
+      init(focus: Focus, link: ConsoleModel.DecisionLink?) {
         self.focus = focus
         switch focus {
         case .review: break
         case .executions:
           section = 1
           kind = .order
+          selected = link?.session ?? ""
+          trace = link?.decision
+          linkedSymbol = link?.symbol
         case .funds: section = 2
         }
       }
@@ -139,6 +144,7 @@
         if focus != .executions { kind = nil }
         search = ""
         trace = nil
+        linkedSymbol = nil
         exportNotice = nil
         cursors = []
       }
@@ -147,9 +153,9 @@
     @StateObject private var replay: Replay
     let load: @Sendable (DemoObserveQuery) async throws -> DemoObservation
 
-    init(focus: Focus = .review, load: @escaping @Sendable (DemoObserveQuery) async throws -> DemoObservation) {
+    init(focus: Focus = .review, link: ConsoleModel.DecisionLink? = nil, load: @escaping @Sendable (DemoObserveQuery) async throws -> DemoObservation) {
       self.focus = focus
-      _replay = StateObject(wrappedValue: Replay(focus: focus))
+      _replay = StateObject(wrappedValue: Replay(focus: focus, link: link))
       self.load = load
     }
 
@@ -180,6 +186,12 @@
           } catch {
             guard !Task.isCancelled, replay.request == request else { return }
             replay.data = nil
+            switch error {
+            case ClientError.mismatch, is DecodingError:
+              replay.problem = "场次、来源、时间或数据格式未通过核对。请检查后台版本与本场日志。"
+            case ClientError.oversized: replay.problem = "记录超出读取上限，未显示未核实的部分数据。"
+            default: replay.problem = "本机后台未响应或记录读取失败。请重试并核对运行日志。"
+            }
             replay.failed = true
           }
           guard request.query.sessionId == nil else { return }
@@ -212,13 +224,17 @@
         }
         if replay.failed {
           Panel("暂时无法核实会话") {
-            Label("请检查本机后台与会话记录。连接恢复前不展示账户金额。", systemImage: "wifi.exclamationmark")
+            Label(replay.problem, systemImage: "wifi.exclamationmark")
             Button("重试读取") { replay.revision += 1 }
             if !replay.selected.isEmpty {
               Button("返回最新会话") { replay.select("") }
             }
           }
         } else if replay.loaded == key.query, let data = replay.data {
+          if let count = data.quarantinedSessions, count > 0 {
+            Label("已隔离 \(count) 场来源或时间异常的记录。当前列表未包含这些场次。", systemImage: "exclamationmark.triangle")
+              .foregroundStyle(Style.amber)
+          }
           if let session = data.session {
             sessionBar(data, session)
             if focus != .executions { metrics(data) }
@@ -357,15 +373,16 @@
 
     private func results(_ totals: [DemoObservation.CoinResult]) -> some View {
       VStack(alignment: .leading, spacing: 10) {
-        Text("逐币净盈亏 · 含当前毛浮动，按本场成交与账单核对").fontWeight(.medium)
+        Text("逐币净盈亏（USDT）· 含当前毛浮动，按本场成交与账单核对").fontWeight(.medium)
         Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 9) {
           GridRow {
             Text("合约")
-            Text("本场净额")
+            Text("账面净额")
             Text("已实现毛额")
             Text("交易费")
             Text("资金费")
             Text("已实现净额")
+            Text("压力退出后")
           }.foregroundStyle(.secondary)
           ForEach(totals) { coin in
             GridRow {
@@ -375,9 +392,11 @@
               Text(Style.pnl(coin.actualFees))
               Text(Style.pnl(coin.actualFunding))
               Text(Style.pnl(coin.netRealized))
+              Text(Style.pnl(coin.stressExitNet))
             }
           }
         }.font(.callout.monospacedDigit()).textSelection(.enabled)
+        Text("退出情景另扣标记名义的 5 bp 费用及 20 bp 冲击。未核实的旧场次不补算。").font(.caption)
       }
     }
 
@@ -425,7 +444,7 @@
                   "已实现毛额 \(Style.pnl(position.currentGross))   手续费 \(Style.pnl(position.fee))   资金费 \(Style.pnl(position.fundingFee))"
                 )
                 .foregroundStyle(.secondary)
-                Text("按 5 基点估算平仓手续费 \(Style.pnl(position.exitEstimate)) USDT，未扣入实际盈亏").font(.caption)
+                Text("平仓费估算 \(Style.pnl(position.exitEstimate)) · 冲击估算 \(Style.pnl(position.exitImpactEstimate)) · 本场压力退出后 \(Style.pnl(position.stressExitNet)) USDT。实际盈亏未扣预计费用。").font(.caption)
                 if let updated = position.updatedAt {
                   Text("持仓更新 \(DemoTime.stamp(updated))").font(.caption).foregroundStyle(.secondary)
                 }
@@ -448,7 +467,7 @@
       return Panel(title, caption) {
         if let id = replay.trace {
           HStack {
-            Text("追踪决策 \(id.prefix(12)) · 只列出已关联的事件")
+            Text((replay.linkedSymbol ?? "") + " · 追踪决策 " + String(id.prefix(12)) + " · 只列已关联事件")
             Spacer()
             Button("结束追踪") { replay.select(session.id) }
           }
@@ -543,6 +562,10 @@
           Text((event.kind == .decision ? "样本或信号时刻  " : "成交时刻  ") + DemoTime.stamp(at))
             .monospacedDigit()
         }
+        if let id = event.decisionId { Text("决策号 " + id) }
+        if let id = event.clientId { Text("本机原号 " + id) }
+        if let id = event.orderId { Text("交易所委托号 " + id) }
+        if let id = event.tradeId { Text("成交号 " + id) }
         facts(event.facts.filter { !featured || !$0.isHeadline })
       }.font(.callout).quietGroup().padding(.top, 5).textSelection(.enabled)
     }
@@ -551,7 +574,11 @@
       if featured {
         VStack(alignment: .leading, spacing: 9) {
           summary
-          facts(event.facts.filter(\.isHeadline))
+          if let id = event.decisionId { Text("决策号 " + id) }
+        if let id = event.clientId { Text("本机原号 " + id) }
+        if let id = event.orderId { Text("交易所委托号 " + id) }
+        if let id = event.tradeId { Text("成交号 " + id) }
+        facts(event.facts.filter(\.isHeadline))
           DisclosureGroup("模型、输入窗口与时间明细") { details }
         }
       } else if event.facts.isEmpty && event.originAt == nil {

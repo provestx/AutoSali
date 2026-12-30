@@ -71,7 +71,17 @@
       get { backend.demo }
       set { backend.demo = newValue }
     }
-    @Published var page: Page? = .demoSession
+    struct DecisionLink {
+      let session, decision, symbol: String
+    }
+    private(set) var linkedDecision: DecisionLink?
+    func traceDecision(session: String, id: String, symbol: String) {
+      linkedDecision = DecisionLink(session: session, decision: id, symbol: symbol)
+      page = .executions
+    }
+    @Published var page: Page? = .demoSession {
+      didSet { if page != .executions { linkedDecision = nil } }
+    }
     @Published var demoProgress: String?
     @Published var pending: Checkpoint?
     @Published var busy = false
@@ -84,6 +94,8 @@
     var experiment: Experiment? { study?.cases.first { $0.id == group } }
     var disabled: Bool { !connected || busy }
     private var lastAlert = 0
+    private var riskSession: String?
+    private var sentNotices: [String: String] = [:]
     private var refreshing: Int?
     private var generation = 0
     var now: Int { Int(Date.now.timeIntervalSince1970 * 1000) }
@@ -175,20 +187,36 @@
         let reply = try await client.request(.snapshot)
         guard prior == generation else { return }
         guard let new = reply.data else { throw ClientError.mismatch }
-        if notifications {
-          for alert in new.alerts where alert.at > lastAlert {
-            await notify(alert.detail)
-          }
-        }
-        guard prior == generation else { return }
+        let newAlert = new.alerts.contains { $0.at > lastAlert }
         lastAlert = max(lastAlert, new.alerts.map(\.at).max() ?? 0)
         receive(new)
+        if riskSession != new.demo?.sessionId {
+          riskSession = new.demo?.sessionId
+          sentNotices = [:]
+        }
+        let current = new.demo?.riskNotices ?? [:]
+        if notifications {
+          let changes = Set(current.compactMap { key, note in sentNotices[key] == note ? nil : note })
+          sentNotices = current
+          for text in changes.sorted() {
+            guard prior == generation, notifications else { return }
+            await notify(text)
+          }
+          if newAlert && prior == generation { await notify("收到新的运行告警，请查看运行日志。") }
+        }
+        guard prior == generation else { return }
         if manual { notice = "已同步本机后台" }
       } catch {
         if prior != generation { return }
         if notifications && connected { await notify("本机管理服务断开，请核查后台") }
         if prior != generation { return }
-        if manual || connected { notice = "连接中断，已保留最近一次快照。后台操作已停用。" }
+        if manual || connected {
+          if error is DecodingError || (error as? ClientError)?.errorDescription == ClientError.mismatch.errorDescription {
+            notice = "快照格式或来源未通过校验，请核对应用与后台版本。模拟盘操作已停用。"
+          } else {
+            notice = "后台响应未核实，已停用操作。请重试并自行核对模拟专户。"
+          }
+        }
         if connected || demo.status != nil { receive(nil) } else { monitor.sample(nil) }
         if pending != nil { pending = nil }
       }
@@ -222,6 +250,7 @@
     func enableNotifications() {
       if notifications {
         notifications = false
+        sentNotices = [:]
         return
       }
       Task {
@@ -233,11 +262,15 @@
     }
     private func notify(_ text: String) async {
       let content = UNMutableNotificationContent()
-      content.title = "AutoSali · 本机演练"
+      content.title = "AutoSali · 运行提示"
       content.body = text
       content.sound = .default
-      try? await UNUserNotificationCenter.current().add(
-        UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
+      do {
+        try await UNUserNotificationCenter.current().add(
+          UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
+      } catch {
+        notice = "系统通知未送达，请核对通知权限，并查看持仓与收尾。"
+      }
     }
   }
 
@@ -278,7 +311,7 @@
             .help("拖动此处移动窗口")
           List(selection: $model.page) {
             Section("欧易模拟盘") {
-              ForEach([Page.demoSession, .scanner, .executions, .safety, .funds, .demoObserve]) { item in
+              ForEach([Page.demoSession, .demoObserve, .scanner, .executions, .safety, .funds]) { item in
                 navigationItem(item)
               }
             }
@@ -325,6 +358,10 @@
               Color.accentColor.opacity(0.09))
           }
           if !model.connected {
+            if let snapshot = model.snapshot, let previous = snapshot.demo, previous.source == .official {
+              Text("只读旧记录 · " + DemoSessionStatus.eventTime(snapshot.at) + " · " + previous.title + "。当前委托、仓位和保护须在模拟盘另行核对。")
+                .font(.callout).foregroundStyle(Style.loss).padding(.horizontal, 24)
+            }
             HStack {
               Label("后台未连接 · 模拟盘操作已停用", systemImage: "externaldrive.badge.exclamationmark")
                 .foregroundStyle(Style.amber)
@@ -349,7 +386,7 @@
                 case .demoObserve: DemoObservePage(load: { try await Client().demoObserve($0) })
                 case .scanner: ScannerPage()
                 case .safety: ProtectionPage()
-                case .executions: DemoObservePage(focus: .executions) { try await Client().demoObserve($0) }
+                case .executions: DemoObservePage(focus: .executions, link: model.linkedDecision) { try await Client().demoObserve($0) }
                 case .funds: DemoObservePage(focus: .funds) { try await Client().demoObserve($0) }
                 case .overview: Overview()
                 case .pool: PoolView()
@@ -388,7 +425,7 @@
               model.enableNotifications()
             } label: {
               Image(systemName: model.notifications ? "bell.badge.fill" : "bell")
-            }.help(model.notifications ? "停用本次运行的系统通知" : "开启本次运行的系统通知")
+            }.help(model.notifications ? "停用本次运行的系统通知" : "开启本次运行的系统通知，关闭窗口或断网后须自行核对专户")
             Button {
               Task { await model.refresh(manual: true) }
             } label: {

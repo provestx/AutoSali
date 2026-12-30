@@ -29,7 +29,7 @@
     @ObservedObject var desk: ReleaseDesk
     var body: some View {
       VStack(alignment: .leading, spacing: 18) {
-        Heading(title: "ProvMO", detail: "按已核验的模型能力选择研究周期")
+        Heading(title: "ProvMO", detail: "历史复算仅评估历史样本。概率校准、方向准确度和扣费后策略收益分别核对。")
         UpdateControls(desk: desk, channel: .model)
         if let card = desk.current {
           DisclosureGroup("历史复算资料 · 只读") {

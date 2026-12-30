@@ -18,7 +18,8 @@ final class DemoSessionTests: XCTestCase {
     controls.receive(value, at: time)
     controls.mode = .fifteen
     XCTAssertFalse(controls.allows(.three, at:time, modelReady:true))
-    controls.deploymentDigest = digest
+    controls.deployment = DemoDeployment.Package(version: "test", commit: String(repeating: "f", count: 40),
+      digest: digest, build: "test", schema: nil, first: time, until: time + 3_600_000, revision: 4, prerelease: false)
     XCTAssertFalse(controls.allows(.three, at: time, modelReady: true))
     let plan = try JSONDecoder().decode(RunStrategy.self, from: Data(#"{"rule":{"allowExtrapolation":true,"beforeProtocol":"2.0.0","comparisonBps":10,"coverCosts":false,"engine":"direction-mean.v1","floorBps":0,"horizonSeconds":900,"horizons":[900],"id":"example-only","longProbBps":5000,"maxPositions":5,"minProtocol":"1.2.0","modelCapability":"provmo.forecast.v1","rebalanceEvery":1,"risk":"isolated-net-no-add-reduce-only.v1","schema":"autosali.intent.v1","shortProbBps":5000,"stopLossBps":30,"symbols":[],"tailBps":100,"takeProfitBps":60,"targetBps":400,"universe":"okx-demo-linear-usdt-swaps","validFromMs":1796083200000,"validUntilMs":1806537600000,"version":"43.0.1"},"limit":1,"digest":"47ab8274c8cce7b8953c5258dec541a5a1b4ab2704921b1886ea50f5305faaf1"}"#.utf8))
     controls.nextStrategy = plan
@@ -1109,8 +1110,138 @@ extension DemoSessionTests {
     let command = try XCTUnwrap(controls.confirm(proposal, at: time, modelReady: false))
     let data = try command.encode(revision: revision)
     let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+    var many = values
+    let symbols = ["CRV", "BTC", "SOL", "ETH", "OP"].map { $0 + "-USDT-SWAP" }
+    many["finishRemaining"] = symbols
+    many["finishCount"] = 5
+    var group = DemoSessionControls()
+    group.receive(try status(many), at: time)
+    group.prepare(.retire, at: time, modelReady: false)
+    let groupConsent = try XCTUnwrap(group.confirming)
+    XCTAssertTrue(groupConsent.exitScope.contains("OP-USDT-SWAP"))
+    group.receive(state, at: time)
+    XCTAssertNil(group.confirm(groupConsent, at:time, modelReady:false))
+    many["canRetire"] = false
+    XCTAssertFalse(try status(many).permitsRetirement)
     XCTAssertEqual(payload["op"] as? String, "demoRetire")
     XCTAssertEqual(Set(payload.keys), ["op", "confirmed", "revision"])
     XCTAssertNil(controls.confirm(proposal, at: time, modelReady: false))
+  }
+}
+
+extension DemoSessionTests {
+  private var runningFifteen: [String: Any] {
+    [
+      "source":"okx_demo", "state":"running", "threeMinute":true, "environment":"demo",
+      "sessionId":"session", "canStart":false, "startedAt":time - 60000, "orderAccess":false,
+      "revision":String(repeating:"a", count:32), "model":DemoSessionStatus.fifteenName,
+      "threeContract":DemoSessionStatus.exploreContract, "canThree":false, "horizonSeconds":900,
+      "fifteenDigest":String(repeating:"a", count:64), "fifteenFirst":time - 900000, "fifteenUntil":time,
+    ]
+  }
+
+  func testExpiredFifteenExitsUseFrozenDigestAndNeverOpen() throws {
+    var data = runningFifteen
+    let leg: [String:Any] = [
+      "instId":"BTC-USDT-SWAP", "direction":"long", "covered":false, "report":"accepted",
+      "reducing":true, "filled":"1", "quantity":"2", "normalPx":"100", "backupPx":"98",
+      "exitAt":time, "reservedMargin":"1.5", "riskNormal":"0.1", "riskBackup":"0.2",
+      "gross":"3", "protectionAlert":"原仓保护未核实。"
+    ]
+    data["portfolio"] = ["items":[leg], "verified":false, "limit":1, "riskNormal":"0.1",
+      "riskBackup":"0.2", "gross":"3", "reservedMargin":"1.5", "grossLimit":"25",
+      "normalLimit":"2.5", "backupLimit":"5"] as [String:Any]
+    data["account"] = ["source":"okx_demo", "equity":"100", "available":"98.5", "upl":"0",
+      "openOrders":0, "stops":0, "positions":[["instId":"BTC-USDT-SWAP","pos":"1","upl":"1"]]] as [String:Any]
+    data["state"] = "paused"
+    data["canFifteen"] = true
+    data["resumeExits"] = true
+    data["hasPosition"] = true
+    data["lastAccountAt"] = time
+    data["protectionAlerts"] = ["BTC-USDT-SWAP":"原仓保护未核实。"]
+    let paused = try status(data)
+    XCTAssertEqual(paused.urgentSymbols.count, 1)
+    XCTAssertTrue(paused.riskNotices.keys.contains("expiry"))
+    XCTAssertFalse(paused.riskNotices.values.joined().contains("BTC"))
+    var controls = DemoSessionControls()
+    controls.receive(paused, at: time)
+    XCTAssertNil(controls.deployment)
+    XCTAssertTrue(controls.canPrepareExits(at: time))
+    XCTAssertFalse(controls.canPrepareExits(at: time + 20000))
+    controls.prepareExits(at: time)
+    let proposal = try XCTUnwrap(controls.confirming)
+    XCTAssertTrue(proposal.exitsOnly)
+    let request = try XCTUnwrap(controls.confirm(proposal, at: time, modelReady: false))
+    let body = try XCTUnwrap(JSONSerialization.jsonObject(with: request.encode(revision: paused.revision)) as? [String:Any])
+    XCTAssertEqual(body["op"] as? String, "demoFifteen")
+    XCTAssertEqual(body["finishNow"] as? Bool, true)
+    XCTAssertEqual(body["modelDigest"] as? String, paused.fifteenDigest)
+    XCTAssertNil(body["strategySha256"])
+    XCTAssertNil(controls.confirm(proposal, at: time, modelReady: false))
+    data["state"] = "finishing"
+    data["finishing"] = true
+    data["revision"] = String(repeating:"b", count:32)
+    controls.receive(try status(data), at: time)
+    XCTAssertTrue(controls.canPrepareExits(at: time))
+    data["canFifteen"] = false
+    controls.receive(try status(data), at: time)
+    XCTAssertNotNil(controls.exitBlocker(at: time))
+    XCTAssertFalse(controls.canPrepareExits(at: time))
+    data["verified"] = false
+    for key in ["account","portfolio","resumeExits"] { data[key] = nil }
+    let interrupted = try status(data)
+    controls.receive(interrupted, at: time)
+    XCTAssertEqual(interrupted.urgentSymbols.count, 1)
+    XCTAssertFalse(controls.canPrepareExits(at: time))
+  }
+
+  func testFullPoolSearchSeparatesPreviousOutcomeFromNewWarmup() throws {
+    var data = runningFifteen
+    var rows: [[String: Any]] = (0..<300).map { ["instId":"TEST\($0)-USDT-SWAP","phase":"queued"] }
+    rows[298] = ["instId":"TEST298-USDT-SWAP","phase":"ready","side":"flat","action":"skip",
+      "decisionId":"abc-298","mode":"extrapolated","decisionUp":true,"probabilityUp":"0.49",
+      "decisionScore":0.55,"expectedReturnBps":"0.0004","estimatedCostBps":"11.2"]
+    data["fifteenRows"] = rows
+    data["fifteenScanned"] = 310
+    data["fifteenEligible"] = 300
+    data["fifteenTarget"] = time + 900000
+    data["warmingFifteen"] = true
+    data["fifteenOutcome"] = ["target":time,"predicted":30,"entered":0,"signal":30,"tail":0,
+      "unverified":0,"other":0,"checked":0,"price":0,"rejected":0]
+    let current = try status(data)
+    XCTAssertEqual(current.filteredFifteen(.flat, search:" test298 ").first?.decisionId, "abc-298")
+    XCTAssertTrue(current.fifteenHeadline.contains("预热"))
+    data["warmingFifteen"] = false
+    data["fifteenTarget"] = time
+    XCTAssertTrue(try status(data).fifteenHeadline.contains("无开仓候选"))
+    rows[299] = rows[0]
+    data["fifteenRows"] = rows
+    XCTAssertThrowsError(try status(data))
+  }
+
+  func testDeploymentWindowAndTinyValues() throws {
+    let midnightUTC = 1_798_761_600_000
+    XCTAssertEqual(DemoDeployment.nextTarget(at: midnightUTC - 1_800_000), midnightUTC)
+    XCTAssertEqual(DemoDeployment.lastTarget(before: midnightUTC), midnightUTC - 1_800_000)
+    XCTAssertEqual(DemoDeployment.nextTarget(at: midnightUTC - 100, offset: 150), midnightUTC + 900000)
+    XCTAssertNil(DemoDeployment.nextTarget(at: .max))
+    XCTAssertEqual(DemoNumber.bps("0.0004"), "+0.0004 bp")
+    XCTAssertEqual(DemoNumber.bps("-0.0004"), "−0.0004 bp")
+    XCTAssertEqual(DemoNumber.bps("-0.000"), "0.000 bp")
+    XCTAssertEqual(DemoNumber.probability(nil), "待核实")
+    XCTAssertEqual(DemoNumber.bps("NaN"), "待核实 bp")
+  }
+
+  func testNumericBusinessCodeAndSuffixAreBounded() throws {
+    for code in ["1", "50102", "50102_1", "9_1234", "123456", "50011_x", "123_12345"] {
+      let fault: [String:Any] = ["faultStage":"receipt","faultKind":"validation","faultCode":code,
+        "faultPending":true,"faultCount":1,"faultFirst":time,"faultLast":time,
+        "faultEndpoint":"LOCAL","faultRequestId":String(repeating:"a",count:32)]
+      if ["1","50102","50102_1","9_1234"].contains(code) {
+        XCTAssertTrue(try XCTUnwrap(status(["fault":fault]).fault).summary.contains(code))
+      } else {
+        XCTAssertThrowsError(try status(["fault":fault]))
+      }
+    }
   }
 }

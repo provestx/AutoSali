@@ -7,7 +7,8 @@
     @EnvironmentObject var model: ConsoleModel
     var body: some View {
       if let s = model.snapshot {
-        Heading(title: "风险与演练", detail: "本机隔离账本 · 以下操作只影响构造案例，不能处置交易所持仓")
+        Heading(title: "风险与演练", detail: "离线三级熔断只作用于构造案例。这里的平仓与恢复均不操作官方模拟仓位。")
+        Button("前往官方模拟盘持仓与收尾") { model.page = .safety }.buttonStyle(.link)
         HStack(spacing: 12) {
           Metric(
             name: "演练熔断", value: levelName(s.level), caption: "当前离线状态",
@@ -94,7 +95,11 @@
   struct ResearchView: View {
     @EnvironmentObject var model: ConsoleModel
     var body: some View {
-      Heading(title: "组合研究", detail: "每组独立更新仓位与权益 · 修改草稿只影响新的前段试验")
+      Heading(title: "离线组合研究", detail: "每组独立更新仓位与权益 · 修改草稿只影响新的前段试验")
+      if let study = model.study {
+        Text("当前冻结结果 " + study.period + " · " + Style.date(study.start) + " 至 " + Style.date(study.end))
+          .font(.callout).foregroundStyle(.secondary)
+      }
       if let study = model.study, !study.cases.isEmpty {
         Panel(
           "冻结九组 · \(study.period)",
@@ -211,7 +216,7 @@
   struct VersionsView: View {
     @EnvironmentObject var model: ConsoleModel
     var body: some View {
-      Heading(title: "版本记录", detail: "发布与回滚只写入离线演练账本。每次产生新标识，已持仓合约继续由原版管理。")
+      Heading(title: "离线演练 · 版本记录", detail: "发布与回滚只写入离线演练账本。每次产生新标识，已持仓合约继续由原版管理。")
       if let s = model.snapshot, !s.versions.isEmpty {
         ForEach(s.versions) { v in
           Panel(

@@ -25,14 +25,17 @@
               if let target = data.target { Text("下一目标 " + DemoSessionStatus.beijingTime(target)) }
             }
             if let last = data.latest {
+              FilterField(prompt: "搜索最近观察合约", text: $filters.search)
+              let matches = last.rows.filter { filters.search.isEmpty || $0.instId.localizedCaseInsensitiveContains(filters.search) }
+              Text("匹配 \(matches.count) / 已返回 \(last.rows.count) 个合约").font(.caption)
               DisclosureGroup("最近一次 · " + DemoSessionStatus.beijingTime(last.target) + " · \(last.count) 个预测") {
-                ForEach(last.rows) { row in
+                ForEach(matches) { row in
                   HStack {
                     Text(row.instId)
                     Text(row.mode == "native" ? "原生" : "实验外推").foregroundStyle(.secondary)
                     Spacer()
                     Text(row.up ? "判涨" : "判跌")
-                    Text(String(format: "上涨概率 %.2f%%   预期 %+.3f bp", (Double(row.probability) ?? 0) * 100, Double(row.mean) ?? 0)).monospacedDigit()
+                    Text("上涨概率 " + DemoNumber.probability(row.probability) + " · 预期 " + DemoNumber.bps(row.mean)).monospacedDigit()
                   }
                 }
               }
@@ -72,13 +75,15 @@
       let kinds: [DemoSessionStatus.SignalFilter] = [.all, .long, .short, .flat, .gap]
       return Panel("本轮合约", "900 秒 · 逐币核验") {
         if let plan = status.intentPolicy { Text(plan.rule.thresholds).font(.callout) }
+        Text("筛选依据是策略意图。模型方向分、独立上涨概率和预测收益各自显示。对照成本按策略与价差计算，实际成交另核费用与深度。")
+          .font(.callout).foregroundStyle(.secondary)
         Picker("信号", selection: $filters.fifteenKind) {
           ForEach(kinds, id: \.self) { item in
             Text(item.rawValue + " " + String(status.filteredFifteen(item).count)).tag(item)
           }
         }.pickerStyle(.segmented).labelsHidden().accessibilityIdentifier("demo.fifteen.filter")
         HStack {
-          TextField("搜索合约，如 ETH", text: $filters.search).textFieldStyle(.roundedBorder)
+          FilterField(prompt: "搜索合约，如 ETH", text: $filters.search)
           Text("显示 \(rows.count) / \(count)").monospacedDigit().foregroundStyle(.secondary)
           Button("委托与成交") { model.page = .executions }
         }
@@ -92,6 +97,11 @@
           ForEach(rows) { row in
             Divider()
             FifteenSignalRow(row: row)
+            if let id = row.decisionId, let session = status.sessionId {
+              Button("追踪 " + row.instId + " 的决策与回执") {
+                model.traceDecision(session: session, id: id, symbol: row.instId)
+              }.buttonStyle(.link)
+            }
           }
         }
       }
@@ -119,7 +129,7 @@
           }
         }.pickerStyle(.segmented).labelsHidden().accessibilityIdentifier("demo.filter")
         HStack {
-          TextField("搜索合约，如 ETH", text: $filters.search).textFieldStyle(.roundedBorder)
+          FilterField(prompt: "搜索合约，如 ETH", text: $filters.search)
           Text("显示 \(rows.count) / \(loaded)").monospacedDigit().foregroundStyle(.secondary)
           Button("委托与成交") { model.page = .executions }
         }
@@ -157,10 +167,28 @@
     }
 
     @ViewBuilder private var forecast: some View {
-      if let up = row.probabilityUp.flatMap({ Double($0) }),
-         let mean = row.expectedReturnBps.flatMap({ Double($0) }) {
-        Text("上涨 " + Style.percent(up) + String(format: " · 预期 %+.3f bp", mean))
-      }
+      VStack(alignment: .leading, spacing: 4) {
+        if let mode = row.mode {
+          Text(mode == "native" ? "原生" : "实验外推 · 未验证").foregroundStyle(.secondary)
+        }
+        if let up = row.decisionUp {
+          let score = DemoNumber.formatted(row.decisionScore.map { $0 * 100 }, digits: 3)
+          Text("方向分 " + score + "% · " + (up ? "判涨" : "非涨") +
+            " · 上涨概率 " + DemoNumber.probability(row.probabilityUp))
+        } else if let p = row.probabilityUp {
+          Text("上涨概率 " + DemoNumber.probability(p))
+        }
+        if let mean = row.expectedReturnBps {
+          Text("预计 " + DemoNumber.bps(mean) + " · 策略对照成本 " + DemoNumber.bps(row.estimatedCostBps))
+            .help("预测原值 " + mean + " bp")
+        }
+        if let low = row.q05Bps, let mid = row.q50Bps, let high = row.q95Bps {
+          let range = [low, mid, high].map { DemoNumber.formatted($0, digits: 3) }.joined(separator: " / ")
+          Text("5% / 50% / 95% 分位 " + range + " bp").font(.callout)
+        }
+        if let reason = row.reason { Text(reason).font(.callout).fixedSize(horizontal: false, vertical: true) }
+        if let at = row.firstReadyAt { Text("首次就绪 " + DemoSessionStatus.eventTime(at)).font(.caption) }
+      }.textSelection(.enabled)
     }
   }
 
@@ -170,13 +198,13 @@
 
     var body: some View {
       let up = point.probabilityUp.flatMap { Double($0) }.map(Style.percent) ?? "—"
-      let bp = point.expectedReturnBps.flatMap { Double($0) }.map { String(format: "%+.3f", $0) } ?? "—"
+      let bp = DemoNumber.bps(point.expectedReturnBps)
       return VStack(alignment: .leading, spacing: 5) {
         HStack(spacing: 12) {
           Text(String(point.instId.dropLast(10))).bold().lineLimit(1).frame(width: 84, alignment: .leading).help(point.instId)
           Tag(name: point.reused == true ? "沿用" : point.targetName, tint: point.targetTint)
           Text("上涨 " + up)
-          Text("预期 " + bp + " bp")
+          Text("预期 " + bp)
           Spacer(minLength: 0)
           Text(DemoSessionStatus.beijingTime(point.assessedAt)).foregroundStyle(.secondary)
         }.monospacedDigit()
@@ -191,6 +219,43 @@
     }
   }
 
+  @MainActor struct ResumeExitButton: View {
+    @EnvironmentObject private var model: ConsoleModel
+    let status: DemoSessionStatus
+    var body: some View {
+      Button("仅恢复原仓收尾…") { model.demo.prepareExits(at: model.now) }
+        .buttonStyle(.borderedProminent)
+        .disabled(model.disabled || !model.demo.canPrepareExits(at: model.now))
+        .help(model.demo.exitBlocker(at: model.now) ?? "按原场时效只减仓，不新增")
+        .accessibilityIdentifier("demo.resumeExits")
+    }
+  }
+
+  @MainActor struct DemoRiskBanner: View {
+    @EnvironmentObject private var model: ConsoleModel
+    let status: DemoSessionStatus
+    var body: some View {
+      let warnings = status.urgentSymbols
+      VStack(alignment: .leading, spacing: 6) {
+        ForEach(warnings.keys.sorted(), id: \.self) { symbol in
+          Label(symbol + " · " + (warnings[symbol] ?? "保护待核实"), systemImage: "exclamationmark.triangle.fill")
+            .fontWeight(.semibold).foregroundStyle(Style.loss)
+        }
+        if (status.inFlightCount ?? 0) > 0 || (status.unknownCount ?? 0) > 0 || status.pending == true {
+          Label("在途 \(status.inFlightCount.map(String.init) ?? "待核") 笔 · 其中结果未知 \(status.unknownCount.map(String.init) ?? "待核") 笔。暂停后仍可能成交，须按原号核对。", systemImage: "clock.badge.exclamationmark")
+            .foregroundStyle(Style.amber)
+        }
+        if !warnings.isEmpty {
+          Text("请立即核对模拟盘净仓、有效保护及原单。回执未知时勿重复操作。")
+        }
+        if let issue = model.demo.exitBlocker(at: model.now) {
+          Label(issue, systemImage: "lock").foregroundStyle(Style.amber)
+        }
+        if let expiry = status.expiryNotice { Label(expiry, systemImage: "clock").foregroundStyle(Style.amber) }
+      }.fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+    }
+  }
+
   @MainActor struct ProtectionPage: View {
     @EnvironmentObject private var model: ConsoleModel
 
@@ -198,6 +263,7 @@
       VStack(alignment: .leading, spacing: 14) {
         Heading(title: "持仓与收尾", detail: "仅限欧易官方模拟盘 · 时间均为北京时间")
         if let status = model.demoStatus, status.source == .official {
+          DemoRiskBanner(status: status)
           controls(status)
           if status.verified, let account = status.account {
             counts(status, account)
@@ -243,14 +309,13 @@
           } else if status.permitsRecovery {
             Button(status.finishing == true ? "复核并继续收尾…" : "复核并恢复原会话…") { prepare(.recover) }
               .buttonStyle(.borderedProminent)
-          } else if status.resumeExits == true && status.verified && status.canThree == true {
-            Button("仅恢复原仓收尾…") { model.demo.prepareExits(at: model.now) }
-              .buttonStyle(.borderedProminent).disabled(!model.demo.canPrepareExits(at: model.now))
+          } else if status.resumeExits == true {
+            ResumeExitButton(status: status)
           } else if status.canVerify && !status.verified && status.state != .ended {
             Button("只读复核原账户") { model.verifyDemo() }
           }
           if status.canEnd {
-            Button("结束并收尾…") { prepare(.end) }.buttonStyle(.borderedProminent).tint(Style.loss)
+            Button(status.endLabel) { prepare(.end) }.buttonStyle(.borderedProminent).tint(Style.loss)
           }
           Button("核对委托与成交") { model.page = .executions }
           Button("查看会话") { model.page = .demoSession }
@@ -259,13 +324,17 @@
     }
 
     private func counts(_ status: DemoSessionStatus, _ account: DemoSessionStatus.Balance) -> some View {
-      let time = status.lastAccountAt.map(DemoSessionStatus.beijingTime) ?? "待核实"
+      let time = status.lastAccountAt.map(DemoSessionStatus.eventTime) ?? "待核实"
       return Panel("专户快照", "上次核对 " + time + " · 策略单数量不能证明逐仓保护有效") {
         HStack {
           Metric(name: "净持仓", value: account.positions.map { String($0.count) } ?? "—", caption: "币种")
           Metric(name: "普通挂单", value: String(account.openOrders), caption: "笔")
           Metric(name: "策略单", value: String(account.stops), caption: "含保护单")
         }
+        Text("读取跨度 \(status.accountReadMs.map(String.init) ?? "—") ms · 校时偏差 \(status.serverOffsetMs.map(String.init) ?? "—") ms · 时钟不确定度 \(status.clockUncertaintyMs.map(String.init) ?? "—") ms")
+          .font(.callout.monospacedDigit())
+        if let at = account.balanceAt { Text("交易所余额最后变更 " + DemoSessionStatus.eventTime(at)).font(.caption) }
+        Text("读取时间与交易所最后变更时间分开记录。静止仓位的变更时间不能说明当前读取是否及时。").font(.caption)
         if let order = status.recentOrder { Text(order).font(.callout.monospacedDigit()) }
       }
     }
@@ -289,9 +358,9 @@
         if book.items.isEmpty && other.isEmpty {
           Text(account.positions == nil ? "持仓待核实。" : "当前快照为空仓。")
         }
-        ForEach(book.items.sorted { $0.instId < $1.instId }) { leg in
+        ForEach(status.riskOrderedLegs) { leg in
           Divider()
-          ProtectionRow(leg: leg, position: account.positions?.first { $0.instId == leg.instId })
+          ProtectionRow(leg: leg, position: account.positions?.first { $0.instId == leg.instId }, equity: account.equity, warning: status.urgentSymbols[leg.instId])
         }
         ForEach(other) { position in
           Text(position.instId + " · 账本外仓位 " + position.pos + " 张 · 不自动处理").foregroundStyle(Style.loss)
@@ -304,19 +373,29 @@
   private struct ProtectionRow: View {
     let leg: DemoSessionStatus.Portfolio.Leg
     let position: DemoSessionStatus.Position?
+    let equity: String
+    let warning: String?
 
     var body: some View {
       VStack(alignment: .leading, spacing: 6) {
         HStack {
           Text(leg.instId).font(.headline)
           Tag(name: leg.direction == "long" ? "多" : "空", tint: leg.direction == "long" ? Style.teal : Style.loss)
-          Tag(name: leg.covered ? "保护已核实" : "保护待核实", tint: leg.covered ? Style.teal : Style.amber)
+          if warning != nil { Tag(name: "立即核查", tint: Style.loss) }
+          else { Tag(name: leg.covered ? "保护已核实" : "保护待核实", tint: leg.covered ? Style.teal : Style.amber) }
           Spacer()
           Text("净仓 " + (position?.pos ?? "—") + " 张")
         }
+        if let at = position?.uTime { Text("持仓最后变更 " + DemoSessionStatus.eventTime(at)).font(.caption) }
+        if let warning { Text(warning).foregroundStyle(Style.loss) }
+        if let amount = leg.notional, let n = Double(amount), let e = Double(equity), e > 0 {
+          Text("实际名义 " + amount + " USDT · 占权益 " + Style.percent(n / e) + " · 保证金预占 " + leg.reservedMargin + " USDT")
+        }
+        if let sizing = leg.sizing { Text(sizing) }
+        if let caps = leg.capsSummary { Text("各项上限（张） · " + caps).font(.callout) }
         Text(leg.receipt ?? "回执待核实").fontWeight(.medium)
         if let detail = leg.receiptProgress { Text(detail).foregroundStyle(Style.amber) }
-        Text("常规保护价 \(leg.normalPx)  ·  兜底保护价 \(leg.backupPx)  ·  当前仓净盈亏 \(Style.pnl(position?.currentNet)) USDT")
+        Text("本机保护价（USDT） \(leg.normalPx)  ·  模拟盘兜底价（USDT） \(leg.backupPx)  ·  当前仓净盈亏 \(Style.pnl(position?.currentNet)) USDT")
           .foregroundStyle(.secondary)
         Text("复评或退出时点 " + DemoSessionStatus.beijingTime(leg.exitAt)).font(.callout)
       }.monospacedDigit().textSelection(.enabled)
