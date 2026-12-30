@@ -1,0 +1,30 @@
+name: AutoSali 0.6.11 · 正式发行构建
+on:
+  push:
+    branches: ["publish/arm64-0611"]
+permissions:
+  contents: read
+jobs:
+  mac:
+    if: github.repository == 'provestx/AutoSali' && github.actor == 'provestx'
+    runs-on: macos-15
+    timeout-minutes: 12
+    steps:
+      - name: Apple 芯片应用编译和签名
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          root="$(mktemp -d /private/tmp/as611src.XXXXXXXX)"
+          cd "$root"
+          git init -q
+          git fetch -q --no-tags --depth=1 https://github.com/provestx/AutoSali.git 808ce761f758018624f31670638601a36a54df43
+          test "$(git rev-parse 'FETCH_HEAD^{tree}')" = 33e132534afaa50dee06a9aa5e66b499492c389b
+          git archive FETCH_HEAD | tar -xf -
+          cd macos
+          bash Scripts/build-mac.sh --prepare
+          app=(.build/pack.*/AutoSali.app)
+          test "${#app[@]}" = 1
+          codesign --verify --strict "${app[0]}"
+          test "$(lipo -archs "${app[0]}/Contents/MacOS/AutoSali")" = arm64
+          test "$(plutil -extract CFBundleVersion raw "${app[0]}/Contents/Info.plist")" = 47
