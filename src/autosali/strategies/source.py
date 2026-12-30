@@ -1,14 +1,16 @@
 """只读同仓库的公开策略分支。GitHub 签名提交的正文独立绑定目录 SHA-256。"""
 
 import re
+import subprocess
 from time import monotonic
 
 import httpx
 
 from autosali.settings import Rejected
-from autosali.updates import components
+from autosali.updates import components, github_cli
 from autosali.updates.delivery import verified_commit
 from autosali.updates.payload import decode, require, sha
+from autosali.updates.reads import RATE, ReadError, command_failure
 
 from .contract import MAX_INDEX, MAX_PACK, catalog, matches, verify_content
 from .portfolio import (
@@ -34,6 +36,27 @@ HEAD = f"https://api.github.com/repos/{REPO}/branches/{BRANCH}"
 ERROR = "GitHub 策略目录不可用，请稍后重新检查"
 
 
+def _authorized_head(limit):
+    # Same fixed public branch, same GitHub Verified checks. No token in arguments,
+    # no project-controlled executable, and no forwarding to raw asset hosts.
+    gh = github_cli.executable()
+    if not gh:
+        raise ReadError(RATE)
+    try:
+        result = subprocess.run(
+            [gh, "api", "--hostname", "github.com", "--method", "GET",
+             "repos/" + REPO + "/branches/" + BRANCH],
+            stdin=subprocess.DEVNULL, capture_output=True, cwd="/",
+            env=github_cli.environment(), timeout=20, check=True,
+        )
+    except subprocess.CalledProcessError as exc:
+        command_failure(exc)
+    except (OSError, subprocess.TimeoutExpired):
+        raise ReadError(RATE) from None
+    require(0 < len(result.stdout) <= limit, ERROR)
+    return result.stdout
+
+
 def _get(url, limit):
     # 一次请求一个客户端。无会话 Cookie、代理凭据、gh、钥匙串或重定向。
     deadline = monotonic() + 20
@@ -46,6 +69,12 @@ def _get(url, limit):
             follow_redirects=False,
             trust_env=False,
         ) as response:
+            if url == HEAD and (
+                response.status_code == 429
+                or (response.status_code == 403
+                    and response.headers.get("x-ratelimit-remaining") == "0")
+            ):
+                return _authorized_head(limit)
             require(response.status_code == 200, ERROR)
             require(response.headers.get("content-encoding", "identity") == "identity", ERROR)
             length = response.headers.get("content-length")
