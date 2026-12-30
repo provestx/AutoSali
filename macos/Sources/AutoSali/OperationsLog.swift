@@ -26,6 +26,7 @@
       case .delete: return .delete
       case .monitor: return .monitor
       case .pause: return .pause
+      case .pair(_, let finish), .fifteen(_, let finish): return finish ? .end : .start
       case .end, .resumeNow, .finishNow, .retire: return .end
       default: return .start
       }

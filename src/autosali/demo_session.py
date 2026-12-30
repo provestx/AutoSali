@@ -842,6 +842,113 @@ class DemoSession:
             resume_record=previous,
         )
 
+    def pair_minute(
+        self, cancelled, *, version, manifest, seats, confirmed=False, fast_finish=False
+    ):
+        """仅显式确认的本机模拟专户。恢复有仓场次只允许查原单、保护和退出。"""
+        from .demo_pair import INVALID, PairRun, identity
+
+        with self._lock:
+            status = self.snapshot()
+            prior = self._state.get("intentRecord") or {}
+            binding = self._binding
+            if (
+                confirmed is not True
+                or type(fast_finish) is not bool
+                or not status["canFifteen"]
+                or type(seats) is not int
+                or not 2 <= seats <= 5
+                or self._strategy
+                or cancelled.is_set()
+                or not binding
+                or binding.fixture
+                or type(binding.api) is not DemoAPI
+                or binding.api._source != "okx_demo"
+                or self._closing.is_set()
+                or self._active.is_set()
+                or (self._state.get("finishing") and not fast_finish)
+                or status["resumeExits"] != fast_finish
+            ):
+                raise Rejected(INVALID)
+            if status["startedAt"] and (
+                identity(prior) != {"pairVersion": version, "pairManifest": manifest}
+                or prior["limit"] != seats
+                or self._state.get("fifteen") != manifest
+            ):
+                raise Rejected(INVALID)
+            self._journal.check()
+            if fast_finish:
+                if not status["startedAt"] or not self._state.get("book"):
+                    raise Rejected(INVALID)
+                proof = binding.api.start()
+                binding.validate(proof)
+                self._binding = replace(binding, executor=binding.api, experiment=True)
+                self._active.set()
+                if cancelled.is_set():
+                    return self.pause()
+                return self.finish(immediate=True)
+
+            if not self._flat_before() or self._review or binding.api._unknown:
+                raise Rejected(portfolio.UNVERIFIED)
+            run = PairRun(
+                api=binding.api,
+                version=version,
+                manifest=manifest,
+                seats=seats,
+                root=(self._home or data_home()) / "pair-monitor",
+            )
+            try:
+                if status["startedAt"] and prior != run.record(status["startedAt"]):
+                    raise Rejected(INVALID)
+                if cancelled.is_set() or self._closing.is_set():
+                    raise Rejected(INVALID)
+                self._journal.check()
+                if not Account.read(binding.api, self._now, binding.source).flat():
+                    raise Rejected(portfolio.UNVERIFIED)
+                proof = binding.api.start(fifteen=run, public_input=True, target_percent=run.target)
+                binding.validate(proof)
+                if cancelled.is_set() or self._closing.is_set():
+                    run.close()
+                    return self.pause()
+                if not status["startedAt"]:
+                    self._view.update(startedAt=self.timeline_ms(), series=[], decisions=[])
+                record = run.record(self._view["startedAt"])
+                self._state.update(
+                    intentRecord=record,
+                    fifteen=manifest,
+                    fifteenFirst=run.binding.first,
+                    fifteenUntil=run.binding.until,
+                    flowPair=None,
+                    **run.settings,
+                )
+                self._view.update(
+                    threeMinute=True,
+                    horizonSeconds=900,
+                    fifteenDigest=manifest,
+                    fifteenFirst=run.binding.first,
+                    fifteenUntil=run.binding.until,
+                    intentPolicy={**run.rule.entry(), "limit": seats},
+                    model=fifteen.MODEL,
+                    verifiedAt=proof["at_ms"],
+                    experimentStatus="配对观察预热中，未核清前不新增。",
+                    pairMature=0,
+                    pairRequired=96,
+                    **identity(record),
+                    **run.settings,
+                )
+                self._binding = replace(binding, executor=binding.api, experiment=True)
+                self._fifteen = run
+                self._active.set()
+                self._status("running", "已确认官方模拟配对模式，逐格核实完整观察、保护与预算。")
+            except BaseException:
+                run.close()
+                binding.api.pause()
+                self._active.clear()
+                raise
+            if cancelled.is_set() or self._closing.is_set():
+                return self.pause()
+            return self.tick()
+
     def fifteen_minute(
         self,
         cancelled,
@@ -861,6 +968,8 @@ class DemoSession:
             if not status["canFifteen"] or cancelled.is_set() or self._strategy:
                 raise Rejected("15 分钟官方模拟启动条件不符")
             resume = status["resumeExits"]
+            if (self._state.get("intentRecord") or {}).get("pair"):
+                raise Rejected("配对场次请从原配对入口恢复收尾")
             if status["startedAt"] and self._state.get("fifteen") != digest:
                 raise Rejected("原场次不得切换部署模型")
             self._journal.check()
@@ -1895,6 +2004,10 @@ class DemoSession:
                             raise Rejected(portfolio.UNVERIFIED)
                         policy = fifteen.restore_policy(record, previous["fifteen"])
                         restored["intentPolicy"] = {**policy.entry(), "limit": record["limit"]}
+                        if record.get("pair"):
+                            from .demo_pair import identity
+
+                            restored.update(identity(record), pairMature=0, pairRequired=96)
                     settings = (record or {}).get("options", {})
                     if any(
                         type(previous.get(key, default)) is not type(settings.get(key, default))
@@ -1915,7 +2028,10 @@ class DemoSession:
                         fifteenFirst=previous.get("fifteenFirst"),
                         fifteenUntil=previous.get("fifteenUntil"),
                     )
-                    if previous.get("finishing"):
+                    # 配对有仓重启仅允许再次明确确认收尾，不得锁死只减仓入口。
+                    if previous.get("finishing") and not (
+                        restored.get("pairManifest") and previous.get("book")
+                    ):
                         self._closing.set()
                 elif previous and previous.get("book"):
                     if model is not None or previous.get("bookContract") != exploration.CONTRACT:
@@ -2029,7 +2145,7 @@ class DemoSession:
                     elif record or digest:
                         raise Rejected("原策略契约冲突")
                 else:
-                    for key in ("fifteen", "fifteenLast", "fifteenDue", "intentRecord"):
+                    for key in ("fifteen", "fifteenLast", "fifteenDue", "intentRecord", "flowPair"):
                         self._state.pop(key, None)
                     self._state.pop("strategyRecord", None)
                     self._state.pop("fullBudget", None)
@@ -3346,6 +3462,13 @@ class DemoSession:
         }
         if ready and self._active.is_set():
             self._finish_wave(ready)
+        if (
+            self._view.get("pairManifest")
+            and self._fifteen
+            and self._active.is_set()
+            and not self._closing.is_set()
+        ):
+            self._fifteen.poll(self)
         if self._active.is_set() and self._state.get("book"):
             self._review_positions(account, reviews, recovering)
         self._account(account)
@@ -3410,6 +3533,21 @@ class DemoSession:
                         return
                 symbols = [s for s in symbols if s not in reductions]
         if not symbols:
+            return
+        if self._view.get("pairManifest") and self._fifteen:
+            self._fifteen.review_due(
+                self,
+                account,
+                symbols,
+                blocked=bool(
+                    problem
+                    or reductions
+                    or recovering
+                    or self._review
+                    or self._binding.api._unknown
+                    or self._closing.is_set()
+                ),
+            )
             return
         if self._state.get("fifteen"):
             for symbol in symbols:
@@ -4099,6 +4237,8 @@ class DemoSession:
             return self.snapshot()
 
     def _release(self):
+        if self._fifteen and self._view.get("pairManifest"):
+            self._fifteen.close()
         if self._research is not None:
             self._research.close()
             self._research = None

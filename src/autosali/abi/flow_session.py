@@ -2,9 +2,10 @@
 
 from dataclasses import replace
 from threading import Lock
+from time import monotonic_ns, sleep
 
 from autosali.strategies.contract import encode
-from autosali.updates.payload import require
+from autosali.updates.payload import decode, require, trusted
 
 from . import flow_install, flow_runtime
 from .flow_receipts import ReceiptStore
@@ -31,16 +32,47 @@ class PairSession:
         self._lock = Lock()
         self._published = None
         self._last = 0
+        self._recorded = None
+        self._valuation = None
+        self._observed_input = None
+
+    @property
+    def published(self):
+        return self._published
+
+    def observed_input(self, t):
+        require(self._observed_input and self._observed_input[0] == t, "观察名单目标错位")
+        return self._observed_input[1]
+
+    def _available(self, t, stamp, margin):
+        # 在两个真实时间区间分离后才消费，不人为前推本机时钟。
+        began = monotonic_ns()
+        while True:
+            now, u = flow_runtime.local_risk._clock(self.clock, t)
+            delta = stamp + margin - (now - u)
+            if delta <= 0:
+                return
+            require(
+                now + delta + u < t and monotonic_ns() - began < 5_000_000_000, "观察回执已迟到"
+            )
+            sleep((delta + 1) / 1000)
 
     def warm(self, target_ms, prefix, *, history_pin):
         """仅用于新场次。提供前 95 格实际成交额及独立摘要。重启须使用之前已保存的状态。"""
-        require(not self._last and self.materials.binding.valid(target_ms), "估值起点不适用")
+        require(
+            (not self._last or self._last + 96 * REVIEW.step <= target_ms)
+            and self.materials.binding.valid(target_ms),
+            "估值起点不适用",
+        )
         weight = self.materials.entries[2]["artifactSha256"]
         return encode(self.kernel.warm(weight, target_ms, prefix, history_pin))
 
     def record(self, packet, *, expected_history, expected_keys):
         """没有成熟历史时仍持续记录预测，不能由此生成开仓意图。"""
-        groups = flow_runtime.observe(
+        t = packet["target_ms"]
+        self._recorded = self._valuation = None
+        binding = self.materials.binding
+        window, rows, groups = flow_runtime._observe(
             self.materials,
             packet,
             expected_history=expected_history,
@@ -48,35 +80,92 @@ class PairSession:
             kernel=self.kernel,
             clock=self.clock,
         )
-        return replace(self.store, forecasts=lambda _: groups).record(packet["target_ms"])
+        require(binding == self.materials.binding, "观察期间组合变化")
+        self._observed_input = (t, window.digest)
+        r = groups[0].receipt
+        self._available(t, r.received_ms, r.uncertainty_ms)
+        pin = replace(self.store, forecasts=lambda _: groups).record(t)
+        self._recorded = (pin, window, rows, groups, binding, expected_history, expected_keys)
+        return pin
+
+    def advance(self, t, pin, prior, prior_pin):
+        # 只推进观察估值，不依赖持仓、风险额度或签发成功。
+        trusted(prior, prior_pin)
+        require(self._recorded and self._recorded[0] == pin, "无本格观察原件")
+        _, window, rows, _, binding, _, _ = self._recorded
+        require(window.target_ms == t and binding == self.materials.binding, "观察组合错位")
+        values, encoded = flow_runtime._advance(
+            self.materials, self.kernel, window, rows, decode(prior)
+        )
+        self._valuation = (prior_pin, values, encoded)
+        return encoded
 
     def ingest(self, t, *, expected_forecast):
         return self.store.ingest(t, expected_forecast=expected_forecast)
 
     def issue(
-        self, journal, packet, *, expected_history, expected_keys, prior, prior_pin, expected
+        self,
+        journal,
+        packet,
+        *,
+        expected_history,
+        expected_keys,
+        prior,
+        prior_pin,
+        expected,
+        recorded_pin=None,
     ):
         """T 前只登记完整预测和风险记录。调用方在外部保存返回的原件摘要与连续估值。"""
         with self._lock:
             t = packet["target_ms"]
             require(t > self._last, "重复或倒退的目标格")
             self._published = None
-            proof = dict(expected_history=expected_history, expected_keys=expected_keys)
-            window = flow_runtime.prepare(self.materials, journal, packet, **proof)
-            receipts = self.store.receipts(window=window, expected=expected)
-            result = flow_runtime.forecast(
-                self.materials,
-                journal,
-                packet,
-                **proof,
-                kernel=self.kernel,
-                clock=self.clock,
-                prior=prior,
-                prior_pin=prior_pin,
-                receipts=receipts,
-                synthetic=False,
-            )
-            pin = replace(self.store, forecasts=lambda _: result.groups).record(t)
+            proof = {"expected_history": expected_history, "expected_keys": expected_keys}
+            if recorded_pin is not None:
+                trusted(prior, prior_pin)
+                require(self._recorded and self._valuation, "本格尚未估值")
+                pin, window, rows, groups, binding, history, keys = self._recorded
+                state_pin, values, encoded = self._valuation
+                require(
+                    pin == recorded_pin
+                    and binding == self.materials.binding
+                    and window.target_ms == t
+                    and history == expected_history
+                    and keys == expected_keys
+                    and state_pin == prior_pin,
+                    "本格观察或估值来源变化",
+                )
+                receipts = self.store.receipts(window=window, expected=expected)
+                anchor = receipts.anchors(t, flow_runtime.risk_key(self.materials, window))
+                self._available(t, anchor.observed_ms, anchor.uncertainty_ms)
+                result = flow_runtime._evaluate(
+                    self.materials,
+                    journal,
+                    window,
+                    packet,
+                    self.kernel,
+                    self.clock,
+                    None,
+                    receipts,
+                    False,
+                    observed=(rows, groups, values, encoded),
+                )
+            else:
+                window = flow_runtime.prepare(self.materials, journal, packet, **proof)
+                receipts = self.store.receipts(window=window, expected=expected)
+                result = flow_runtime.forecast(
+                    self.materials,
+                    journal,
+                    packet,
+                    **proof,
+                    kernel=self.kernel,
+                    clock=self.clock,
+                    prior=prior,
+                    prior_pin=prior_pin,
+                    receipts=receipts,
+                    synthetic=False,
+                )
+                pin = replace(self.store, forecasts=lambda _: result.groups).record(t)
             now, u = self.clock()
             require(now + u < t, "登记迟到，本格只保留保护")
             self._last = t
@@ -88,9 +177,13 @@ class PairSession:
         with self._lock:
             now, u = self.clock()
             require(type(now) is type(u) is int and 0 <= u <= 1001, "校准时钟异常")
-            args = dict(
-                inventory=inventory, quotes=quotes, limits=limits, now_ms=now, force_exit=force_exit
-            )
+            args = {
+                "inventory": inventory,
+                "quotes": quotes,
+                "limits": limits,
+                "now_ms": now,
+                "force_exit": force_exit,
+            }
             result = self._published
             if (
                 result is None

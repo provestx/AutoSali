@@ -128,7 +128,7 @@ def _heads(materials, window, packet, kernel, clock, checked_ms, synthetic):
     return rows, groups, now
 
 
-def observe(materials, packet, *, expected_history, expected_keys, kernel, clock):
+def _observe(materials, packet, *, expected_history, expected_keys, kernel, clock):
     """独立采集四期预测供后续实收对照。无库存、交易策略、信号或意图。"""
     operators(kernel)
     began = monotonic_ns()
@@ -137,9 +137,20 @@ def observe(materials, packet, *, expected_history, expected_keys, kernel, clock
     )
     t = window.target_ms
     checked, margin = local_risk._clock(clock, t)
-    _, groups, _ = _heads(materials, window, packet, kernel, clock, checked, False)
+    rows, groups, _ = _heads(materials, window, packet, kernel, clock, checked, False)
     require(checked + margin + (monotonic_ns() - began + 999999) // 1000000 < t, "观察计算超时")
-    return groups
+    return window, rows, groups
+
+
+def observe(materials, packet, *, expected_history, expected_keys, kernel, clock):
+    return _observe(
+        materials,
+        packet,
+        expected_history=expected_history,
+        expected_keys=expected_keys,
+        kernel=kernel,
+        clock=clock,
+    )[2]
 
 
 def forecast(
@@ -164,9 +175,12 @@ def forecast(
     window = prepare(
         materials, journal, packet, expected_history=expected_history, expected_keys=expected_keys
     )
+    return _evaluate(materials, journal, window, packet, kernel, clock, state, receipts, synthetic)
+
+
+def _advance(materials, kernel, window, rows, state):
     t = window.target_ms
-    binding = materials.binding
-    _, model, weights, _ = materials.entries
+    _, _, weights, _ = materials.entries
     weight = weights["artifactSha256"]
     previous = state["market"]
     start = state["firstMs"]
@@ -178,6 +192,26 @@ def forecast(
         and previous["t"] * MINUTE + REVIEW.step == t,
         "E_FLOW_STATE 估值状态跨组、漏格或重复消费",
     )
+    current = materials.members
+    values, next_state = kernel.marks.advance(
+        (weight, start // MINUTE, t // MINUTE + 15, *kernel._matrix(current)),
+        [{k: r[k] for k in kernel.marks.FIELDS} for r in rows],
+        previous,
+        kernel.marks.digest(previous),
+    )
+    encoded = encode({"market": next_state, "firstMs": start})
+    return values, encoded
+
+
+def _evaluate(
+    materials, journal, window, packet, kernel, clock, state, receipts, synthetic, *, observed=None
+):
+    t = window.target_ms
+    binding = materials.binding
+    require(
+        type(journal) is Journal and not journal.pending and not journal.residual,
+        "E_FLOW_PROTECT 在途委托或残仓优先保护",
+    )
     key = risk_key(materials, window)
     risk_args = {
         "target_ms": t,
@@ -188,16 +222,26 @@ def forecast(
     }
     began = monotonic_ns()
     first = local_risk.check(**risk_args)
-    rows, groups, now = _heads(
-        materials, window, packet, kernel, clock, first.checked_ms, synthetic
-    )
-    current = materials.members
-    values, next_state = kernel.marks.advance(
-        (weight, start // MINUTE, t // MINUTE + 15, *kernel._matrix(current)),
-        [{k: r[k] for k in kernel.marks.FIELDS} for r in rows],
-        previous,
-        kernel.marks.digest(previous),
-    )
+    if observed is None:
+        rows, groups, now = _heads(
+            materials, window, packet, kernel, clock, first.checked_ms, synthetic
+        )
+        values, encoded = _advance(materials, kernel, window, rows, state)
+    else:
+        # 仅消费本实例本格已冻结并实收的观察。重新检查库存、风控与组合，不重发预测。
+        rows, groups, values, encoded = observed
+        now = groups[0].receipt.received_ms
+        require(
+            not synthetic
+            and now <= first.checked_ms
+            and all(
+                not g.receipt.synthetic
+                and g.receipt.target_ms == t
+                and g.receipt.input_sha256 == window.digest
+                for g in groups
+            ),
+            "E_FLOW_CLOCK 观察与当前签发时钟或行情不符",
+        )
     aux, aux_pin = supplement(
         selection=binding.digests,
         groups=groups,
@@ -209,7 +253,6 @@ def forecast(
         forecasts=rows,
         marks=values,
     )
-    encoded = encode({"market": next_state, "firstMs": start})
     final = local_risk.check(**risk_args)
     elapsed = (monotonic_ns() - began + 999999) // 1000000
     require(
@@ -301,4 +344,10 @@ def decide(
         results,
         key=lambda x: ("REDUCE_ONLY", "PROTECT_ONLY", "OPEN", "RETAIN", "FLAT").index(x.action),
     )
-    return replace(chosen, state=journal)
+    # 同一格可有多组同时失去续持依据。任何未核清的旧组都不能被优先级排序吞掉。
+    exits = set()
+    held = {leg.symbol for leg in journal.positions}
+    for intent, result in zip(intents, results, strict=True):
+        if result.action in ("PROTECT_ONLY", "REDUCE_ONLY"):
+            exits.update(leg.symbol for leg in intent.legs if leg.symbol in held)
+    return replace(chosen, state=journal, exit_symbols=tuple(sorted(exits)))

@@ -48,7 +48,10 @@
           }
           if status.horizonSeconds == 900 {
             FifteenScanSummary(status: status)
-            if status.fifteenPreview != true { fifteenResults(status) }
+            if status.pairManifest != nil && status.fifteenRows == nil {
+              Text("本轮没有逐币信号明细。请在「持仓与收尾」核对各腿的保护和回执。")
+                .foregroundStyle(.secondary)
+            } else if status.fifteenPreview != true { fifteenResults(status) }
           } else {
             ScanSummary(status: status)
             if let scan = status.threeScan {

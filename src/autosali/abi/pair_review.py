@@ -376,6 +376,7 @@ class Review:
     handoff: tuple[Leg, ...]
     marked_usdt: tuple[tuple[str, Decimal], ...] = ()
     changes: tuple[Change, ...] = ()
+    exit_symbols: tuple[str, ...] = ()
 
     @property
     def gross_usdt(self):
