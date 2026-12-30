@@ -3475,6 +3475,7 @@ def test_finish_unknown_while_algo_down(pg_db, venues, clock, tmp_path):
         "incomplete",
         "original",
         "duplicate",
+        "split",
         "other",
         "cross_time",
         "prior",
@@ -3604,6 +3605,19 @@ def test_external_close_after_lost_exit(pg_db, venues, clock, tmp_path, monkeypa
         venues.data["trade/fills"] = []
     if case == "duplicate":
         venues.data["trade/orders-history"].append(dict(manual, ordId="702"))
+    if case == "split":
+        success = True
+        half = str(D(body["sz"]) / 2)
+        manual.update(sz=half, accFillSz=half, fillSz=half)
+        trade.update(fillSz=half)
+        venues.data["trade/orders-history"].append(dict(manual, ordId="702", tradeId="902"))
+        other = dict(trade, ordId="702", tradeId="902", billId="802")
+
+        def split(req):
+            oid = req.url.params.get("ordId")
+            return response([t for t in (other, trade) if not oid or t["ordId"] == oid])
+
+        venues.data["trade/fills"] = split
     if case == "other":
         trade["subType"] = "3"
     if case == "original":

@@ -26,7 +26,8 @@ def original(leg, session_id):
         or p["decisionId"] != h["decisionId"]
         or p.get("threeExit") is not True
         or p.get("cancelRequested") is not False
-        or p["state"] != "unknown"
+        or p["state"] not in ("unknown", "rejected")
+        or (p["state"] == "rejected" and leg.get("rejectedExit") != p)
         or o.exchange_id
         or p["trades"]
         or number(p["accFillSz"])
@@ -39,7 +40,17 @@ def original(leg, session_id):
     return o, sent
 
 
-def proof(binding, leg, session_id):
+def proofs(binding, legs, session_id):
+    keys = {leg["pending"]["body"]["clOrdId"] for leg in legs}
+    if len(keys) != len(legs):
+        raise Incomplete("多个合约原委托号冲突。")
+    rows = [proof(binding, leg, session_id, keys) for leg in legs]
+    if len({r["instId"] for r in rows}) != len(rows):
+        raise Incomplete("原仓合约冲突。")
+    return rows
+
+
+def proof(binding, leg, session_id, keys):
     api = binding.api
     o, sent = original(leg, session_id)
     key, symbol = o.client_id, o.symbol
@@ -48,7 +59,7 @@ def proof(binding, leg, session_id):
     # 签名窗口仅约束新接收的请求，不能证明已接收请求的终态。
     if not WAIT <= now - sent or not 0 <= now - o.created_ms < WINDOW:
         raise Incomplete("提交不足一分钟或已超出近三天成交核对范围。")
-    if api._running or api._unresolved_ids - {key} or key in api._ids:
+    if api._running or api._unresolved_ids - keys or key in api._ids:
         raise Incomplete("仍有执行授权、其他未决委托或原委托号，不能按外部平仓结案。")
     try:
         api.order(symbol, key)
@@ -59,13 +70,43 @@ def proof(binding, leg, session_id):
         raise Incomplete("原委托现已可查，等待常规回执核对。")
     orders = api.closed_orders(symbol, o.created_ms)
     fills = api.fills(symbol, since=o.created_ms)
-    if any(r["source"] != binding.source or r.get("clOrdId") == key for r in (*orders, *fills)):
+    if any(r["source"] != binding.source or r.get("clOrdId") in keys for r in (*orders, *fills)):
         raise Incomplete("原编号已有记录或来源不符，须核对原单。")
     if not orders:
         raise Incomplete("未查到原意图之后的独立平仓历史委托。")
-    if len(orders) != 1:
-        raise Incomplete("同币还有其他历史委托，无法唯一确认手动平仓。")
-    row = orders[0]
+    ids = {r["ordId"] for r in orders}
+    client_ids = [r["clOrdId"] for r in orders if r.get("clOrdId")]
+    if (
+        len(ids) != len(orders)
+        or len(set(client_ids)) != len(client_ids)
+        or sum(number(r["sz"], positive=True) for r in orders) != o.quantity
+    ):
+        raise Incomplete("同币还有其他历史委托或数量不符，无法确认手动平仓。")
+    if any(f["ordId"] not in ids and timestamp(f["fillTime"]) >= o.created_ms for f in fills):
+        raise Incomplete("原意图后出现其他委托号的同币成交，不能归入手动平仓。")
+    if len({f["tradeId"] for f in fills}) != len(fills):
+        raise Incomplete("同币逐笔编号重复。")
+    parts = [
+        _part(api, leg, o, sent, now, row, fills)
+        for row in sorted(orders, key=lambda row: row["ordId"])
+    ]
+    if not Account.read(api, api.account_clock, binding.source).flat():
+        raise Incomplete("专户仍有仓位、挂单或保护单。")
+    return (
+        parts[0]
+        if len(parts) == 1
+        else {
+            "original": key,
+            "submittedAt": sent,
+            "instId": symbol,
+            "quantity": format(o.quantity, "f"),
+            "parts": parts,
+        }
+    )
+
+
+def _part(api, leg, o, sent, now, row, fills):
+    key, symbol = o.client_id, o.symbol
     side = leg["pending"]["body"]["side"]
     created, updated = timestamp(row["cTime"]), timestamp(row["uTime"])
     if not row["ordinary"] or row.get("state") != "filled":
@@ -82,10 +123,8 @@ def proof(binding, leg, session_id):
         or row.get("clOrdId") == leg["holding"]["clOrdId"]
     ):
         raise Incomplete("平仓编号与本场已有委托冲突。")
-    if (
-        number(row["sz"], positive=True) != o.quantity
-        or number(row["accFillSz"], positive=True) != o.quantity
-    ):
+    quantity = number(row["sz"], positive=True)
+    if number(row["accFillSz"], positive=True) != quantity:
         raise Incomplete("平仓委托数量或累计成交与原仓不符。")
     if not sent < created <= updated <= now:
         raise Incomplete("平仓创建或更新时间超出原请求后的核验窗口。")
@@ -95,8 +134,6 @@ def proof(binding, leg, session_id):
     for f in fills:
         if f["ordId"] == row["ordId"]:
             selected.append(f)
-        elif timestamp(f["fillTime"]) >= o.created_ms:
-            raise Incomplete("原意图后出现其他委托号的同币成交，不能归入手动平仓。")
     if not selected:
         raise Incomplete("同币明细未查到该平仓委托号的成交。")
     direct = api.fills(symbol, row["ordId"], since=o.created_ms)
@@ -104,14 +141,14 @@ def proof(binding, leg, session_id):
         raise Incomplete("按交易所委托号复查时缺少逐笔成交。")
 
     def identity(items):
-        return [{k: v for k, v in item.items() if k != "observedAt"} for item in items]
+        return {
+            item["tradeId"]: {k: v for k, v in item.items() if k != "observedAt"} for item in items
+        }
 
-    if identity(selected) != identity(direct):
+    if len(selected) != len(direct) or identity(selected) != identity(direct):
         raise Incomplete("按合约与按委托号查询的逐笔明细不一致。")
-    fills = selected
-    verify_trades(row, fills, side, sent, now, o.quantity)
-    if not Account.read(api, api.account_clock, binding.source).flat():
-        raise Incomplete("专户仍有仓位、挂单或保护单。")
+    fills = sorted(selected, key=lambda f: (timestamp(f["fillTime"]), f["tradeId"]))
+    verify_trades(row, fills, side, sent, now, quantity)
     # 只保留本机检查点的取证字段，不能将外部成交登记为模型成交。
     return {
         "original": key,

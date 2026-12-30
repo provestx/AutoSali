@@ -31,6 +31,44 @@ def scoped(account, symbol):
     )
 
 
+def pending_risk(account, leg, now):
+    """只判断未决单对应净仓是否安全，不授予归属或执行权限。"""
+    p = leg["pending"]
+    body = p["body"]
+    symbol = body["instId"]
+    pos = account.positions.get(symbol)
+    if pos is None:
+        return None
+    held = leg.get("holding")
+    if held:
+        base = number(held["net"], signed=True)
+        if not body["reduceOnly"] or pos.net * base <= 0 or abs(pos.net) > abs(base):
+            return "未决减仓与实仓不符，请立即人工核对。"
+        expected = dict(held, net=amount(pos.net))
+    else:
+        if (
+            body["reduceOnly"]
+            or (pos.net > 0) != (body["side"] == "buy")
+            or abs(pos.net) > number(body["sz"], positive=True)
+        ):
+            return "未决开仓与实仓不符，请立即人工核对。"
+        expected = {
+            "instId": symbol,
+            "net": amount(pos.net),
+            "clOrdId": body["clOrdId"],
+            "normal": p["normal"],
+            "backup": body["attachAlgoOrds"][0]["slTriggerPx"],
+        }
+    if not account.covered(expected, now):
+        return "已有净仓，保护尚未核实。正在查原号，请立即核对模拟盘，不重发。"
+    if (
+        pos.net * (pos.mark - number(expected["normal"], positive=True)) <= 0
+        or now >= (held or p)["exitAt"]
+    ):
+        return "在途净仓已到退出条件，优先核实原号，请立即核对模拟盘。"
+    return None
+
+
 def change(state, symbol, updates):
     """一次检查点原子更新一个币和全局未决标记，旧更新器也能识别未结案状态。"""
     book = state.get("book", {}).copy()
@@ -351,6 +389,7 @@ def summary(account, book, now, *, limit=MAX_COINS, proofs=None, cash=False):
                 "firstOpenedAt": held["openedAt"] if held and "openedAt" in held else None,
                 "covered": covered,
                 "receiptReserved": reserved,
+                "protectionAlert": leg.get("protectionAlert") or leg.get("issue"),
                 "normalPx": reference["normal"],
                 "backupPx": held["backup"]
                 if held
