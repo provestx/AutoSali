@@ -97,7 +97,7 @@ jobs:
                         info.software == "0.6.8", item.version == "0.6.9",
                         item.commit == "ec9ddc3e5902004c149b626b43e304338bc56f79",
                         item.digest == "487898aafe08a02ccec8fceedd24d570181fc460004c316cfe6943a684ad28b3",
-                        item.bytes == 4586038, item.canInstall(.software, on: info)
+                        item.bytes == 4486038, item.canInstall(.software, on: info)
                   else { throw ClientError.mismatch }
                   print("线上检查通过", info.software, item.version, info.softwareSummary ?? "")
                   if CommandLine.arguments.contains("--check") { return }
