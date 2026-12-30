@@ -49,7 +49,7 @@ def package(mac: Path, destination: Path) -> str:
     with ZipFile(destination, "x") as archive:
         for name, data in payload.items():
             # 固定包内时间，避免两次打包的差异来自机器时钟。
-            info = ZipInfo(f"AutoSali-Mac-0.6.9/{name}", date_time=(2026, 12, 26, 16, 46, 0))
+            info = ZipInfo(f"AutoSali-Mac-0.6.10/{name}", date_time=(2026, 12, 26, 16, 46, 0))
             info.create_system = 3
             mode = 0o755 if name.endswith((".sh", ".command")) else 0o644
             info.external_attr = (stat.S_IFREG | mode) << 16
@@ -58,5 +58,5 @@ def package(mac: Path, destination: Path) -> str:
 
 
 if __name__ == "__main__":
-    output = ROOT / "dist" / "AutoSali-Mac-0.6.9.zip"
+    output = ROOT / "dist" / "AutoSali-Mac-0.6.10.zip"
     print(package(ROOT / "macos", output), output.name)
