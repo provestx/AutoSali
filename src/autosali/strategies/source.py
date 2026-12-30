@@ -128,3 +128,24 @@ def download(commit, rule):
         exits=origin.schema == PACK_V4,
     )
     verify_content(_get(f"{base}/{origin.id}/{origin.version}.json", MAX_PACK), origin)
+
+
+def pair_intent(pin):
+    """只查当前已签配对类型，不允许把单币意图或同名别版作为回退。"""
+    from .contract import encode
+
+    matches(pin, "[0-9a-f]{64}")
+    current = check()
+    require("components" in current, ERROR)
+    rows = components.catalog(current["components"]["index"], "strategy")
+    options = [
+        row
+        for row in rows.values()
+        if row["manifest"].get("schema") == components.PAIR
+        and row["manifest"].get("intentSha256") == pin
+    ]
+    require(len(options) == 1, "签名策略目录缺少匹配的配对策略")
+    entry = options[0]
+    raw = _get(_component_url(current["commit"], entry["digest"]), entry["bytes"])
+    components.verify(raw, entry, "strategy")
+    return encode(entry["manifest"]["intent"])

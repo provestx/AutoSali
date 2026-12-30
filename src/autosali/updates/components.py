@@ -8,6 +8,7 @@ from autosali.strategies.contract import encode, matches, semver
 from .payload import decode, fields, require, sha, trusted
 
 INDEX = "autosali.components.v1"
+PAIR = "autosali.pair-intent.v1"
 PROTOCOL = "1.0.0"
 OBSERVATION_PROTOCOL = "1.1.0"
 LIMIT = 128 * 1024
@@ -41,6 +42,19 @@ def negotiate(manifest, *, reader=PROTOCOL):
 def validate(kind, manifest):
     from autosali.abi.contracts import INTENT, PREDICTION
 
+    if kind == "strategy" and manifest.get("schema") == PAIR:
+        from autosali.abi.compatibility import PAIR_NET, group_policy
+
+        fields(manifest, "schema", "id", "version", "requires", "intent", "intentSha256")
+        policy = group_policy(manifest["intent"])
+        require(
+            manifest["requires"] == [PAIR_NET]
+            and policy.id == manifest["id"]
+            and policy.version == manifest["version"],
+            "配对策略身份或宿主能力不符",
+        )
+        trusted(encode(manifest["intent"]), manifest["intentSha256"])
+        return policy
     if kind == "strategy" and manifest.get("schema") == INTENT:
         from autosali.strategies.intent import Policy
 
@@ -68,6 +82,8 @@ def validate(kind, manifest):
 def reason(kind, manifest):
     """单个暂不支持的版本仍可列出，不允许用其余字段猜测兼容性。"""
     try:
+        if kind == "strategy" and manifest.get("schema") == PAIR:
+            return "须从配对模型入口加载，不能用于单币模拟策略"
         validate(kind, manifest)
     except Rejected as exc:
         return str(exc)
