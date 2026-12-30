@@ -2951,14 +2951,17 @@ class DemoSession:
             if not retain:
                 self._interrupt_scan()
                 self._scan = None
-                self._view.update(
-                    threeScan=None,
-                    threePoints=[],
-                    scanRows=[],
-                    scanQueued=[],
-                    scanWaiting=[],
-                    publicFilters={},
-                )
+                # 900 秒也共用读取恢复和写入暂停，但没有三分钟扫描面板。
+                # 向其投影空数组会令旧管理端持续拒绝整份持仓快照。
+                if self._view.get("horizonSeconds") != 900:
+                    self._view.update(
+                        threeScan=None,
+                        threePoints=[],
+                        scanRows=[],
+                        scanQueued=[],
+                        scanWaiting=[],
+                        publicFilters={},
+                    )
         retry = self._recovery
         retry["checks"] = 0
         retry["failures"] += 1

@@ -860,7 +860,10 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
     }
     if horizonSeconds != nil {
       guard horizonSeconds == 900, model == Self.fifteenName, strategy == nil, threeMinute == true,
-        featureSha256 == nil, canThree != true, threeScan == nil, threePoints == nil,
+        // 旧版账户读故障会留下空面板。接受空容器，拒绝跨周期内容与时间。
+        featureSha256 == nil, canThree != true, threeScan == nil, nextThreeAt == nil,
+        threePoints?.isEmpty != false, scanRows?.isEmpty != false,
+        scanQueued?.isEmpty != false, scanWaiting?.isEmpty != false, publicFilters?.isEmpty != false,
         (fifteenReview == nil ? budgetChoice == 0 && sizingSha256 == nil : intentPolicy != nil),
         fifteenDigest?.range(of: #"\A[a-f0-9]{64}\z"#, options: .regularExpression) != nil
       else { throw ClientError.mismatch }

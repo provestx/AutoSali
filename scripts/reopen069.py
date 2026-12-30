@@ -219,6 +219,71 @@ def show(app, home):
     return int(output)
 
 
+def needs_compat(demo):
+    """只兼容旧版清理读故障时写出的空面板，绝不丢弃任一跨周期内容。"""
+    if demo.get("horizonSeconds") != 900:
+        return False
+    for key in ("threePoints", "scanRows", "scanQueued", "scanWaiting"):
+        require(demo.get(key) in (None, []), "检测到跨周期扫描数据，请保留后台并核对")
+    require(
+        demo.get("threeScan") is None
+        and demo.get("nextThreeAt") is None
+        and demo.get("publicFilters") in (None, {}),
+        "检测到跨周期行情，请保留后台并核对",
+    )
+    return demo.get("threePoints") == []
+
+
+def compatible_app(root, home):
+    """原版 45 仅生成独立的管理端副本。固定旧清单和改动后两个文件的摘要。"""
+    from autosali import desktop, local
+    from autosali.updates.incremental import checked_files
+
+    digest, files = checked_files(root)
+    require(
+        digest == "48ab0722235cba6aefa7ca04f2275e25a2b0c9adfc2f3487241c5dff1bd60494",
+        "旧版清单不符",
+    )
+    changes = {
+        "macos/Sources/AutoSaliCore/DemoSession.swift": (
+            "featureSha256 == nil, canThree != true, threeScan == nil, threePoints == nil,",
+            (
+                "featureSha256 == nil, canThree != true, threeScan == nil, nextThreeAt == nil,\n"
+                "        threePoints?.isEmpty != false, scanRows?.isEmpty != false,\n"
+                "        scanQueued?.isEmpty != false, scanWaiting?.isEmpty != false, publicFilters?.isEmpty != false,"
+            ),
+            "56d9496c65dbff13a8dbfd3818a69041ff6430dd6bcb7834f1c6e29623d86eda",
+        ),
+        "macos/Sources/AutoSali/Console.swift": (
+            'Text("AutoSali").font(',
+            'Text("原版接回").font(',
+            "4dc12d5ec753fb4adb187905ce40ff604945ef3c838774724da48b1683ded262",
+        ),
+    }
+    for name, (old, new, expected) in changes.items():
+        data = files[name].replace(old.encode(), new.encode())
+        require(hashlib.sha256(data).hexdigest() == expected, "兼容界面来源不符")
+        files[name] = data
+    folder = home / "recovery-ui-069"
+    if not os.path.lexists(folder):
+        import tempfile
+
+        with tempfile.TemporaryDirectory(dir=home, prefix=".recover-ui-") as tmp:
+            stage = local.private(Path(tmp) / "source")
+            for name, data in files.items():
+                if name.startswith("macos/"):
+                    target = stage / name
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    with target.open("xb") as output:
+                        output.write(data)
+            desktop.native_app(stage / "macos", cache=True)
+            manager(stage)
+            require(not os.path.lexists(folder), "兼容窗口已存在")
+            stage.rename(folder)
+    identity(folder, stat.S_ISDIR)
+    return manager(folder)
+
+
 def reopen(root, home):
     require(
         root.name == "AutoSali-" + RELEASE and root.resolve() == root and home.resolve() == home,
@@ -246,14 +311,26 @@ def reopen(root, home):
         require(old in (None, current), "后台身份已更换")
         state, _ = query(path, "snapshot", peer)
         snapshot(state["data"])
-        return current
+        return current, needs_compat(state["data"]["demo"])
 
-    first = check()
-    app = manager(root)
-    check(first)
-    pid = show(app, home)
-    check(first)
-    return pid
+    first, compat = check()
+    from autosali.local import exclusive
+
+    with exclusive(home, "recovery-window.lock"):
+        app = manager(root)
+        if compat:
+            app = compatible_app(root, home)
+        require(check(first)[1] == compat, "会话状态已变化，请重试")
+        try:
+            pid = show(app, home)
+        except subprocess.CalledProcessError as exc:
+            if exc.returncode == 11:
+                raise Refused(
+                    "请仅退出已断开的旧管理窗口，再重试。切勿停止后台或强退进程。"
+                ) from None
+            raise
+        check(first)
+        return pid
 
 
 def main():

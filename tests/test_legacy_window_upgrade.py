@@ -81,3 +81,28 @@ def test_legacy_no_window_requires_closed_session_and_flat_checkpoint(
     else:
         with pytest.raises(Rejected, match="场次"):
             upgrade.offline(tmp_path)
+
+
+def test_legacy_window_distinguishes_empty_residue_from_mixed_horizons():
+    module = spec_from_file_location("reopen069", ROOT / "scripts/reopen069.py")
+    bridge = module_from_spec(module)
+    module.loader.exec_module(bridge)
+    assert not bridge.needs_compat({"horizonSeconds": 900})
+    assert not bridge.needs_compat({"threePoints": [{"source": "fixture"}]})
+    empty = {
+        "horizonSeconds": 900,
+        "threePoints": [],
+        "scanRows": [],
+        "scanWaiting": [],
+        "publicFilters": {},
+    }
+    assert bridge.needs_compat(empty)
+    for key, value in (
+        ("threePoints", [{}]),
+        ("threeScan", {}),
+        ("scanWaiting", ["BTC-USDT-SWAP"]),
+        ("nextThreeAt", 1),
+        ("publicFilters", {"x": "y"}),
+    ):
+        with pytest.raises(bridge.Refused):
+            bridge.needs_compat({**empty, key: value})

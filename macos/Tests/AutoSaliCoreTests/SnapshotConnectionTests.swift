@@ -78,6 +78,27 @@ final class SnapshotConnectionTests: XCTestCase {
     XCTAssertEqual(state.refreshSeconds(urgent: true, visible: false), 1)
   }
 
+  func testFifteenReadRecoveryAllowsOnlyEmptyLegacyScanFields() throws {
+    let empty: [String: Any] = [
+      "threePoints": [], "scanRows": [], "scanQueued": [], "scanWaiting": [],
+      "publicFilters": [String: String](),
+    ]
+    let snapshot = try Client.readSnapshot { _ in try packet(empty) }
+    XCTAssertEqual(snapshot.demo?.horizonSeconds, 900)
+    XCTAssertEqual(snapshot.demo?.fifteenRows?.count, 39)
+    let incompatible: [[String: Any]] = [
+      ["scanWaiting": ["BTC-USDT-SWAP"]], ["nextThreeAt": time],
+      ["publicFilters": ["BTC-USDT-SWAP": "stale"]], ["scanQueued": ["BTC-USDT-SWAP"]],
+    ]
+    for field in incompatible {
+      let mix = empty.merging(field) { _, new in new }
+      XCTAssertThrowsError(try Client.readSnapshot { _ in try packet(mix) }) {
+        XCTAssertEqual($0 as? SnapshotIssue, .session)
+      }
+    }
+    XCTAssertThrowsError(try Client.readSnapshot { _ in try packet(["threePoints": [1]]) })
+  }
+
   func testWindowRejectionAndUntrustedDiagnostics() throws {
     func issue(_ data: Data) -> SnapshotIssue? {
       do { _ = try Client.readSnapshot { _ in data } }
