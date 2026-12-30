@@ -218,3 +218,7 @@
 | `macos/verify.command` | 在临时目录执行原生九页离线验收，不访问常用数据库或账户 |
 
 详见[更新与迁移约定](更新与迁移.md)与 [ProvMO 说明](ProvMO.md)。
+
+## 原 0.6.9 窗口不可用
+
+在[0.6.10 正式包](https://github.com/provestx/AutoSali/releases/tag/v0.6.10)核对来源与摘要后，按[原版接回与独立更新](0.6.10窗口与收尾.md#069-已无窗口时)运行 `scripts/recover-window.sh`。正在运行时只能接回原窗口，须在收尾并停服后再次运行才能确认并排安装。
