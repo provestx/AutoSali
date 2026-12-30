@@ -1,16 +1,16 @@
-name: AutoSali 0.6.9 · Apple 芯片正式发行验收
+name: AutoSali 0.6.10 · Apple 芯片正式发行验收
 on:
   push:
-    branches: ["publish/arm64-069"]
+    branches: ["publish/arm64-0610"]
 permissions:
   contents: read
 jobs:
   mac:
     if: github.repository == 'provestx/AutoSali' && github.actor == 'provestx'
     runs-on: macos-26
-    timeout-minutes: 45
+    timeout-minutes: 55
     steps:
-      - name: 编译本次正式发布的签名主线并核验应用签名
+      - name: 编译正式发行源码树并验证签名和原生窗口七轮重开
         shell: bash
         timeout-minutes: 15
         run: |
@@ -18,34 +18,54 @@ jobs:
           umask 077
           ulimit -c 0
           test "$(uname -m)" = arm64
-          root="$(mktemp -d /private/tmp/as69src.XXXXXXXX)"
+          root="$(mktemp -d /private/tmp/as610src.XXXXXXXX)"
           cd "$root"
           export HOME="$root/home" CFFIXED_USER_HOME="$root/home" TMPDIR="$root/temp/"
           mkdir -p "$HOME" "$TMPDIR"
           git init -q
-          git fetch -q --no-tags --depth=1 https://github.com/provestx/AutoSali.git cb3345368872f3c3baa0a5d4147c790c988905a2
-          test "$(git rev-parse FETCH_HEAD)" = cb3345368872f3c3baa0a5d4147c790c988905a2
-          git archive FETCH_HEAD macos | tar -xf -
+          git fetch -q --no-tags --depth=1 https://github.com/provestx/AutoSali.git 0550dc8fdf2552edb44166b2f18e38440998e976
+          test "$(git rev-parse FETCH_HEAD)" = 0550dc8fdf2552edb44166b2f18e38440998e976
+          test "$(git rev-parse 'FETCH_HEAD^{tree}')" = 2834ecad7a1da4736af55d5602e8830535f8b8a8
+          git archive FETCH_HEAD | tar -xf -
+          echo "ROOT610=$root" >> "$GITHUB_ENV"
+          /bin/bash scripts/bootstrap.sh prepare
+          xcrun clang -O2 -arch arm64 -mmacosx-version-min=14.0 -framework AppKit -framework Foundation macos/Scripts/DMGLauncher.m -o "$root/FinderLauncher"
           cd macos
           bash Scripts/build-mac.sh --prepare
-          swift test -c release --filter DemoFifteenExportTests
+          swift test -c release --filter 'SnapshotConnectionTests|WindowIdentityTests|DemoFifteenExportTests|DemoSessionTests.testFifteenConsentExpiresAtExchangeTargetWithoutLockingFreshConsent'
           app=(.build/pack.*/AutoSali.app)
+          test "${#app[@]}" = 1
           codesign --verify --strict "${app[0]}"
           test "$(lipo -archs "${app[0]}/Contents/MacOS/AutoSali")" = arm64
-          test "$(plutil -extract CFBundleVersion raw "${app[0]}/Contents/Info.plist")" = 45
-      - name: 等待维护端登记本次完整包及不可变标签
+          test "$(plutil -extract CFBundleVersion raw "${app[0]}/Contents/Info.plist")" = 46
+          cd "$root"
+          .venv/bin/python -IB scripts/verify_desktop_cycle.py "macos/${app[0]}"
+      - name: 等待正式标签并逐文件核对合入源码树与完整包
         shell: bash
-        timeout-minutes: 10
+        timeout-minutes: 18
         run: |
           set -euo pipefail
-          for n in {1..50}; do
-            if git ls-remote --tags https://github.com/provestx/AutoSali.git 'refs/tags/v0.6.9^{}' | grep -q '^cb3345368872f3c3baa0a5d4147c790c988905a2'; then
-              exit 0
+          umask 077
+          cd "$ROOT610"
+          export HOME="$PWD/home" CFFIXED_USER_HOME="$PWD/home" TMPDIR="$PWD/temp/"
+          remote=https://github.com/provestx/AutoSali.git
+          for n in {1..90}; do
+            if git ls-remote --tags "$remote" 'refs/tags/v0.6.10^{}' | grep -q 'refs/tags/v0.6.10'; then
+              break
             fi
             sleep 10
           done
-          exit 1
-      - name: 使用 0.6.8 原版更新器从线上安装 0.6.9 并核对备份、完整包、签名和回退
+          git fetch -q --no-tags --depth=1 "$remote" refs/tags/v0.6.10:refs/tags/v0.6.10
+          test "$(git rev-parse 'v0.6.10^{tree}')" = 2834ecad7a1da4736af55d5602e8830535f8b8a8
+          git update-ref HEAD "$(git rev-parse 'v0.6.10^{commit}')"
+          git fetch -q --no-tags --depth=1 "$remote" refs/heads/release-files/0.6.10
+          git show 'FETCH_HEAD:AutoSali-0.6.10.zip' > "$ROOT610/compare.zip"
+          .venv/bin/python -IB scripts/package_release.py
+          cmp dist/AutoSali-0.6.10.zip "$ROOT610/compare.zip"
+          echo "SOURCE610=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
+          echo "SHA610=$(shasum -a 256 < dist/AutoSali-0.6.10.zip | cut -d' ' -f1)" >> "$GITHUB_ENV"
+          echo "SIZE610=$(stat -f %z dist/AutoSali-0.6.10.zip)" >> "$GITHUB_ENV"
+      - name: 使用 0.6.9 原版更新器从线上安装 0.6.10 并核对备份、完整包、签名和回退
         shell: bash
         timeout-minutes: 20
         run: |
@@ -53,21 +73,21 @@ jobs:
           umask 077
           ulimit -c 0
           test "$(uname -m)" = arm64
-          root="$(mktemp -d /private/tmp/as69.XXXXXXXX)"
+          root="$(mktemp -d /private/tmp/as610.XXXXXXXX)"
           cd "$root"
           export HOME="$root/home" CFFIXED_USER_HOME="$root/home" TMPDIR="$root/temp/"
           export CLANG_MODULE_CACHE_PATH="$root/modules" SWIFTPM_MODULECACHE_OVERRIDE="$root/modules"
           export AUTOOKX_HOME="$root/state" AUTOSALI_HOME="$root/state" AUTOSALI_ENV=demo
           export NSUnbufferedIO=YES PYTHONDONTWRITEBYTECODE=1
           mkdir -p "$HOME" "$TMPDIR" "$root/modules"
-          curl -q --fail -sSL --retry 3 --proto '=https' --proto-redir '=https' 'https://raw.githubusercontent.com/provestx/AutoSali/319d47f789a47d287f59a0ba21b2a295ebd5e595/AutoSali-0.6.8.zip' -o AutoSali-0.6.8.zip
           curl -q --fail -sSL --retry 3 --proto '=https' --proto-redir '=https' 'https://raw.githubusercontent.com/provestx/AutoSali/f6644f6821546418d49d0e2e51863b4d9bddc95b/AutoSali-0.6.9.zip' -o AutoSali-0.6.9.zip
-          echo '6bacb48ea6bc2004ad50a6c68bf811377e4e2905dda8a5c1c9fb0df4dcb503ca  AutoSali-0.6.8.zip' | shasum -a 256 -c -
+          cp "$ROOT610/compare.zip" AutoSali-0.6.10.zip
           echo '8d154cfaef34299b26b77274d4ee30893ebda77ff9e7cd46207dd2eaba6e83f4  AutoSali-0.6.9.zip' | shasum -a 256 -c -
-          unzip -q AutoSali-0.6.8.zip
-          cd AutoSali-0.6.8
+          echo "$SHA610  AutoSali-0.6.10.zip" | shasum -a 256 -c -
+          unzip -q AutoSali-0.6.9.zip
+          cd AutoSali-0.6.9
           shasum -a 256 -c SHA256SUMS > "$root/baseline.log"
-          test "$(cat SOURCE_COMMIT.txt)" = 5d4f3af1a5b039d1787afc59009056b04dc360bd
+          test "$(cat SOURCE_COMMIT.txt)" = cb3345368872f3c3baa0a5d4147c790c988905a2
           /bin/bash scripts/bootstrap.sh prepare
           .venv/bin/python -IB - <<'PY'
           from autosali import local
@@ -94,10 +114,10 @@ jobs:
                   }
                   let listing = try await run(UpdateRequest(op: "check", channel: .software))
                   guard let item = listing.offer, let info = listing.state,
-                        info.software == "0.6.8", item.version == "0.6.9",
-                        item.commit == "cb3345368872f3c3baa0a5d4147c790c988905a2",
-                        item.digest == "8d154cfaef34299b26b77274d4ee30893ebda77ff9e7cd46207dd2eaba6e83f4",
-                        item.bytes == 4486761, item.canInstall(.software, on: info)
+                        info.software == "0.6.9", item.version == "0.6.10",
+                        item.commit == ProcessInfo.processInfo.environment["SOURCE610"],
+                        item.digest == ProcessInfo.processInfo.environment["SHA610"],
+                        String(item.bytes ?? -1) == ProcessInfo.processInfo.environment["SIZE610"], item.canInstall(.software, on: info)
                   else { throw ClientError.mismatch }
                   print("线上检查通过", info.software, item.version, info.softwareSummary ?? "")
                   if CommandLine.arguments.contains("--check") { return }
@@ -105,7 +125,7 @@ jobs:
                   req.offer = item
                   req.confirmed = true
                   let result = try await run(req)
-                  guard result.state?.installed == item.version, result.state?.previousSoftware == "0.6.8",
+                  guard result.state?.installed == item.version, result.state?.previousSoftware == "0.6.9",
                         result.state?.pendingSoftware == true, result.nextStep(after: req) == nil
                   else { throw ClientError.mismatch }
                   print("安装完成，保留旧版，未启动交易器", item.commit)
@@ -124,11 +144,11 @@ jobs:
           cd ..
           "$root/ReleaseUpgrade" "$PWD"
           cd "$root"
-          (cd AutoSali-0.6.9 && shasum -a 256 -c SHA256SUMS) > "$root/installed.log"
+          (cd AutoSali-0.6.10 && shasum -a 256 -c SHA256SUMS) > "$root/installed.log"
           python3 -IB - <<'PY'
           import hashlib, zipfile, os
           from pathlib import Path
-          for name,commit in (("0.6.8","5d4f3af1a5b039d1787afc59009056b04dc360bd"),("0.6.9","cb3345368872f3c3baa0a5d4147c790c988905a2")):
+          for name,commit in (("0.6.9","cb3345368872f3c3baa0a5d4147c790c988905a2"),("0.6.10",os.environ["SOURCE610"])):
               stem="AutoSali-"+name
               root=Path(stem)
               assert root.is_dir() and not root.is_symlink()
@@ -145,17 +165,34 @@ jobs:
           assert not (home/"pg16/postmaster.pid").exists()
           print("原目录、数据库备份和历史标记均保留")
           PY
-          apps=(AutoSali-0.6.9/macos/.build/pack.*/AutoSali.app)
+          apps=(AutoSali-0.6.10/macos/.build/pack.*/AutoSali.app)
           test "${#apps[@]}" = 1
           app="${apps[0]}"
           codesign --verify --strict --verbose=2 "$app"
           codesign -dv --verbose=2 "$app" 2>&1 | grep -E 'Identifier=|Signature=|Format='
           test "$(lipo -archs "$app/Contents/MacOS/AutoSali")" = arm64
-          test "$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")" = 0.6.9
-          test "$(plutil -extract CFBundleVersion raw "$app/Contents/Info.plist")" = 45
+          test "$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")" = 0.6.10
+          test "$(plutil -extract CFBundleVersion raw "$app/Contents/Info.plist")" = 46
           test -s "$app/Contents/Resources/AppIcon.icns"
-          echo 'AutoSali 0.6.9 build 45 arm64 已通过旧版更新器和签名校验'
+          echo 'AutoSali 0.6.10 build 46 arm64 已通过旧版更新器和签名校验'
 
+          cd "$root/AutoSali-0.6.10"
+          .venv/bin/python -IB - <<'PY'
+          from autosali import local
+          from autosali.settings import data_home
+          from autosali.updates.manager import Manager, inventory
+          from pathlib import Path
+          home=data_home()
+          assert local.VERSION=='0.6.10'
+          with local.cluster(home): pass
+          assert (home/'release').read_text().strip()=='0.6.10'
+          m=Manager(home,Path.cwd())
+          assert m.state['installed']['hash']==inventory(Path.cwd())
+          assert m.state['previousSoftware']['version']=='0.6.9'
+          print(m.execute({'op':'revert','channel':'software','confirmed':True}))
+          assert m.state['installed']['version']=='0.6.9'
+          assert (home/'release').read_text().strip()=='0.6.9'
+          PY
           cd "$root/AutoSali-0.6.9"
           .venv/bin/python -IB - <<'PY'
           from autosali import local
@@ -165,25 +202,8 @@ jobs:
           home=data_home()
           assert local.VERSION=='0.6.9'
           with local.cluster(home): pass
-          assert (home/'release').read_text().strip()=='0.6.9'
-          m=Manager(home,Path.cwd())
-          assert m.state['installed']['hash']==inventory(Path.cwd())
-          assert m.state['previousSoftware']['version']=='0.6.8'
-          print(m.execute({'op':'revert','channel':'software','confirmed':True}))
-          assert m.state['installed']['version']=='0.6.8'
-          assert (home/'release').read_text().strip()=='0.6.8'
-          PY
-          cd "$root/AutoSali-0.6.8"
-          .venv/bin/python -IB - <<'PY'
-          from autosali import local
-          from autosali.settings import data_home
-          from autosali.updates.manager import Manager, inventory
-          from pathlib import Path
-          home=data_home()
-          assert local.VERSION=='0.6.8'
-          with local.cluster(home): pass
           assert (home/'history-marker').read_text()=='retained'
-          assert (home/'release').read_text().strip()=='0.6.8'
+          assert (home/'release').read_text().strip()=='0.6.9'
           assert Manager(home,Path.cwd()).state['installed']['hash']==inventory(Path.cwd())
           assert len(list((home/'backups').glob('*.dump'))) >= 2
           print('回退成功，旧版本能重新打开测试库，原目录及备份均保留')
