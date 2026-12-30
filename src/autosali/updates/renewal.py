@@ -51,6 +51,12 @@ def suitable(selected, candidate):
     renewal_contract(candidate.get("renewal"))
 
 
+def needs_refresh(selected, successor, at):
+    # 比较实际目标格，跳过日历禁止的跨日时刻。
+    target = GRID.next(max(at, selected["until"] - 1))
+    return not successor or not successor["first"] <= target < successor["until"]
+
+
 def current(manager, selected):
     return (
         manager.state.get("followDeployment") is True
@@ -77,7 +83,11 @@ def stage(home, source=None):
             info = verify(body, offer, now())
             require(info["runtime"] == DYNAMIC, BAD)
             candidate, raw = offer, body
-            status = "已校验后续权重，等待下一个未覆盖的目标"
+            status = (
+                "后续权重与当前权重之间有空档，将继续检查。缺少覆盖的目标不能新增。"
+                if needs_refresh(selected, offer, now())
+                else "已校验后续权重，等待下一个未覆盖的目标"
+            )
     except (ValueError, KeyError, TypeError, OSError, ArithmeticError, RecursionError):
         pass
     with exclusive(home, "update.lock"):
@@ -86,8 +96,19 @@ def stage(home, source=None):
             return
         if candidate:
             prev = mgr.state.get("nextDeployment")
+            if prev == candidate and earlier.get("nextDeployment") == prev:
+                try:
+                    trusted(read(_file(home, prev["digest"]), LIMIT), prev["digest"])
+                except (ValueError, OSError):
+                    pass
+                else:
+                    return
             if prev and (
-                rank(candidate) < rank(prev)
+                (
+                    not needs_refresh(selected, prev, now())
+                    and needs_refresh(selected, candidate, now())
+                )
+                or rank(candidate) < rank(prev)
                 or (rank(candidate) == rank(prev) and candidate != prev)
             ):
                 return

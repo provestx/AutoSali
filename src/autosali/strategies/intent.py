@@ -36,6 +36,50 @@ def weak_hold(support, signed, weak, net_gain):
     )
 
 
+# 换仓只比较同一预测窗口的未来现金流。已付开仓手续费只进账本。
+BUFFER = Decimal(2)
+IMPACT = Decimal(1)
+COST_FIELDS = (
+    "edgeBps",
+    "switchCostBps",
+    "edgeAfterCostBps",
+    "futureFeeBps",
+    "spreadCostBps",
+    "impactCostBps",
+    "bufferBps",
+)
+
+
+def compare(gain, fees, spreads, impact):
+    cost = fees + spreads + impact + BUFFER
+    return {
+        k: format(v, ".10f")
+        for k, v in zip(
+            COST_FIELDS, (gain, cost, gain - cost, fees, spreads, impact, BUFFER), strict=True
+        )
+    }
+
+
+def entry_cost(expected, fee, spread, slip):
+    # 预估新仓整个回合，滑点按相对标记价的单侧偏离超出半价差的部分计。
+    impact = max(IMPACT, slip - spread / 2)
+    return compare(abs(expected), 2 * fee, spread, 2 * impact)
+
+
+def retain(same, direction, probability, expected, fee, spread, slip, weak):
+    # 比较平旧 + 开反向两笔新交易；后续同等退出成本相抵。
+    signed = expected if same == "long" else -expected
+    support = probability if same == "long" else 1 - probability
+    facts = compare(-2 * signed, 2 * fee, spread, 2 * max(IMPACT, slip - spread / 2))
+    if direction == same:
+        return "renew", {**facts, "weakWindows": 0}
+    if support <= Decimal(".48") and signed < 0:
+        return "reverse", facts
+    if weak_hold(support, signed, weak, Decimal(facts["edgeAfterCostBps"])):
+        return "renew", {**facts, "weakWindows": weak + 1}
+    return ("flat" if direction == "flat" else "reverse"), facts
+
+
 @dataclass(frozen=True, slots=True)
 class Policy:
     id: str
@@ -129,6 +173,26 @@ class Policy:
         require(route != TRANSFER or self.allowExtrapolation, "策略未授权外推")
         require(self.validFromMs <= target < self.validUntilMs, "策略尚未生效或已过期")
 
+    def gate(self, p: Prediction, cost):
+        """返回本引擎实际消费的分数、方向与门槛。展示和决策复用同一计算。"""
+        use_score = self.engine == "direction-mean.v1"
+        vote = p.score if use_score else p.probability
+        up = p.up if use_score else p.probability >= Decimal(".5")
+        threshold = self.floorBps + (cost if self.coverCosts else 0)
+        return vote, up, threshold
+
+    def diagnostics(self, p: Prediction, cost):
+        vote, up, threshold = self.gate(p, cost)
+        return {
+            "engine": self.engine,
+            "voteField": "decisionScore" if self.engine == "direction-mean.v1" else "probabilityUp",
+            "vote": str(vote),
+            "directionUp": up,
+            "meanThresholdBps": str(threshold),
+            "meanAfterCostBps": str((p.mean if up else -p.mean) - cost),
+            "coverCosts": self.coverCosts,
+        }
+
     def decide(
         self, prediction: Prediction, portfolio: Portfolio, capability, *, weak_windows=None
     ):
@@ -137,9 +201,7 @@ class Policy:
         self.accepts(capability, p.symbol, p.target)
         require(portfolio.slots <= self.maxPositions, "确认席位超过策略上限")
         held = dict(portfolio.positions).get(p.symbol, 0)
-        threshold = self.floorBps + (portfolio.cost_bps if self.coverCosts else 0)
-        vote = p.score if self.engine == "direction-mean.v1" else p.probability
-        up = p.up if self.engine == "direction-mean.v1" else p.probability >= 0.5
+        vote, up, threshold = self.gate(p, portfolio.cost_bps)
         wanted, reason = 0, "direction_or_cost"
         if (up and vote * 10000 >= self.longProbBps and p.mean > threshold) or (
             not up and vote * 10000 <= self.shortProbBps and p.mean < -threshold

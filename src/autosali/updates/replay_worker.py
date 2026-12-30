@@ -31,15 +31,16 @@ def main():
     row = data.read(MAX_ROW + 1)
     require(len(row) <= MAX_ROW)
     if mode == "batch":
-        import time
+        from autosali.updates.replay_contract import batch_clock
 
         batch = decode(row)
         require(1 <= len(batch["items"]) <= 256)
+        clock = batch_clock(batch["clock"])
         report = {}
         for item in batch["items"]:
             name = item["request"]["primary"]["symbol"]
             require(name not in report)
-            if time.time_ns() // 1000000 >= item["request"]["target_start_ms"]:
+            if clock.now() + clock.anchor.uncertainty >= item["request"]["target_start_ms"]:
                 break
             try:
                 report[name] = issue(
@@ -48,6 +49,7 @@ def main():
                     offer["digest"],
                     prefix_state=item["prefix"],
                     catalog=batch["catalog"],
+                    clock=clock,
                 )
             except (ValueError, ArithmeticError, TypeError, KeyError):
                 report[name] = None

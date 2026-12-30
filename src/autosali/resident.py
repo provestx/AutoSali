@@ -123,7 +123,7 @@ class Observation:
                             "received": received,
                         }
                     )
-            self.latest = {"target": target, "count": len(predictions), "rows": predictions[:256]}
+            self.latest = {"target": target, "count": len(predictions), "rows": predictions}
         if self.done == target:
             status.update(phase="complete", latest=self.latest)
         return status
@@ -205,27 +205,26 @@ class Resident:
                 and re.fullmatch(r"[0-9a-f]{64}", selected["digest"])
             )
         subscribed = selected and cfg.get("followDeployment") is True
+        at = public.server_ms() if subscribed else None
         if not subscribed:
             self.subscribed = None
         elif cfg.get("nextDeployment"):
             try:
-                if renewal.activate(self.home, public.server_ms()):
+                if renewal.activate(self.home, at):
                     cfg = renewal.state(self.home)
                     selected = cfg["deployment"]
             except ERRORS:
                 cfg = renewal.state(self.home)
                 if not cfg.get("nextDeployment"):
                     self.refresh = 0
-        if subscribed and (
-            not cfg.get("nextDeployment") or cfg["nextDeployment"]["until"] <= now_ms()
-        ):
+        if subscribed and renewal.needs_refresh(selected, cfg.get("nextDeployment"), at):
             digest = selected["digest"]
             if (self.subscribed != digest or self.refresh < time.monotonic()) and not (
                 getattr(self, "updater", None) and self.updater.is_alive()
             ):
                 self.subscribed = digest
                 self.refresh = time.monotonic() + (
-                    900 if selected["until"] - now_ms() < 86400000 else 21600
+                    900 if selected["until"] - at < 86400000 else 21600
                 )
                 self.updater = Thread(
                     target=self._update, args=(selected,), daemon=True, name="autosali-model-check"

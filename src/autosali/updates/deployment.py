@@ -3,7 +3,7 @@
 import json
 import re
 import time
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 
 from autosali.local import private
 
@@ -51,11 +51,29 @@ class Deployment:
             OPEN if self.info["openUniverse"] else LIST,
         )
 
-    def batch(self, items, catalog):
+    def batch(self, items, catalog, *, clock):
+        from autosali.okx.demo_clock import ExchangeTime
+
+        require(isinstance(clock, ExchangeTime), "未取得有效交易所校时锚点")
+        clock = clock.snapshot()
+        current = clock.now()
+        margin = clock.anchor.uncertainty
+        target = items[0]["request"]["target_start_ms"]
+        require(target - 5000 <= current < target, "不在实际签发窗口内")
+        # 只等到真实时钟的不确定区间完全进入签发窗，绝不改写开始时刻。
+        delay = target - 5000 + margin - current
+        if delay > 0:
+            time.sleep(delay / 1000)
+        require(clock.now() - margin >= target - 5000, "尚未进入可信签发窗口")
         row = json.dumps(
-            {"items": items, "catalog": catalog}, allow_nan=False, separators=(",", ":")
+            {"items": items, "catalog": catalog, "clock": asdict(clock.anchor)},
+            allow_nan=False,
+            separators=(",", ":"),
         ).encode()
-        return isolated(self.raw, self.offer, row, mode="batch")
+        # 每批共用目标截止，预留核验与两次真实落账时间，超时绝不执行。
+        budget = (target - clock.now() - margin - 150) / 1000
+        require(budget > 0, "签发剩余时间不足，已停止本格推理")
+        return isolated(self.raw, self.offer, row, mode="batch", timeout=budget)
 
     @property
     def digest(self):

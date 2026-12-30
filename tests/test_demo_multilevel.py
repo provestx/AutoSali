@@ -95,6 +95,9 @@ def test_3m_directional_ladder_ioc_and_budget(
         assert order.ioc and not order.reduce_only and order.leverage == 2
         assert order.quantity == D(qty) and order.filled == 0
         assert D(sizing["targetQty"]) == D(target) and D(sizing["plannedQty"]) == D(qty)
+        if qty == "3.51":
+            assert D(sizing["entrySlipBps"]) > D(5)
+            assert D(sizing["entryVwap"]) > D("100.05")
         caps = sizing["sizeCaps"]
         assert set(caps) == {
             "depth",
@@ -266,3 +269,14 @@ def test_multiple_level_partial_ioc_keeps_only_fill_and_does_not_retry(
         assert len(venues.posts) == 2 and not venues.positions
         exit_order = venues.posts[-1][1]
         assert exit_order["reduceOnly"] and exit_order["side"] == "sell" and exit_order["sz"] == "1"
+
+
+def test_weighted_depth():
+    from autosali.demo_experiment_risk import _weighted_price
+
+    levels = [(D("100.01"), D(1)), (D("100.06"), D(99))]
+    assert _weighted_price(levels, D(1)) == D("100.01")
+    assert _weighted_price(levels, D(2)) == D("100.035")
+    assert (_weighted_price(levels, D(100)) - 100) * 100 == D("5.95")
+    with pytest.raises(Rejected, match="深度不足"):
+        _weighted_price(levels, D(101))

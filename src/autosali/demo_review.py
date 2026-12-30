@@ -8,7 +8,11 @@ from . import demo_three as three
 from . import demo_three_strategy as strategy
 from .okx.demo import DemoError
 from .okx.wire import number
-from .strategies.intent import weak_hold
+from .strategies import intent as policy
+from .strategies.intent import IMPACT, compare, retain
+
+COST_FIELDS = policy.COST_FIELDS
+entry_cost = policy.entry_cost
 
 MAX_EXTENSIONS = 9
 GRACE = 30_000
@@ -47,18 +51,6 @@ REASONS = {
 }
 
 
-# 换仓只比较同一预测窗口的未来现金流。已付开仓手续费只进账本。
-BUFFER = Decimal(2)
-IMPACT = Decimal(1)
-COST_FIELDS = (
-    "edgeBps",
-    "switchCostBps",
-    "edgeAfterCostBps",
-    "futureFeeBps",
-    "spreadCostBps",
-    "impactCostBps",
-    "bufferBps",
-)
 WEAK = "短暂转弱，换向增益不足，保留原保护并缓冲一窗。"
 KEEP = "同向信号仍合格，保持原仓和保护，不加仓。"
 SKIP = "预测收益未覆盖双边手续费、价差、滑点和缓冲，不开仓。"
@@ -169,36 +161,6 @@ def trial_gate(state, capacity, symbol, target, covered):
         if not covered:
             return WAIT_COST
     return None
-
-
-def compare(gain, fees, spreads, impact):
-    cost = fees + spreads + impact + BUFFER
-    return {
-        k: format(v, ".10f")
-        for k, v in zip(
-            COST_FIELDS, (gain, cost, gain - cost, fees, spreads, impact, BUFFER), strict=True
-        )
-    }
-
-
-def entry_cost(expected, fee, spread, slip):
-    # 预估新仓整个回合，滑点按相对标记价的单侧偏离超出半价差的部分计。
-    impact = max(IMPACT, slip - spread / 2)
-    return compare(abs(expected), 2 * fee, spread, 2 * impact)
-
-
-def retain(same, direction, probability, expected, fee, spread, slip, weak):
-    # 比较平旧 + 开反向两笔新交易；后续同等退出成本相抵。
-    signed = expected if same == "long" else -expected
-    support = probability if same == "long" else 1 - probability
-    facts = compare(-2 * signed, 2 * fee, spread, 2 * max(IMPACT, slip - spread / 2))
-    if direction == same:
-        return "renew", {**facts, "weakWindows": 0}
-    if support <= Decimal(".48") and signed < 0:
-        return "reverse", facts
-    if weak_hold(support, signed, weak, Decimal(facts["edgeAfterCostBps"])):
-        return "renew", {**facts, "weakWindows": weak + 1}
-    return ("flat" if direction == "flat" else "reverse"), facts
 
 
 def explain(code, facts):

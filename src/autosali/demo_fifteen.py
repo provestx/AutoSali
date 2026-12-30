@@ -1,6 +1,7 @@
 """部署通道适配器。模型只读行情，策略只读预测与组合，宿主独占登记、核对和授权。"""
 
 import time
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import asdict
 from decimal import Decimal
 from itertools import batched
@@ -15,6 +16,7 @@ from .demo_experiment_risk import TARGETS
 from .demo_session_orders import QUOTE_MS
 from .demo_target_market import Market, market_rows
 from .okx.demo import DemoError
+from .okx.demo_clock import ExchangeTime
 from .settings import Rejected
 from .strategies.intent import Policy
 from .updates.payload import require, sha
@@ -82,6 +84,41 @@ def label(features, prior):
     }
 
 
+def _missing(prior, reason):
+    return {
+        "kind": "risk",
+        "instId": prior["instId"],
+        "decisionId": prior["decisionId"],
+        "targetStart": prior["targetStart"],
+        "targetEnd": prior["targetEnd"],
+        "labelMissing": True,
+        "reason": reason,
+    }
+
+
+def finish_labels(session):
+    """收尾只收割已完成的公开读取，逐币解释尚未到期和未完成项。绝不等网络。"""
+    due = session._state.get("fifteenDue", [])
+    if not due:
+        return
+    run = getattr(session, "_fifteen", None)
+    tasks = run.label_tasks if run else {}
+    at = session.timeline_ms()
+    events = []
+    for prior in due:
+        task = tasks.get(prior["decisionId"])
+        if task and task.done() and not task.cancelled():
+            try:
+                events.append(task.result())
+                continue
+            except (*LOCAL, RuntimeError):
+                pass
+        reason = "收尾时标签尚未到期" if at < prior["targetEnd"] else "收尾时公开标签未核实"
+        events.append(_missing(prior, reason))
+    session._save(*events, fifteenDue=[])
+    session._view["fifteenDueCount"] = 0
+
+
 def audit(p, generated, reference, receipt):
     return {
         "kind": "forecast",
@@ -118,9 +155,34 @@ def audit(p, generated, reference, receipt):
     }
 
 
+def _exchange(clock):
+    # 匿名观察和会话分别传入 Reader.server_ms 与 DemoAPI.account_clock。
+    owner = getattr(clock, "__self__", None)
+    source = getattr(owner, "clock", None)
+    if not isinstance(source, ExchangeTime):
+        features = getattr(owner, "features", None)
+        source = getattr(getattr(features, "account_clock", None), "__self__", None)
+    return source if isinstance(source, ExchangeTime) else None
+
+
+def _margin(clock):
+    source = _exchange(clock)
+    return source.anchor.uncertainty if source and source.anchor else 0
+
+
 def issued_batch(deployment, items, catalog, clock, target):
     """本机签发与校准后的交易所时刻可能有毫秒差。不得把实际回读时间写成未来。"""
-    output = deployment.batch(items, catalog)
+    from .updates.deployment import Deployment
+
+    if isinstance(deployment, Deployment):
+        clock()
+        source = _exchange(clock)
+        require(source is not None, "无法取得签发校时锚点")
+        anchor = source.anchor
+        output = deployment.batch(items, catalog, clock=source)
+        require(anchor is source.anchor, "签发期间校时基准发生变化")
+    else:
+        output = deployment.batch(items, catalog)
     initial = received = clock()
     # 单个异常时戳不能拖过同批其他候选的截止点。仍须经过逐币完整校验。
     stamps = [value.get("issued_at_ms") for value in output.values() if isinstance(value, dict)]
@@ -137,7 +199,8 @@ def issued_batch(deployment, items, catalog, clock, target):
             if not (
                 type(stamp) is int
                 and stamp <= initial + 250
-                and initial <= received < target
+                and initial <= received
+                and received + _margin(clock) < target
                 and stamp <= received
             ):
                 continue
@@ -159,6 +222,8 @@ class Run:
         self.registered = {}
         self.display = {}
         self.entered = 0
+        self.checked = set()
+        self.rejected = set()
         self.attempts = set()
         self.reprice = {}
         self.drift = set()
@@ -166,6 +231,9 @@ class Run:
         self.retry_at = 0
         self.quoted = 0
         self.previewed = None
+        self.label_tasks = {}
+        self.labels = None
+        self.issue_order = {}
 
     def record(self, started):
         return {
@@ -186,6 +254,8 @@ class Run:
 
     def close(self):
         self.market.close()
+        if self.labels:
+            self.labels.shutdown(wait=False, cancel_futures=True)
         # 非阻塞暂停可与登记并发，执行开关由适配器立即关停。
 
     def preflight(self, row, at, occupied):
@@ -273,12 +343,16 @@ class Run:
         return "renew", {}, row
 
     def _publish(self, session, account, target):
+        from .updates.deployment import Deployment
+
         api = session._binding.api
         market = self.market
         self.round = Round(self.snapshot, target, market.candidates)
         self.registered = {}
         self.display = {}
         self.frozen_specs = market.previous.copy()
+        self.checked = set()
+        self.rejected = set()
         self.attempts = set()
         self.reprice = {}
         self.drift = set()
@@ -287,27 +361,53 @@ class Run:
         ready = {
             name: item
             for name, item in market.ready.copy().items()
-            if name in market.candidates and target - MINUTE <= market.candidates[name][2] < target
+            if name in market.candidates
+            and name not in market.failed
+            and target - MINUTE <= market.candidates[name][2] < target
         }
-        order = sorted(ready, key=lambda name: (name not in account.positions, name))
-        for group in batched(order, 192):
-            if api.account_clock() >= target:
-                break
-            batch = [ready[k] for k in group]
-            for p, received in issued_batch(
-                self.deployment, batch, market.catalog, api.account_clock, target
-            ):
-                price = ready[p.symbol]["request"]["primary"]["bars"][-1]["close"]
-                point = audit(p, received, price, market.catalog["digest"])
-                rows[p.symbol] = (point, p)
-            for name in group:
-                if name not in rows:
-                    market.failed[name] = "本币输出、时钟或身份核验失败"
+        for name in market.ready.keys() - ready.keys():
+            market.failed.setdefault(name, "本格模拟报价已过期或无法核实")
+        start = time.monotonic()
+        order = sorted(
+            ready, key=lambda n: (n not in account.positions, self.issue_order.get(n, 0), n)
+        )
+        groups = list(batched(order, 192))
+
+        def evaluate(group):
+            try:
+                if api.account_clock() + _margin(api.account_clock) >= target:
+                    return [], "本批到达时签发窗口已结束"
+                batch = [ready[k] for k in group]
+                return list(
+                    issued_batch(self.deployment, batch, market.catalog, api.account_clock, target)
+                ), "本币输出、时钟或身份核验失败"
+            except LOCAL as exc:
+                if isinstance(exc, Rejected) and type(self.deployment) is Deployment:
+                    return [], str(exc)
+                return [], "本批预测未通过核验"
+
+        # 至多两个隔离进程，各自受同一真实截止约束。始终按原仓在先顺序收集。
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            for group, (results, reason) in zip(groups, workers.map(evaluate, groups), strict=True):
+                for p, received in results:
+                    price = ready[p.symbol]["request"]["primary"]["bars"][-1]["close"]
+                    point = audit(p, received, price, market.catalog["digest"])
+                    rows[p.symbol] = (point, p)
+                    self.issue_order[p.symbol] = target
+                for name in group:
+                    if name not in rows:
+                        market.failed[name] = reason
+        issued = time.monotonic()
         views = session._view
         views.update(
             fifteenOutcome={
                 "target": target,
                 "predicted": len(rows),
+                "batches": len(groups),
+                "issueMs": int((issued - start) * 1000),
+                "commitMs": 0,
+                "registered": 0,
+                "late": False,
                 "entered": 0,
                 "signal": 0,
                 "tail": 0,
@@ -317,6 +417,7 @@ class Run:
                 "price": 0,
                 "rejected": 0,
             },
+            fifteenQueue=0,
             fifteenReady=len(ready),
             fifteenPredicted=len(rows),
             fifteenSkipped=market.total - len(rows),
@@ -339,9 +440,13 @@ class Run:
         session._save(
             *(point for point, _ in rows.values()), fifteenDue=[*due, *labels], fifteenLast=target
         )
+        session._view["fifteenDueCount"] = len(due) + len(labels)
         committed = api.account_clock()
         views = session._view
-        if committed >= target:
+        outcome = views["fifteenOutcome"]
+        outcome["commitMs"] = int((time.monotonic() - issued) * 1000)
+        if committed + _margin(api.account_clock) >= target:
+            outcome.update(late=True, unverified=len(rows))
             views["experimentStatus"] = "预测落账迟到，整格禁止新增。"
             return
         positions = {}
@@ -350,6 +455,7 @@ class Run:
             size = max(1, int(abs(pos.net) * face * pos.mark * 10000 / account.balance.equity))
             positions[name] = size if pos.net > 0 else -size
         records = []
+        staged = {}
         for name, (point, p) in rows.items():
             cost = Decimal(self.rule.comparisonBps) + market.candidates[name][1]
             try:
@@ -368,13 +474,13 @@ class Run:
                 "forecastKeySha256": sha(f"{p.model}/{p.symbol}/{p.target}/{p.horizon}".encode()),
                 "side": intent.side,
                 "reviewAt": intent.review_at,
+                "signalCheck": self.rule.diagnostics(p, cost),
                 "costCovered": abs(p.mean) > cost,
                 "estimatedCostBps": str(cost),
                 "intent": asdict(intent),
             }
             records.append({**row, "predictionKind": "strategy_intent"})
-            self.registered[name] = row
-        self.display = self.registered.copy()
+            staged[name] = row
         outcome = views["fifteenOutcome"]
         outcome["unverified"] = len(rows) - len(records)
         for record in records:
@@ -386,13 +492,26 @@ class Run:
             else:
                 key = "other"
             outcome[key] += 1
+        for direction in ("long", "short"):
+            side = [row for row in records if row["side"] == direction]
+            outcome[direction + "Count"] = len(side)
+            outcome[direction + "Transfer"] = sum(row["mode"] != "native" for row in side)
+        outcome["coveredSignals"] = sum(
+            Decimal(row["signalCheck"]["meanAfterCostBps"]) > 0 for row in records
+        )
+        outcome["standby"] = sum(row["intent"]["reason"] == "requires_vacancy" for row in records)
         if records:
             session._save(*records)
             views = session._view
-            if api.account_clock() >= target:
-                self.registered = {}
+            outcome["commitMs"] = int((time.monotonic() - issued) * 1000)
+            if api.account_clock() + _margin(api.account_clock) >= target:
+                self.round.decisions.clear()
+                outcome.update(late=True)
                 views["experimentStatus"] = "意图落账迟到，本格仅处理退出。"
                 return
+            self.registered = staged
+            self.display = staged.copy()
+            outcome["registered"] = len(staged)
             names = self.round.ranked() or sorted(self.registered)
             views.update(
                 fifteenPoint=self.registered[names[0]], fifteenQueue=len(self.round.ranked())
@@ -401,7 +520,7 @@ class Run:
 
     def _entries(self, session, account, now):
         r = self.round
-        if not r or not r.target <= now < r.target + MINUTE:
+        if not r or not self.registered or not r.target <= now < r.target + MINUTE:
             session._view["fifteenQueue"] = 0
             return
         book = session._state.get("book", {})
@@ -473,6 +592,24 @@ class Run:
                     "reason": reason,
                     "costSkipped": reason in review.COST_SKIPS,
                     **{
+                        key: value
+                        for key, value in api.sizing.items()
+                        if key
+                        in {
+                            "entryVwap",
+                            "entryQuoteAt",
+                            "entryImpactBps",
+                            "entryDriftBps",
+                            "entrySlipBps",
+                            "entrySpreadBps",
+                            "entryFeeBps",
+                            "targetQty",
+                            "plannedQty",
+                            "sizeReason",
+                            "sizeCaps",
+                        }
+                    },
+                    **{
                         k: entry[k]
                         for k in ("entryCheck", *review.COST_FIELDS, *review.REENTRY_FIELDS)
                         if k in entry
@@ -481,36 +618,77 @@ class Run:
             )
             outcome = session._view.get("fifteenOutcome")
             if outcome and outcome["target"] == r.target:
-                outcome["checked"] += 1
+                self.checked.add(row["decisionId"])
+                outcome["checked"] = len(self.checked)
                 outcome["price"] = len(self.drift)
                 outcome["rechecking"] = len(set(self.reprice) - self.attempts)
-                if not entry.get("priority"):
-                    outcome["rejected"] += 1
+                if not entry.get("priority") and name in self.attempts:
+                    self.rejected.add(row["decisionId"])
+                outcome["rejected"] = len(self.rejected)
                 outcome["lastSymbol"] = name
             session._view["experimentStatus"] = reason
             session._view["fifteenQueue"] = len([s for s in waiting if s not in self.attempts])
             return
 
     def _label(self, session, at):
+        # 任务只接触匿名行情。队列与结果由会话线程同事务写入，不把账本交给线程。
         due = session._state.get("fifteenDue", [])
-        if not due or at < due[0]["targetEnd"] or session._state.get("pending"):
+        session._view["fifteenDueCount"] = len(due)
+        if not due or self.market.stop.is_set():
             return
-        try:
-            event = label(session._binding.api.features, due[0])
-        except LOCAL:
-            if at >= due[0]["targetEnd"] + 120000:
-                session._save(
-                    {
-                        "kind": "risk",
-                        "instId": due[0]["instId"],
-                        "reason": "标签缺失",
-                        "decisionId": due[0]["decisionId"],
-                    },
-                    fifteenDue=due[1:],
+        tasks = self.label_tasks
+        features = session._binding.api.features
+        # 每轮最多预取八条。临近末段不再排队，优先让出原仓冻结和签发预算。
+        if at < self.next - MINUTE:
+            for prior in due:
+                if len(tasks) >= 8 or self.market.stop.is_set():
+                    break
+                key = prior["decisionId"]
+                if key in tasks or at < max(prior["targetEnd"], prior.get("retryAt", 0)):
+                    continue
+                if self.labels is None:
+                    self.labels = ThreadPoolExecutor(
+                        max_workers=1, thread_name_prefix="public-label"
+                    )
+                try:
+                    tasks[key] = self.labels.submit(label, features, prior)
+                except RuntimeError:
+                    break  # 暂停与本轮调度相交，未完任务保留在原检查点
+        if not tasks:
+            return
+        # 只在无未决委托且空闲时让出一次调度片，永不等待网络或收尾。
+        if not session._state.get("pending") and at < self.next - MINUTE:
+            wait(tuple(tasks.values()), timeout=0.01, return_when=FIRST_COMPLETED)
+        events, keep, retried = [], [], []
+        for prior in due:
+            key = prior["decisionId"]
+            task = tasks.get(key)
+            if task is None or not task.done():
+                keep.append(prior)
+                continue
+            tasks.pop(key)
+            if task.cancelled():
+                keep.append(prior)
+                continue
+            try:
+                event = task.result()
+            except (*LOCAL, RuntimeError) as exc:
+                attempts = prior.get("attempts", 0) + 1
+                if attempts >= 4 and at >= prior["targetEnd"] + 120000:
+                    events.append(_missing(prior, "公开标签多次缺失或未确认"))
+                    continue
+                delay = (
+                    30000
+                    if getattr(exc, "kind", "") == "rate_limit"
+                    else min(60000, 5000 * 2 ** min(attempts, 4))
                 )
-        else:
-            session._save(event, fifteenDue=due[1:])
-            session._view["fifteenLabel"] = event
+                retried.append(dict(prior, attempts=attempts, retryAt=at + delay))
+            else:
+                events.append(event)
+                session._view["fifteenLabel"] = event
+        if events or retried:
+            session._save(*events, fifteenDue=keep + retried)
+            session._view["fifteenDueCount"] = len(keep) + len(retried)
 
     def _scan(self, session, t, at):
         """首轮立即查清单。冻结后和跨日空档只预览，新目标必须重新取得有效清单。"""
@@ -520,13 +698,18 @@ class Run:
             return
         api = session._binding.api
         view = session._view
-        try:
-            _, universe, excluded, prices = api.three_market()
-            if not session._active.is_set() or session._closing.is_set():
-                return
+        if view.get("fifteenTarget") != t:
+            view.pop("fifteenPoint", None)
+            view.pop("fifteenScannedAt", None)
             view.update(
-                fifteenScanned=len(universe) + excluded,
-                fifteenScannedAt=at,
+                fifteenTarget=t,
+                fifteenScanned=0,
+                fifteenPagesRemaining=0,
+                fifteenBudgetMs=max(0, t - at - 10000),
+                fifteenCacheHits=0,
+                fifteenRefetched=0,
+                fifteenCacheInvalid=0,
+                fifteenFetched=0,
                 fifteenEligible=0,
                 fifteenReady=0,
                 fifteenLoaded=0,
@@ -541,7 +724,13 @@ class Run:
                 fifteenPreview=True,
                 warmingFifteen=False,
             )
-            if not t - STEP <= at < t - 10000 or api.account_clock() >= t - 10000:
+        try:
+            _, universe, excluded, prices = api.three_market()
+            if not session._active.is_set() or session._closing.is_set():
+                return
+            received = api.account_clock()
+            view.update(fifteenScanned=len(universe) + excluded, fifteenScannedAt=received)
+            if not t - STEP <= at < t - 10000 or received >= t - 10000:
                 self.previewed = t
                 view["experimentStatus"] = (
                     "已扫描市场，当前不在有效采集期。下一可用窗口将重新核对清单。"
@@ -581,7 +770,16 @@ class Run:
             # 预热未轮到或尚未补满，区别于已确认的缺数。迟到仍不参与本格。
             deferred = names - warm - failed
             failed |= names - ready - deferred
+        pages = market.pages.copy()
         view.update(
+            fifteenTarget=t,
+            fifteenBudgetMs=max(0, t - 10000 - at),
+            fifteenPagesRemaining=sum(market.missing_pages(name) for name in names - failed - ready)
+            + (market.references_left if names - failed - ready else 0),
+            fifteenCacheHits=sum(p.hits for p in pages.values()),
+            fifteenRefetched=sum(p.refetched for p in pages.values()),
+            fifteenCacheInvalid=sum(p.invalid for p in pages.values()),
+            fifteenFetched=sum(p.downloaded for p in pages.values()),
             fifteenLoaded=len(loaded),
             fifteenWarm=len(warm),
             fifteenReused=len(market.reused.copy() & loaded),
@@ -592,7 +790,9 @@ class Run:
         )
         decisions = self.display if self.round and self.round.target == t else {}
         results = []
-        for name in sorted(names, key=lambda s: (s not in decisions, s not in ready, s))[:256]:
+        for name in sorted(
+            names, key=lambda s: (s not in market.held, s not in decisions, s not in ready, s)
+        ):
             phase = (
                 "ready"
                 if name in ready
@@ -603,8 +803,13 @@ class Run:
                 else "queued"
             )
             item = {"instId": name, "phase": phase}
+            if name in market.first_ready:
+                item["firstReadyAt"] = market.first_ready[name]
+            if name in failed:
+                item["reason"] = market.failed.get(name, "参考行情或本格末段尚未核实")
             if name in deferred:
                 item["deferred"] = True
+                item["reason"] = "截至冻结点仍未补齐当月历史"
             elif name in warm and phase == "loading":
                 item["warm"] = True
             if name in decisions:
@@ -612,8 +817,29 @@ class Run:
                 item.update(
                     side=row["side"],
                     action=row["intent"]["action"],
-                    probabilityUp=row["probabilityUp"],
-                    expectedReturnBps=row["expectedReturnBps"],
+                    intentReason=row["intent"]["reason"],
+                    reason={
+                        "accepted": "策略条件通过，仍须核实执行条件",
+                        "requires_vacancy": "候补待空席",
+                        "direction_or_cost": "方向或比较收益未达标",
+                        "tail_risk": "不利尾部超过限制",
+                    }.get(row["intent"]["reason"], "按原策略复评"),
+                    **{
+                        k: row[k]
+                        for k in (
+                            "probabilityUp",
+                            "expectedReturnBps",
+                            "mode",
+                            "decisionUp",
+                            "decisionScore",
+                            "q05Bps",
+                            "q50Bps",
+                            "q95Bps",
+                            "estimatedCostBps",
+                            "decisionId",
+                        )
+                        if k in row
+                    },
                 )
             results.append(item)
         view["fifteenRows"] = results
@@ -627,9 +853,7 @@ class Run:
         view["nextFifteenAt"] = t
         if self.round and at >= self.round.target:
             self._entries(session, account, at)
-            if at < self.round.target + MINUTE and (
-                self.round.decisions or session._state.get("pending")
-            ):
+            if at < self.round.target + MINUTE and (self.display or session._state.get("pending")):
                 self._label(session, at)
                 return
         if at < t - 15000:
@@ -651,8 +875,11 @@ class Run:
                 view["experimentStatus"] = "行情成本更新失败，过期报价不得入选。"
             else:
                 self.quoted = t
-                self.market.candidates = {s: fresh[s] for s in self.market.candidates if s in fresh}
-                view["fifteenEligible"] = len(self.market.candidates)
+                for name in self.market.candidates:
+                    if name in fresh:
+                        self.market.candidates[name] = fresh[name]
+                    else:
+                        self.market.failed[name] = "本格模拟报价无法核实，已跳过该币"
         self._progress(view, t, at)
         if (
             at < t - 5000
@@ -665,6 +892,8 @@ class Run:
             self._progress(session._view, t, at)
         except LOCAL:
             self.registered = {}
+            if self.round and self.round.target == t:
+                self.round.decisions.clear()
             session._view["experimentStatus"] = "本格推理、市场时钟或账户快照核验失败，保留退出。"
 
 

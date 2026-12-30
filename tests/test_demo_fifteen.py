@@ -677,3 +677,62 @@ def test_direction_counts_exclude_labels_repeated_and_skipped_intent():
     ):
         results.record(event)
     assert results.counts["predictedLong"] == results.counts["predictedShort"] == 1
+
+
+def test_distinct_direction_score_probability_and_cost_evidence():
+    f = Frozen()
+    p = m.forecast(f, item(), f.predict({"target_start_ms": T}), "c" * 64, T - 4000)
+    p = replace(p, probability=D("0.42"), score=D("0.6"), up=True, mean=D("0.5"))
+    rule = replace(f.policy, engine="direction-mean.v1", coverCosts=False)
+    check = rule.diagnostics(p, D(12))
+    assert check["voteField"] == "decisionScore" and check["meanAfterCostBps"] == "-11.5"
+    rule = replace(rule, engine="probability-mean.v1", coverCosts=True)
+    check = rule.diagnostics(p, D(12))
+    assert check["voteField"] == "probabilityUp" and not check["directionUp"]
+    assert D(check["meanThresholdBps"]) == rule.floorBps + 12
+
+
+@pytest.mark.postgres
+def test_fifteen_missing_entry_and_partial_exit(pg_db, clock, venues, tmp_path, monkeypatch):
+    """同场 900 秒组合先丢开仓回执和保护，再遇减仓部分成交，按真实会话入口收尾。"""
+    rule = replace(
+        Frozen.policy,
+        engine="probability-mean.v1",
+        targetBps=2500,
+        longProbBps=5500,
+        shortProbBps=4500,
+    )
+    f = prepare_policy(monkeypatch, venues, clock, tmp_path, rule)
+    with closing(DemoSession(pg_db[0], KEYS, home=tmp_path)) as s:
+        s.connect()
+        s.fifteen_minute(Event(), f.digest, policy_digest=rule.digest, seats=1, mode=m.DYNAMIC)
+        view = submit_window(s, clock, 0, 1)
+        assert view["pending"] and view["fifteenUntil"] == f.capability.until
+        key, order = next(iter(venues.orders.items()))
+        original = venues.data["trade/order"]
+        venues.data["trade/order"] = lambda r: (
+            response([], code="51603") if r.url.params.get("clOrdId") == key else original(r)
+        )
+        venues.data["trade/orders-history"] = []
+        venues.protection.clear()
+        position = venues.positions[BTC].copy()
+        clock[0] += 1300
+        assert s.tick()["protectionAlerts"][BTC] and len(venues.posts) == 1
+        venues.data["trade/orders-history"] = [dict(order, cTime=str(clock[0] - 1300))]
+        clock[0] += 1300
+        s.tick()
+        assert len(venues.posts) == 2 and venues.posts[-1][1]["reduceOnly"]
+        first = venues.orders[venues.posts[-1][1]["clOrdId"]]
+        half = str(D(first["sz"]) / 2)
+        first.update(state="canceled", accFillSz=half)
+        venues.executions[first["ordId"]].update(fillSz=half)
+        venues.positions[BTC] = dict(position, pos=half)
+        clock[0] += 1300
+        s.finish(immediate=True)
+        assert len(venues.posts) == 3
+        body = venues.posts[-1][1]
+        assert body["reduceOnly"] and D(body["sz"]) == D(half)
+        assert len({p[1]["clOrdId"] for p in venues.posts}) == 3
+        clock[0] += 1300
+        assert s.tick()["state"] == "ended"
+        assert not s._state["fifteenDue"] and not venues.positions

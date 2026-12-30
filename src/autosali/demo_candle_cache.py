@@ -15,7 +15,10 @@ INVALID = (ValueError, OSError, TypeError, ArithmeticError, KeyError, RecursionE
 class Pages:
     """不保存模型状态、会话或信号。每次重载重新走行情校验并按原顺序计算指标。"""
 
-    def __init__(self, home, symbol, month, specs):
+    def __init__(self, home, symbol, month, specs, listed=None):
+        self.listed = listed
+        self.hits = self.invalid = self.refetched = self.downloaded = 0
+        self.damaged = set()
         self.folder = None
         self.tail = None
         if home is None:
@@ -25,7 +28,7 @@ class Pages:
         try:
             self.folder = private(private(home / "public-1m-v1") / check_symbol(symbol))
             self.key = json.dumps(
-                [ORIGIN, Endpoint.CANDLES.value, "1m", symbol, month, specs], sort_keys=True
+                [ORIGIN, Endpoint.CANDLES.value, "1m", symbol, month, specs, listed], sort_keys=True
             ).encode()
         except INVALID:
             self.folder = None
@@ -50,11 +53,21 @@ class Pages:
                 bars.extend(validate(rows, cursor, len(rows), received))
             if len(bars) < PAGE:
                 self.tail = (cursor, chunks)
+            self.hits += 1
             return bars
+        except FileNotFoundError:
+            return []
         except INVALID:
+            if slot not in self.damaged:
+                self.damaged.add(slot)
+                self.invalid += 1
             return []
 
     def append(self, slot, start, cursor, received, rows):
+        self.downloaded += 1
+        if slot in self.damaged:
+            self.damaged.remove(slot)
+            self.refetched += 1
         if self.folder is None:
             return
         from .updates.manager import atomic
