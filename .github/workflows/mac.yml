@@ -7,7 +7,7 @@ permissions:
 jobs:
   mac:
     if: github.repository == 'provestx/AutoSali' && github.actor == 'provestx'
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 45
     steps:
       - name: 使用 0.6.7 原版更新器从线上安装 0.6.8 并核对备份、完整包和签名
