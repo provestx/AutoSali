@@ -74,7 +74,7 @@ def export_day(conn, start, cursor, now, validate, session_pattern):
             not isinstance(sid, str)
             or not session_pattern.fullmatch(sid)
             or row.get("environment", "demo") != "demo"
-            or row.get("mode", "demo") not in ("demo", "okx_demo")
+            or (kind != "forecast" and row.get("mode", "demo") not in ("demo", "okx_demo"))
             or row.get("x-simulated-trading", "1") != "1"
             or row.get("dataSource") == "fixture"
             or not (
@@ -82,6 +82,7 @@ def export_day(conn, start, cursor, now, validate, session_pattern):
                     source == "local"
                     and kind in ("decision", "order", "risk", "error", "session", "protection")
                 )
+                or (source == "local" and research.forecast_origin(row))
                 or (source == "okx_demo" and kind in ("account", "order", "fill", "protection"))
             )
         ):

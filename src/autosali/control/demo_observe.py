@@ -160,11 +160,12 @@ def _forecast_facts(row, add):
     if type(row.get("decisionUp")) is bool:
         add("模型方向", "判涨" if row["decisionUp"] else "判非涨")
     if row.get("probabilityUp") is not None:
-        probability = number(row["probabilityUp"])
-        if probability > 1:
+        probability = research.forecast_decimal(row, "probabilityUp")
+        if not 0 <= probability <= 1:
             raise Rejected("概率记录异常")
         add("上涨概率", f"{probability:.2%}")
-    add("预期收益（基点）", research.amount(row, "expectedReturnBps"))
+    if row.get("expectedReturnBps") is not None:
+        add("预期收益（基点）", format(research.forecast_decimal(row, "expectedReturnBps"), "f"))
     for field, name in (("q05Bps", "5%"), ("q50Bps", "50%"), ("q95Bps", "95%")):
         if value := _finite_bps(row.get(field)):
             add(name + " 分位（基点）", value)
@@ -377,7 +378,8 @@ def _event(key, at, row):
             "requires_vacancy": "等待空席和原仓退出回执",
         }.get(intent.get("reason"), "详见同笔决策的执行复核")
         _forecast_facts(row, add)
-        add("估算成本（基点）", research.amount(row, "estimatedCostBps"))
+        if row.get("estimatedCostBps") is not None:
+            add("估算成本（基点）", format(research.forecast_decimal(row, "estimatedCostBps"), "f"))
         signal = row.get("signalCheck")
         if isinstance(signal, dict):
             basis = {"direction-mean.v1": "模型方向分", "probability-mean.v1": "上涨概率"}.get(
@@ -522,6 +524,23 @@ def _event(key, at, row):
             value = pos.get("currentNet")
             label = f"{Decimal(value):+.6f} USDT" if value else "待核实"
             add(pos["symbol"], f"净持仓 {pos['net']} 张 · 当前仓净盈亏 {label}")
+    elif kind == "risk" and (row.get("slotMissed") or row.get("quoteMissing")):
+        title = "未能按时预测" if row.get("slotMissed") else "报价缺失，跳过意图"
+        for metric, name in (
+            ("marketCount", "候选数"),
+            ("frozenCount", "冻结数"),
+            ("quotedCount", "报价合格数"),
+            ("quoteAttempts", "报价刷新次数"),
+            ("issueLeftMs", "签发剩余毫秒"),
+            ("inferredCount", "推理返回数"),
+            ("issueMs", "签发耗时毫秒"),
+            ("referenceBlocked", "参考行情受阻数"),
+            ("referenceFailures", "参考合约失败数"),
+            ("pageFailures", "目标分钟线失败数"),
+            ("quoteMissing", "缺报价数"),
+        ):
+            if type(row.get(metric)) is int:
+                add(name, str(row[metric]))
     elif kind == "risk" and row.get("reviewCode"):
         from .. import demo_review
 
@@ -745,9 +764,7 @@ def _rows(
     # 受理、累计数量不产生逐笔成交。同一合约成交号重复时只展示首次，跨页规则相同。
     kinds = [kind] if kind else list(KINDS)
     if "risk" in kinds:
-        kinds.extend(("error", "protection"))
-        if through == 2**63 - 1:
-            kinds.append("forecast")
+        kinds.extend(("error", "protection", "forecast"))
     cutoff = 2**63 - 1
     if timeline and before != cutoff:
         cursor = conn.execute(
@@ -839,7 +856,23 @@ def _export(conn, sid, cursor, at):
     # 所有金额、标识与回执先通过界面共用的核对，再按研究白名单投影。
     for item in rows:
         _event(*item)
-    return research.export_page(conn, rows, through, cutoff, more)
+    result = research.export_page(conn, rows, through, cutoff, more)
+    if not cursor:
+        # 单场按 _rows 的成交去重口径冻结总数，额外派生的 24h 标签不占原记录。
+        result["recordedCount"] = conn.execute(
+            """SELECT count(*) FILTER (WHERE first_id >= %s) FROM (
+                   SELECT min(id) AS first_id FROM snapshots
+                   WHERE category='demo_events' AND payload->>'sessionId'=%s
+                     AND id <= %s AND payload->>'kind'='fill'
+                   GROUP BY payload->>'instId',payload->>'tradeId'
+                   UNION ALL
+                   SELECT id FROM snapshots WHERE category='demo_events'
+                     AND payload->>'sessionId'=%s AND id BETWEEN %s AND %s
+                     AND payload->>'kind'<>'fill'
+               ) AS original""",
+            (first, sid, through, sid, first, through),
+        ).fetchone()[0]
+    return result
 
 
 def observe(conn, req: dict, *, clock=None) -> dict:
