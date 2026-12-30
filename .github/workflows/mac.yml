@@ -23,8 +23,8 @@ jobs:
           export HOME="$root/home" CFFIXED_USER_HOME="$root/home" TMPDIR="$root/temp/"
           mkdir -p "$HOME" "$TMPDIR"
           git init -q
-          git fetch -q --no-tags --depth=1 https://github.com/provestx/AutoSali.git ec9ddc3e5902004c149b626b43e304338bc56f79
-          test "$(git rev-parse FETCH_HEAD)" = ec9ddc3e5902004c149b626b43e304338bc56f79
+          git fetch -q --no-tags --depth=1 https://github.com/provestx/AutoSali.git cb3345368872f3c3baa0a5d4147c790c988905a2
+          test "$(git rev-parse FETCH_HEAD)" = cb3345368872f3c3baa0a5d4147c790c988905a2
           git archive FETCH_HEAD macos | tar -xf -
           cd macos
           bash Scripts/build-mac.sh --prepare
@@ -39,7 +39,7 @@ jobs:
         run: |
           set -euo pipefail
           for n in {1..50}; do
-            if git ls-remote --tags https://github.com/provestx/AutoSali.git 'refs/tags/v0.6.9^{}' | grep -q '^ec9ddc3e5902004c149b626b43e304338bc56f79'; then
+            if git ls-remote --tags https://github.com/provestx/AutoSali.git 'refs/tags/v0.6.9^{}' | grep -q '^cb3345368872f3c3baa0a5d4147c790c988905a2'; then
               exit 0
             fi
             sleep 10
@@ -61,9 +61,9 @@ jobs:
           export NSUnbufferedIO=YES PYTHONDONTWRITEBYTECODE=1
           mkdir -p "$HOME" "$TMPDIR" "$root/modules"
           curl -q --fail -sSL --retry 3 --proto '=https' --proto-redir '=https' 'https://raw.githubusercontent.com/provestx/AutoSali/319d47f789a47d287f59a0ba21b2a295ebd5e595/AutoSali-0.6.8.zip' -o AutoSali-0.6.8.zip
-          curl -q --fail -sSL --retry 3 --proto '=https' --proto-redir '=https' 'https://raw.githubusercontent.com/provestx/AutoSali/f89df6aa34ed3b725dbf1be0307417d2fe0bd9f5/AutoSali-0.6.9.zip' -o AutoSali-0.6.9.zip
+          curl -q --fail -sSL --retry 3 --proto '=https' --proto-redir '=https' 'https://raw.githubusercontent.com/provestx/AutoSali/f6644f6821546418d49d0e2e51863b4d9bddc95b/AutoSali-0.6.9.zip' -o AutoSali-0.6.9.zip
           echo '6bacb48ea6bc2004ad50a6c68bf811377e4e2905dda8a5c1c9fb0df4dcb503ca  AutoSali-0.6.8.zip' | shasum -a 256 -c -
-          echo '487898aafe08a02ccec8fceedd24d570181fc460004c316cfe6943a684ad28b3  AutoSali-0.6.9.zip' | shasum -a 256 -c -
+          echo '8d154cfaef34299b26b77274d4ee30893ebda77ff9e7cd46207dd2eaba6e83f4  AutoSali-0.6.9.zip' | shasum -a 256 -c -
           unzip -q AutoSali-0.6.8.zip
           cd AutoSali-0.6.8
           shasum -a 256 -c SHA256SUMS > "$root/baseline.log"
@@ -95,9 +95,9 @@ jobs:
                   let listing = try await run(UpdateRequest(op: "check", channel: .software))
                   guard let item = listing.offer, let info = listing.state,
                         info.software == "0.6.8", item.version == "0.6.9",
-                        item.commit == "ec9ddc3e5902004c149b626b43e304338bc56f79",
-                        item.digest == "487898aafe08a02ccec8fceedd24d570181fc460004c316cfe6943a684ad28b3",
-                        item.bytes == 4486038, item.canInstall(.software, on: info)
+                        item.commit == "cb3345368872f3c3baa0a5d4147c790c988905a2",
+                        item.digest == "8d154cfaef34299b26b77274d4ee30893ebda77ff9e7cd46207dd2eaba6e83f4",
+                        item.bytes == 4486761, item.canInstall(.software, on: info)
                   else { throw ClientError.mismatch }
                   print("线上检查通过", info.software, item.version, info.softwareSummary ?? "")
                   if CommandLine.arguments.contains("--check") { return }
@@ -128,7 +128,7 @@ jobs:
           python3 -IB - <<'PY'
           import hashlib, zipfile, os
           from pathlib import Path
-          for name,commit in (("0.6.8","5d4f3af1a5b039d1787afc59009056b04dc360bd"),("0.6.9","ec9ddc3e5902004c149b626b43e304338bc56f79")):
+          for name,commit in (("0.6.8","5d4f3af1a5b039d1787afc59009056b04dc360bd"),("0.6.9","cb3345368872f3c3baa0a5d4147c790c988905a2")):
               stem="AutoSali-"+name
               root=Path(stem)
               assert root.is_dir() and not root.is_symlink()
