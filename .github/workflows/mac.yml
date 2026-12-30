@@ -1,53 +1,122 @@
-name: AutoSali 0.6.6 · Xcode 交叉构建 arm64
+name: AutoSali 0.6.8 · Apple 芯片正式发行验收
 on:
   push:
-    branches: [ "publish/arm64-066" ]
+    branches: ["publish/arm64-068"]
 permissions:
   contents: read
 jobs:
   mac:
     if: github.repository == 'provestx/AutoSali' && github.actor == 'provestx'
-    runs-on: macos-26-intel
-    timeout-minutes: 60
+    runs-on: macos-15
+    timeout-minutes: 45
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-        with:
-          ref: 3a55928f5d1de28ae4115fcfd7589f8dcfe6a714
-          persist-credentials: false
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
-        with:
-          python-version: '3.12'
-      - name: 0.6.5 构建工具仅指定 arm64 目标，核实架构、签名和版本
-        timeout-minutes: 12
+      - name: 使用 0.6.7 原版更新器从线上安装 0.6.8 并核对备份、完整包和签名
+        shell: bash
+        timeout-minutes: 20
         run: |
           set -euo pipefail
-          xcodebuild -version
-          test "$(git rev-parse HEAD)" = 3a55928f5d1de28ae4115fcfd7589f8dcfe6a714
-          git fetch --no-tags --depth=1 https://github.com/provestx/AutoSali.git 2378c0b732136e59e336adfd18f2dda9ef22e4a5
-          git worktree add --detach "$RUNNER_TEMP/old" 2378c0b732136e59e336adfd18f2dda9ef22e4a5
-          export OLD_APP="$RUNNER_TEMP/old"
-          PYTHONPATH="$OLD_APP/src" python3 - <<'PY'
-          import os
+          umask 077
+          ulimit -c 0
+          test "$(uname -m)" = arm64
+          root="$(mktemp -d /private/tmp/as68.XXXXXXXX)"
+          cd "$root"
+          export HOME="$root/home" CFFIXED_USER_HOME="$root/home" TMPDIR="$root/temp/"
+          export CLANG_MODULE_CACHE_PATH="$root/modules" SWIFTPM_MODULECACHE_OVERRIDE="$root/modules"
+          export AUTOOKX_HOME="$root/state" AUTOSALI_HOME="$root/state" AUTOSALI_ENV=demo
+          export NSUnbufferedIO=YES PYTHONDONTWRITEBYTECODE=1
+          mkdir -p "$HOME" "$TMPDIR" "$root/modules"
+          curl -q --fail -sSL --retry 3 --proto '=https' --proto-redir '=https' 'https://raw.githubusercontent.com/provestx/AutoSali/36c52733cd6fdea5a2e1a4f4e4feba97794f2271/AutoSali-0.6.7.zip' -o AutoSali-0.6.7.zip
+          curl -q --fail -sSL --retry 3 --proto '=https' --proto-redir '=https' 'https://raw.githubusercontent.com/provestx/AutoSali/319d47f789a47d287f59a0ba21b2a295ebd5e595/AutoSali-0.6.8.zip' -o AutoSali-0.6.8.zip
+          echo 'a32e51d69aa54e7bd679613e2f71c63cf18730b8691909be005199f6ba8806b6  AutoSali-0.6.7.zip' | shasum -a 256 -c -
+          echo '6bacb48ea6bc2004ad50a6c68bf811377e4e2905dda8a5c1c9fb0df4dcb503ca  AutoSali-0.6.8.zip' | shasum -a 256 -c -
+          unzip -q AutoSali-0.6.7.zip
+          cd AutoSali-0.6.7
+          shasum -a 256 -c SHA256SUMS > "$root/baseline.log"
+          test "$(cat SOURCE_COMMIT.txt)" = 9bb15f485ffa2b1b69c772e274dffdaf8578c64d
+          /bin/bash scripts/bootstrap.sh prepare
+          .venv/bin/python -IB - <<'PY'
+          from autosali import local
+          from autosali.settings import data_home
           from pathlib import Path
-          from autosali.updates.runtime import verify_build_inputs
-          verify_build_inputs(Path(os.environ["OLD_APP"]), Path.cwd())
+          import os
+          home=local.private(data_home())
+          assert home == Path(os.environ["AUTOSALI_HOME"]) and home.resolve()==home
+          (home/"history-marker").write_text("retained")
+          with local.cluster(home):pass
           PY
-          cd macos
-          # SwiftPM 向 Apple 芯片交叉编译。图标仍由 Xcode 的原生工具生成。
-          swift() {
-            if [[ "$1" == "build" ]]; then
-              shift
-              /usr/bin/xcrun swift build --arch arm64 "$@"
-            else
-              /usr/bin/xcrun swift "$@"
-            fi
+          cat > "$root/ReleaseUpgrade.swift" <<'SWIFT'
+          import Foundation
+          import AutoSaliCore
+
+          @main struct ReleaseUpgrade {
+              static func main() async throws {
+                  let root = URL(fileURLWithPath: CommandLine.arguments[1])
+                  let client = UpdateClient(root: root)
+                  func run(_ req: UpdateRequest) async throws -> UpdateReply {
+                      let reply = try await client.run(req) { print($0) }
+                      guard reply.ok == true else { throw ClientError.rejected(reply.message ?? "更新失败") }
+                      return reply
+                  }
+                  let listing = try await run(UpdateRequest(op: "check", channel: .software))
+                  guard let item = listing.offer, let info = listing.state,
+                        info.software == "0.6.7", item.version == "0.6.8",
+                        item.commit == "5d4f3af1a5b039d1787afc59009056b04dc360bd",
+                        item.digest == "6bacb48ea6bc2004ad50a6c68bf811377e4e2905dda8a5c1c9fb0df4dcb503ca",
+                        item.bytes == 4231398, item.canInstall(.software, on: info)
+                  else { throw ClientError.mismatch }
+                  print("线上检查通过", info.software, item.version, info.softwareSummary ?? "")
+                  if CommandLine.arguments.contains("--check") { return }
+                  var req = UpdateRequest(op: "install", channel: .software)
+                  req.offer = item
+                  req.confirmed = true
+                  let result = try await run(req)
+                  guard result.state?.installed == item.version, result.state?.previousSoftware == "0.6.7",
+                        result.state?.pendingSoftware == true, result.nextStep(after: req) == nil
+                  else { throw ClientError.mismatch }
+                  print("安装完成，保留旧版，未启动交易器", item.commit)
+              }
           }
-          export -f swift
-          /bin/bash "$OLD_APP/macos/Scripts/build-mac.sh" --prepare
-          app=(.build/pack.*/AutoSali.app)
-          xcrun lipo -info "$app/Contents/MacOS/AutoSali"
-          test "$(xcrun lipo -archs "$app/Contents/MacOS/AutoSali")" = arm64
-          codesign --verify --strict --verbose "$app"
-          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")" = 0.6.6
-          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app/Contents/Info.plist")" = 42
+          SWIFT
+          cd macos
+          swift build -c release --target AutoSaliCore
+          bin="$(swift build -c release --show-bin-path)"
+          if [[ -f "$bin/AutoSaliCore.o" ]]; then
+            objects=("$bin/AutoSaliCore.o")
+          else
+            objects=("$bin"/AutoSaliCore.build/*.o)
+          fi
+          swiftc -parse-as-library -O -I "$bin" -I "$bin/Modules" "$root/ReleaseUpgrade.swift" "${objects[@]}" -o "$root/ReleaseUpgrade"
+          cd ..
+          "$root/ReleaseUpgrade" "$PWD"
+          cd "$root"
+          (cd AutoSali-0.6.8 && shasum -a 256 -c SHA256SUMS) > "$root/installed.log"
+          python3 -IB - <<'PY'
+          import hashlib, zipfile, os
+          from pathlib import Path
+          for name,commit in (("0.6.7","9bb15f485ffa2b1b69c772e274dffdaf8578c64d"),("0.6.8","5d4f3af1a5b039d1787afc59009056b04dc360bd")):
+              stem="AutoSali-"+name
+              root=Path(stem)
+              assert root.is_dir() and not root.is_symlink()
+              assert (root/"SOURCE_COMMIT.txt").read_text().strip()==commit
+              with zipfile.ZipFile(stem+".zip") as z:
+                  names=[n for n in z.namelist() if not n.endswith("/")]
+                  assert len(names)==len(set(names))
+                  for n in names:
+                      assert Path(n).resolve().is_relative_to(root.resolve()) and Path(n).read_bytes()==z.read(n),n
+                  print(stem,len(names),"个文件与完整包逐字节一致")
+          home=Path(os.environ["AUTOSALI_HOME"])
+          assert (home/"history-marker").read_text()=="retained"
+          assert any(p.stat().st_size for p in (home/"backups").glob("*.dump"))
+          assert not (home/"pg16/postmaster.pid").exists()
+          print("原目录、数据库备份和历史标记均保留")
+          PY
+          apps=(AutoSali-0.6.8/macos/.build/pack.*/AutoSali.app)
+          test "${#apps[@]}" = 1
+          app="${apps[0]}"
+          codesign --verify --strict --verbose=2 "$app"
+          codesign -dv --verbose=2 "$app" 2>&1 | grep -E 'Identifier=|Signature=|Format='
+          test "$(lipo -archs "$app/Contents/MacOS/AutoSali")" = arm64
+          test "$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")" = 0.6.8
+          test "$(plutil -extract CFBundleVersion raw "$app/Contents/Info.plist")" = 44
           test -s "$app/Contents/Resources/AppIcon.icns"
+          echo 'AutoSali 0.6.8 build 44 arm64 已通过旧版更新器和签名校验'
