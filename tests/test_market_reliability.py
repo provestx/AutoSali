@@ -337,3 +337,94 @@ def test_label_accounting_day_grid_with_one_missing_symbol(monkeypatch, size):
     assert len(session.events) == len({e["decisionId"] for e in session.events}) == 95 * size
     assert sum(e.get("labelMissing", False) for e in session.events) == 95
     run.close()
+
+
+class AdvancingWindow:
+    """加速空闲退避，仍由采集器判断截止和每次派发。"""
+
+    def __init__(self, feed, target):
+        self.feed = feed
+        self.target = target
+        self.stopped = False
+
+    def monotonic(self):
+        return (self.feed.at - self.target + 900000) / 1000
+
+    def wait(self, seconds):
+        if self.feed.at >= self.target - 60000:
+            self.feed.at += int(seconds * 1000)
+        time.sleep(0.001)
+
+    def is_set(self):
+        return self.stopped
+
+    def set(self):
+        self.stopped = True
+
+
+@pytest.mark.parametrize("fault", ["confirmation", "empty", "network", "shared", "target", "grid"])
+def test_last_minute_retries_and_isolation(monkeypatch, fault):
+    import test_candle_preheat as candles
+
+    from autosali.okx.demo import DemoError
+
+    names = [market.BTC, market.ETH, ALT]
+    if fault == "confirmation":
+        names += [f"C{i}-USDT-SWAP" for i in range(3, 44)]
+    monkeypatch.setattr(candles, "NAMES", names)
+    monkeypatch.setattr(features, "INTERVAL", 0)
+    target = candles.T
+    feed = Feed()
+    feed.at = target - 130000
+    m = market.Market()
+    m.stop = AdvancingWindow(feed, target)
+    monkeypatch.setattr(market, "time", m.stop)
+    attempts = []
+
+    def response(symbol, end, count, rows):
+        if end != target - 60000:
+            return
+        elapsed = feed.at - end
+        ref = (symbol, count) in market.REFERENCES.items()
+        if (fault == "shared" and (not ref or symbol != market.ETH)) or (
+            fault in ("grid", "target") and (ref or symbol != ALT)
+        ):
+            return
+        attempts.append((elapsed, symbol, count))
+        if fault == "grid":
+            rows[0][1] = "0.000001"
+            rows[0][8] = "0"
+        elif fault in ("shared", "target") or elapsed < 12000:
+            if fault == "empty":
+                rows.clear()
+            elif fault == "network":
+                raise DemoError("timeout", "匿名行情暂缺")
+            else:
+                rows[0][8] = "0"
+
+    feed.hook = response
+    feed.begin(m, target, names)
+    until(lambda: len(m.warm) == len(names))
+    assert not m.ready
+    feed.at = target - 60000
+    ready = feed.finish(m)
+    assert attempts and max(t for t, _, _ in attempts) < 50000
+    if fault == "shared":
+        assert set(ready) == {market.ETH}
+        assert set(m.reference_failures) == {market.ETH}
+        assert m.reference_blocked == {market.BTC, ALT} == set(m.failed)
+        assert not m.page_failures
+    elif fault in ("grid", "target"):
+        assert set(ready) == {market.BTC, market.ETH}
+        assert set(m.page_failures) == {ALT} == set(m.failed)
+        assert not m.reference_failures and not m.reference_blocked
+        if fault == "grid":
+            assert len(attempts) == 4  # 无效网格不能因带未确认标志而延长重试
+    else:
+        assert set(ready) == set(names)
+        assert not m.failed and not m.reference_failures and not m.page_failures
+        assert all(
+            target - 48000 <= row["prefix"]["ready"] <= target - 10000 for row in ready.values()
+        )
+        for name, count in market.REFERENCES.items():
+            assert len([t for t, n, k in attempts if n == name and k == count]) > 4

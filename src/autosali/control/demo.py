@@ -627,7 +627,16 @@ class DemoController:
                             and self.view["state"] == "running"
                         ):
                             remaining = self.view["nextFifteenAt"] - self.session.timeline_ms()
-                            if -1000 <= remaining < 15000:
+                            if (
+                                5000 < remaining <= 15000
+                                and self.view.get("verified")
+                                and not self.view.get("pending")
+                                and not self.view.get("hasPosition")
+                                and not self.view.get("finishing")
+                            ):
+                                # 已核实空仓时，直接唤醒在真实签发窗内，避免先做另一轮串行账户查询。
+                                delay = (remaining - 4990) / 1000
+                            elif -1000 <= remaining < 15000:
                                 delay = min(delay, max(0.2, (remaining - 6200) / 1000))
                             elif self.view.get("fifteenQueue") and not self.view.get("pending"):
                                 delay = min(delay, 0.55)

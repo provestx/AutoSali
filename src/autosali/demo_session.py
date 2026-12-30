@@ -3208,6 +3208,18 @@ class DemoSession:
         book = self._state.get("book", {})
         if book and self._state.get("bookContract") != exploration.CONTRACT:
             raise Rejected(portfolio.UNVERIFIED)
+        if (
+            not book
+            and self._fifteen
+            and self._active.is_set()
+            and not self._closing.is_set()
+            and not self._state.get("finishing")
+            and not self._state.get("pending")
+            and self._view.get("verified")
+            and not self._review
+            and not self._recovery
+        ):
+            self._fifteen.before_account(self)
         # 每笔按原合约、原编号对账。一个币暂时查不到，其他币仍要检查只减仓条件。
         evidence = {}
         self._proofs.clear()
@@ -3341,6 +3353,7 @@ class DemoSession:
                 self._block("专户存在未认领仓位、挂单或保护单，停止新增。")
             elif self._state.get("fifteen"):
                 if self._fifteen is not None:
+                    self._fifteen.flat_account = account if not book and account.flat() else None
                     self._fifteen.step(self, account)
             else:
                 self._three_step(account)

@@ -9,7 +9,7 @@ from threading import Event, Lock, Thread
 
 import httpx
 
-from .demo_fifteen import issued_batch
+from .demo_fifteen import issue_groups
 from .demo_scan import _catalog, quotes, unambiguous
 from .demo_target_market import Market
 from .okx.demo import clock_error
@@ -62,7 +62,8 @@ class Observation:
         self.model = model
         self.market = Market(home)
         self.begin_guard = Lock()
-        self.done = self.quoted = None
+        self.done = None
+        self.issue_order = {}
         self.latest = None
 
     def step(self, public):
@@ -83,10 +84,7 @@ class Observation:
                 market.begin(public.features, prices, total, target, {}, None, observation=cap)
             if market.target != target:
                 return status
-        if target - 40000 <= at < target - 12000 and self.quoted != target:
-            fresh = quotes(public, public.products)
-            market.candidates = {s: fresh[s] for s in market.candidates if s in fresh}
-            self.quoted = target
+        # 匿名观察没有策略意图。已核实的候选不因交易报价暂缺而丢失模型预测。
         eligible = set(market.candidates)
         ready = market.ready.copy()
         count = len(eligible & ready.keys())
@@ -101,17 +99,14 @@ class Observation:
             self.done = target
             predictions = []
             names = sorted(
-                s
-                for s in eligible & ready.keys()
-                if target - 60000 <= market.candidates[s][2] < target
+                (eligible & ready.keys()) - market.failed.keys(),
+                key=lambda n: (self.issue_order.get(n, 0), n),
             )
-            for i in range(0, len(names), 192):
-                if public.server_ms() >= target:
-                    break
-                items = [ready[n] for n in names[i : i + 192]]
-                for p, received in issued_batch(
-                    self.model, items, market.catalog, public.server_ms, target
-                ):
+            for _, results, _ in issue_groups(
+                self.model, ready, names, market.catalog, public.server_ms, target, {}
+            ):
+                for p, received in results:
+                    self.issue_order[p.symbol] = target
                     predictions.append(
                         {
                             "instId": p.symbol,

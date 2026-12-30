@@ -736,3 +736,39 @@ def test_fifteen_missing_entry_and_partial_exit(pg_db, clock, venues, tmp_path, 
         clock[0] += 1300
         assert s.tick()["state"] == "ended"
         assert not s._state["fifteenDue"] and not venues.positions
+
+
+@pytest.mark.postgres
+def test_flat_publish_before_slow_read_then_reconcile_before_entry(
+    pg_db, clock, exchange, simulated, tmp_path, monkeypatch
+):
+    """空仓连续采集，下一次账户查询会跨 T。签发不等查询，入场必须等。"""
+    with closing(DemoSession(pg_db[0], KEYS, home=tmp_path)) as session:
+        assert session.connect()["canFifteen"]
+        session.fifteen_minute(
+            Event(), simulated.digest, policy_digest=simulated.policy.digest, seats=1
+        )
+        clock[0] = T - 11000
+        assert session.tick()["fifteenReady"]
+        read = session._read_account
+        order = []
+
+        def slow():
+            assert session._state.get("fifteenLast") == T
+            assert not exchange.posts
+            order.append("read")
+            clock[0] += 6400
+            return read()
+
+        def check(s, account, at):
+            assert at == T + 2200
+            assert s._view["lastAccountAt"] == at and account.flat()
+            order.append("evaluate")
+
+        monkeypatch.setattr(session, "_read_account", slow)
+        monkeypatch.setattr(session._fifteen, "_entries", check)
+        clock[0] = T - 4200
+        view = session.tick()
+        assert order == ["read", "evaluate"]
+        assert view["fifteenOutcome"]["target"] == T and view["fifteenOutcome"]["registered"]
+        assert not exchange.posts
