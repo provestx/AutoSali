@@ -612,3 +612,66 @@ def test_software_tag_refuses_modified_update(tmp_path, monkeypatch, github_reco
         _, offer = agent.execute({"op": "check", "channel": "software"})
         agent.execute({"op": "install", "channel": "software", "confirmed": True, "offer": offer})
     assert not (tmp_path / "AutoSali-0.6.99").exists() and not (tmp_path / "pg16").exists()
+
+
+def test_rollback_checks_session_and_selected_reader(monkeypatch):
+    from autosali.control import demo
+
+    agent = object.__new__(Manager)
+    agent.state = {}
+    monkeypatch.setattr(demo, "_pending", lambda db: {"state": {"finishing": True}})
+    with pytest.raises(Rejected, match="未决"):
+        agent._check_rollback(None, "0.6.8")
+    monkeypatch.setattr(demo, "_pending", lambda db: None)
+    for k in ("deployment", "nextDeployment"):
+        agent.state = {k: {"schema": "provmo.simulation.bcd.index.v5"}}
+        with pytest.raises(Rejected, match="已选部署"):
+            agent._check_rollback(None, "0.6.7")
+        agent._check_rollback(None, "0.6.8")
+    agent.state = {"followDeployment": True}
+    with pytest.raises(Rejected, match="接续"):
+        agent._check_rollback(None, "0.6.7")
+
+
+def test_install_guide_version_matches_package():
+    guide = (ROOT / "README.md").read_text()
+    assert "# AutoSali " + local.VERSION in guide
+    assert "AutoSali-" + local.VERSION + ".zip" in guide
+    assert "releases/tag/v" + local.VERSION in guide
+    assert "目标为 " + local.VERSION in guide
+
+
+def test_restore_dump_before_switch():
+    """真实 pg_dump/pg_restore。固定新建本机临时库，不访问用户目录。"""
+    from runpy import run_path
+
+    import psycopg
+    from psycopg.conninfo import make_conninfo
+
+    from autosali.control.practice import initial
+    from autosali.ledger.repository import Journal
+    from autosali.store import database
+
+    verify = run_path(str(ROOT / "scripts" / "verify_restore.py"))["verify"]
+    pytest.importorskip("pgserver")
+    with tempfile.TemporaryDirectory(dir=ROOT, prefix="restore-") as path:
+        home = Path(path)
+        with local.cluster(home) as dsn:
+            with database(dsn) as db:
+                Journal(db).create(initial())
+            before = verify(dsn)
+            assert before["离线账本数"] == 1 and not before["取得执行权"]
+            dump = local.backup(home, dsn)
+            with psycopg.connect(dsn, autocommit=True) as conn:
+                conn.execute("CREATE DATABASE recovered_test")
+            restored = make_conninfo(dsn, dbname="recovered_test")
+            local.pg(
+                "pg_restore",
+                "--no-owner",
+                "--no-acl",
+                "--exit-on-error",
+                "--dbname",
+                restored,
+                dump,
+            )
+            assert verify(restored) == before
