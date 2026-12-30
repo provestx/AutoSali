@@ -127,9 +127,10 @@
     }
 
     func confirmDemo(_ proposal: DemoSessionControls.Confirmation) {
-      guard !disabled, let request = demo.confirm(proposal, at: now, modelReady: modelReady)
-      else {
-        demo.fault = .conflict
+      guard !disabled, demo.confirming?.id == proposal.id else { return }
+      guard let request = demo.confirm(proposal, at: now, modelReady: modelReady) else {
+        // 仅预览失效，保留可能已有的后台故障或未知回执，不写入新的会话故障。
+        notice = "确认已失效，本次未发出请求。请核对最新状态和授权范围后重新确认。"
         return
       }
       sendDemo(request)

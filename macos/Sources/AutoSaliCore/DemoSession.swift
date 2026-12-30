@@ -1279,7 +1279,12 @@ public struct DemoSessionControls: Sendable {
     fileprivate let status: DemoSessionStatus
     public func remainingSeconds(at now: Int) -> Int {
       guard now >= at, now - at < 60_000 else { return 0 }
-      return 60 - (now - at) / 1000
+      let remaining = 60 - (now - at) / 1000
+      // 开启 900 秒评估只授权预览中的目标。原仓收尾没有新目标，不受此限制。
+      guard deployment != nil else { return remaining }
+      let (exchange, overflow) = now.addingReportingOverflow(status.serverOffsetMs ?? 0)
+      guard !overflow, let target = nextTarget, exchange < target else { return 0 }
+      return min(remaining, (target - exchange + 999) / 1000)
     }
     public let fifteenDigest: String?
     public let deployment: DemoDeployment.Package?
@@ -1495,16 +1500,20 @@ public struct DemoSessionControls: Sendable {
     switch proposal.action {
     case .monitor: return .monitor
     case .three:
-      submittedRevision = status.revision
-      if let digest = proposal.fifteenDigest {
-        if proposal.exitsOnly { return .fifteen(digest, finish: true) }
+      // 本机拒绝过期确认时没有产生请求，不能提前占用后台版本的防重标记。
+      if let digest = proposal.fifteenDigest, !proposal.exitsOnly {
         guard proposal.nextTarget == DemoDeployment.nextTarget(at: now, offset: status.serverOffsetMs ?? 0),
           proposal.deployment == deployment, let plan = proposal.strategy,
           plan == (status.startedAt == nil ? selectedPlan : status.intentPolicy)
         else { return nil }
+        submittedRevision = status.revision
         return .planned(digest, plan, proposal.fifteenReview, proposal.notionalPercent)
       }
-      if proposal.exitsOnly { return .resumeNow }
+      submittedRevision = status.revision
+      if proposal.exitsOnly {
+        if let digest = proposal.fifteenDigest { return .fifteen(digest, finish: true) }
+        return .resumeNow
+      }
       if (proposal.rolling || proposal.publicInput) && !proposal.exitsOnly {
         return .configuredThree(proposal.strategy, proposal.notionalPercent, proposal.rolling, proposal.publicInput, proposal.costAware, proposal.strictCost, previousTrial: proposal.usesPreviousTrial)
       }

@@ -6,6 +6,52 @@ import XCTest
 final class DemoSessionTests: XCTestCase {
   private let time = 1_800_000_000_000
 
+  private func fifteenStrategyFixture() throws -> RunStrategy {
+    try JSONDecoder().decode(RunStrategy.self, from: Data(#"{"rule":{"allowExtrapolation":true,"beforeProtocol":"2.0.0","comparisonBps":10,"coverCosts":false,"engine":"direction-mean.v1","floorBps":0,"horizonSeconds":900,"horizons":[900],"id":"example-only","longProbBps":5000,"maxPositions":5,"minProtocol":"1.2.0","modelCapability":"provmo.forecast.v1","rebalanceEvery":1,"risk":"isolated-net-no-add-reduce-only.v1","schema":"autosali.intent.v1","shortProbBps":5000,"stopLossBps":30,"symbols":[],"tailBps":100,"takeProfitBps":60,"targetBps":400,"universe":"okx-demo-linear-usdt-swaps","validFromMs":1796083200000,"validUntilMs":1806537600000,"version":"43.0.1"},"limit":1,"digest":"47ab8274c8cce7b8953c5258dec541a5a1b4ab2704921b1886ea50f5305faaf1"}"#.utf8))
+  }
+
+  func testFifteenConsentExpiresAtExchangeTargetWithoutLockingFreshConsent() throws {
+    // 弹窗时交易所距目标还有一秒，点确认先于下一次后台快照。
+    let offset = 500
+    let opened = time - 1000 - offset
+    let boundary = time - offset
+    let value = try status([
+      "account":["source":"okx_demo", "equity":"1000", "available":"1000", "upl":"0",
+        "openOrders":0, "stops":0, "positions":[]] as [String:Any],
+      "lastAccountAt":opened + offset, "serverOffsetMs":offset, "verifiedAt":opened,
+      "observedAt":opened, "orderAccess":false, "environment":"demo", "sessionId":"fifteen",
+      "revision":String(repeating:"d",count:32), "pending":false, "hasPosition":false,
+      "threeContract":DemoSessionStatus.exploreContract, "canFifteen":true, "canThree":false,
+    ])
+    var controls = DemoSessionControls()
+    controls.receive(value, at:opened)
+    controls.mode = .fifteen
+    controls.deployment = DemoDeployment.Package(version:"test", commit:String(repeating:"f",count:40),
+      digest:String(repeating:"a",count:64), build:"test", schema:nil, first:time,
+      until:time + 3_600_000, revision:4, prerelease:false)
+    controls.nextStrategy = try fifteenStrategyFixture()
+    controls.prepare(.three, at:opened, modelReady:false)
+    let old = try XCTUnwrap(controls.confirming)
+    XCTAssertEqual(old.nextTarget, time)
+    XCTAssertEqual(old.remainingSeconds(at:boundary - 1), 1)
+    XCTAssertEqual(old.remainingSeconds(at:boundary), 0)
+    XCTAssertNil(controls.confirm(old, at:boundary, modelReady:false))
+    XCTAssertNil(controls.confirming)
+
+    // 未构造请求不得消费当前 revision。下一格必须重新授权，成功后同版仍只允许一次。
+    controls.receive(value, at:boundary)
+    XCTAssertTrue(controls.allows(.three, at:boundary, modelReady:false))
+    controls.prepare(.three, at:boundary, modelReady:false)
+    let current = try XCTUnwrap(controls.confirming)
+    XCTAssertEqual(current.nextTarget, time + 900000)
+    XCTAssertEqual(current.remainingSeconds(at:boundary), 60)
+    XCTAssertNil(controls.confirm(old, at:boundary, modelReady:false))
+    XCTAssertNotNil(controls.confirm(current, at:boundary, modelReady:false))
+    controls.receive(value, at:boundary)
+    XCTAssertFalse(controls.allows(.three, at:boundary, modelReady:false))
+    XCTAssertNil(controls.confirm(current, at:boundary, modelReady:false))
+  }
+
   func testFifteenRequiresFreshIndependentConsent() throws {
     let revision = String(repeating:"d",count:32), digest = String(repeating:"a",count:64)
     let funds: [String: Any] = ["source":"okx_demo","equity":"1000","available":"1000",
@@ -21,7 +67,7 @@ final class DemoSessionTests: XCTestCase {
     controls.deployment = DemoDeployment.Package(version: "test", commit: String(repeating: "f", count: 40),
       digest: digest, build: "test", schema: nil, first: time, until: time + 3_600_000, revision: 4, prerelease: false)
     XCTAssertFalse(controls.allows(.three, at: time, modelReady: true))
-    let plan = try JSONDecoder().decode(RunStrategy.self, from: Data(#"{"rule":{"allowExtrapolation":true,"beforeProtocol":"2.0.0","comparisonBps":10,"coverCosts":false,"engine":"direction-mean.v1","floorBps":0,"horizonSeconds":900,"horizons":[900],"id":"example-only","longProbBps":5000,"maxPositions":5,"minProtocol":"1.2.0","modelCapability":"provmo.forecast.v1","rebalanceEvery":1,"risk":"isolated-net-no-add-reduce-only.v1","schema":"autosali.intent.v1","shortProbBps":5000,"stopLossBps":30,"symbols":[],"tailBps":100,"takeProfitBps":60,"targetBps":400,"universe":"okx-demo-linear-usdt-swaps","validFromMs":1796083200000,"validUntilMs":1806537600000,"version":"43.0.1"},"limit":1,"digest":"47ab8274c8cce7b8953c5258dec541a5a1b4ab2704921b1886ea50f5305faaf1"}"#.utf8))
+    let plan = try fifteenStrategyFixture()
     controls.nextStrategy = plan
     controls.positionLimit = 5
     controls.prepare(.three,at:time,modelReady:false)
