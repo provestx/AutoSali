@@ -475,7 +475,10 @@
         Text("区间来源 " + point.quantileSources.joined(separator: "、")).foregroundStyle(.secondary)
       }
       if let label = status.fifteenLabel {
-        Text((label.instId ?? "BTC-USDT-SWAP") + " · " + DemoSessionStatus.beijingTime(label.targetStart) + " · 已到期标的收益 " + DemoNumber.formatted(label.actualBps, digits: 3, signed: true) + " bp")
+        let symbol = label.instId ?? "BTC-USDT-SWAP"
+        let time = DemoSessionStatus.beijingTime(label.targetStart)
+        let actual = DemoNumber.formatted(label.actualBps, digits: 3, signed: true)
+        Text(verbatim: "\(symbol) · \(time) · 已到期标的收益 \(actual) bp")
       }
     }
   }
