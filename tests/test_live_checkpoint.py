@@ -293,3 +293,40 @@ def test_late_reply_does_not_qualify_and_calendar_cannot_drop_known_date(market)
     b.feed.budget.deadline = now[0] + 500
     with pytest.raises(Rejected, match="截止"):
         b.feed._get(RECENT, {"instId": NAME})
+
+
+def test_restart_preserves_packet_and_independent_fresh_tail(market):
+    create, now, calls, _ = market
+    catalog = {
+        coin + "-USDT-SWAP": SPEC | {"instId": coin + "-USDT-SWAP", "ctValCcy": coin}
+        for coin in ("BTC", "ETH", "SOL", "XRP")
+    }
+    feed = create().feed
+    original = feed.get
+
+    def active(route, **kw):
+        rows, at, u = original(route, **kw)
+        if route != FEES:
+            for row in rows:
+                row[5:8] = ["20000", "20000", "30000"]
+        return rows, at, u
+
+    feed.get = active
+
+    def capture():
+        now[0] = T - STEP + 1000
+        b = create()
+        b.prepare(T, catalog)
+        fees, errors, gaps = b.collect(None, None)
+        assert not errors and not gaps
+        now[0] = b.end + 1500
+        tails = {name: b.tail(name) for name in catalog}
+        packet = b.packet(T, tails, fees)
+        b.flush()
+        return packet
+
+    cold = capture()
+    calls.clear()
+    restarted = capture()
+    assert cold == restarted and cold[2] == tuple(catalog)
+    assert calls == {RECENT: 4, FEES: 4}

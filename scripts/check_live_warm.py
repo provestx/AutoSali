@@ -141,7 +141,7 @@ def run(root, catalog, stage, t, book, *, stress=False):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--count", type=int, default=279)
-    parser.add_argument("--legacy", action="store_true", help="仅测试旧版历史缓存迁移")
+    parser.add_argument("--legacy", action="store_true", help="测试旧版迁移和两种缓存共存时的重启")
     parser.add_argument("--stress", action="store_true", help="测试限时下的网络与缺页重读")
     args = parser.parse_args()
     catalog = {
@@ -156,6 +156,7 @@ def main():
         if args.legacy:
             seed(root, catalog)
             run(root, catalog, "升级", T, None).feed.close()
+            run(root, catalog, "双缓存重启", T + STEP, None).feed.close()
             return
         old = run(root, catalog, "冷启动", T, None)
         old.feed.close()
