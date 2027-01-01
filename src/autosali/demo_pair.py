@@ -260,6 +260,80 @@ class PairRun:
                 continue
             session._close_leg(name, scope, holding, reason)
 
+    def preview_exit(
+        self, session, account, binding, *, mode, lot, liquidation, now, payload, signals
+    ):
+        """隔离复核已持仓。只读已验证的会话快照，不消费授权或生成委托。"""
+        from decimal import Decimal
+
+        from .abi.position_review import Binding, Guard, Mode, decide
+        from .demo_session_orders import QUOTE_MS
+
+        window = self.exploration
+        require(
+            type(mode) is Mode
+            and type(binding) is Binding
+            and type(lot) is Decimal
+            and lot.is_finite()
+            and lot > 0
+            and window is not None
+            and window.review is not None
+            and self.orders.group_size == 1
+            and not self.closed.is_set(),
+            INVALID,
+        )
+        name = binding.symbol
+        leg = session._state["book"].get(name)
+        scoped = portfolio.scoped(account, name)
+        pos = scoped.positions.get(name)
+        require(leg and leg.get("holding") and pos is not None, INVALID)
+        held = leg["holding"]
+        require(
+            held["instId"] == name
+            and leg.get("inventoryPin") == window.pin
+            and pos.net == Decimal(held["net"])
+            and abs(pos.net) == lot * binding.lots
+            and pos.average == Decimal(held["average"])
+            and type(now) is int
+            and type(account.read_at_ms) is int
+            and type(account.read_span_ms) is int
+            and pos.at_ms <= account.read_at_ms <= now
+            and 0 <= account.read_span_ms <= QUOTE_MS - (now - account.read_at_ms),
+            INVALID,
+        )
+        expected = Binding(
+            session._journal.session_id,
+            window.pin,
+            name,
+            held["clOrdId"],
+            held["exitAt"],
+            binding.lots,
+        )
+        require(expected == binding and self.valid(binding.target), INVALID)
+        guard = Guard(
+            1 if pos.net > 0 else -1,
+            Decimal(held["normal"]),
+            Decimal(held["backup"]),
+            liquidation,
+            mode.buffer_bps,
+        )
+        covered = scoped.covered(held, now)
+        if covered and not guard.trigger(pos.mark):
+            require(now < binding.target + GRACE, INVALID)
+        return decide(
+            binding,
+            guard,
+            pos.mark,
+            now=now,
+            covered=covered,
+            pending=bool(leg.get("pending") or scoped.orders),
+            expected=expected,
+            payload=payload,
+            until=min(window.until, self.module.until, self.binding.until),
+            review=window.review,
+            signals=signals,
+        )
+
     def review_due(self, session, account, due, *, blocked):
         # 先处理全部到期组。缺预测、时钟、对账或任一腿保护时不延长有效期。
         self._handled = account
