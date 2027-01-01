@@ -139,7 +139,12 @@ def test_clock(tmp_path, monkeypatch, anchor, fail_issue):
         edges={},
         conflicts={},
         cache={},
-        warm=None,
+        collect=lambda *args: ({}, {}, {}),
+        flush=lambda: None,
+        write_errors=set(),
+        recent_fallbacks=set(),
+        hits={},
+        fee_hits=set(),
         funding=None,
         tail=None,
         packet=lambda t, *a: (

@@ -108,12 +108,13 @@ class FlowMarket:
             self._book = Book(self._feed)
             self._first_live = None
             self._baseline = {}
+            from .flow_checkpoint import Cache
+
+            self._book.store = Cache(self._tape.root.parent)
             self._history = None
             self._eligible = set()
             if historical is True:
-                from .flow_checkpoint import Cache
-
-                self._history = Cache(self._tape.root.parent)
+                self._history = self._book.store
                 self._worker = None
                 self._prefix = {}
             self._book.edges = {
@@ -443,6 +444,13 @@ class FlowMarket:
             return result
 
     def _slot(self, t):
+        try:
+            self._collect_slot(t)
+        finally:
+            self._book.flush()
+            self._show(cacheWriteErrors=len(self._book.write_errors))
+
+    def _collect_slot(self, t):
         feed, book, pair, tape = self._feed, self._book, self._pair, self._tape
         self._show(
             targetMs=t,
@@ -487,27 +495,36 @@ class FlowMarket:
             self._show(labelReason="估值状态未核清，保留观察")
         now, u = self._before_record(feed.sync, book.end - 20_000)
         book.warm_end = min(book.end - MINUTE, ((now - u - 5000) // MINUTE) * MINUTE)
-        self._show(status="warm", ready=0, reason="正在读取已收盘的分钟行情")
-        # 已收盘的分钟页按规格和时间去重，只允许在原截止前重查缺页。
-        _, gaps = self._before_record(
-            lambda: feed.batch(
-                book.warm, book.names, book.end - 20_000, progress=lambda n: self._show(ready=n)
-            ),
+        self._show(
+            status="warm",
+            ready=0,
+            currentFeesReady=0,
+            reason="正在核对已收盘的分钟行情和结算记录",
+            reusedMinutes=0,
+            reusedSettlements=0,
+            cacheWriteErrors=0,
+        )
+
+        def minutes(n):
+            if n == len(book.names):
+                self._show(status="funding", ready=n, reason="正在核对结算记录")
+            else:
+                self._show(ready=n)
+
+        fees, errors, gaps = self._before_record(
+            lambda: book.collect(minutes, lambda n: self._show(currentFeesReady=n)),
             book.end - 20_000,
         )
-        self._show(recentFallbacks=len(getattr(book, "recent_fallbacks", ())))
+        self._show(
+            recentFallbacks=len(book.recent_fallbacks),
+            reusedMinutes=sum(book.hits.values()),
+            reusedSettlements=len(book.fee_hits),
+            cacheWriteErrors=len(book.write_errors),
+        )
         if gaps:
             self._gap_report(gaps)
             first = next(iter(gaps))
             raise Rejected(f"预热缺 {len(gaps)} 币，{first} {gaps[first]}")
-        self._show(status="funding", currentFeesReady=0, reason="正在核对结算记录")
-        fees, errors = feed.batch(
-            book.funding,
-            book.names,
-            book.end - 10_000,
-            attempts=2,
-            progress=lambda n: self._show(currentFeesReady=n),
-        )
         try:
             self._bootstrap(t, expected, prior)
         except (ValueError, KeyError, TypeError, ArithmeticError, OSError, sqlite3.Error) as exc:
