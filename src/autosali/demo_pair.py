@@ -10,7 +10,7 @@ from .abi.compatibility import DEMO, group_policy
 from .abi.flow_source import SCHEMA
 from .abi.forecast_group import REVIEW
 from .demo_review import GRACE, MAX_EXTENSIONS
-from .demo_three_strategy import CASH, FULL
+from .demo_three_strategy import CASH, FULL, exit_signal
 from .flow_market import FlowMarket
 from .settings import Rejected
 from .strategies import modules
@@ -270,11 +270,28 @@ class PairRun:
         def group_of(s):
             return s if self.orders.group_size == 1 else book[s].get("pairGroup")
 
-        capped = {
-            group_of(s)
-            for s in due
-            if book[s].get("extensions", 0) >= MAX_EXTENSIONS and group_of(s)
-        }
+        def may_renew(name):
+            leg = book[name]
+            window = self.exploration
+            if window is None:
+                return leg.get("extensions", 0) < MAX_EXTENSIONS
+            # 每格只接受本次已经消费的续持决定，不按累计持仓时间自动续期或平仓。
+            current = getattr(self.orders, "round", None)
+            position = account.positions.get(name)
+            return (
+                window.inventory is not None
+                and self.orders.group_size == 1
+                and leg.get("inventoryPin") == window.pin
+                and current is not None
+                and current.target == target
+                and name in current.consumed
+                and current.decisions[name].intent.action == "hold"
+                and current.decisions[name].intent.strategy == window.pin
+                and self.orders.reviews.get(name, {}).get("lastTarget") == target
+                and position is not None
+                and not exit_signal(self, position.net, position.average, position.mark)
+            )
+
         if (
             not blocked
             and self._ready(session)
@@ -288,7 +305,8 @@ class PairRun:
             exits = self.orders.step(session, account, additional_bps=self.market.additional_bps)
         if exits is None or not self._ready(session):
             exits = tuple(due)
-        groups = capped | {group_of(s) for s in exits if s in book}
+        groups = {group_of(s) for s in exits if s in book}
+        groups.update(group_of(s) for s in due if s not in exits and not may_renew(s))
         exiting = {s for s in due if group_of(s) in groups}
         kept = set(due) - exiting
         if kept:
@@ -305,7 +323,6 @@ class PairRun:
                     not group
                     or len(mates) != self.orders.group_size
                     or now >= target + GRACE
-                    or leg.get("extensions", 0) >= MAX_EXTENSIONS
                     or not portfolio.scoped(account, name).covered(held, now)
                 ):
                     exiting.update(kept)
@@ -325,7 +342,7 @@ class PairRun:
                         "previousExitAt": target,
                         "nextReviewAt": target + REVIEW.step,
                         "reviewedAt": now,
-                        "reason": "仓位通过保护、收益和风险检查，继续持有一个周期。",
+                        "reason": "本轮已核对信号、保护和风险，继续持有一个周期。",
                     }
                 )
             else:

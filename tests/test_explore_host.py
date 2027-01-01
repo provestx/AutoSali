@@ -33,8 +33,14 @@ PROFILE2 = {
 
 
 @pytest.fixture
-def host(venues, clock, tmp_path, monkeypatch, pg_db):
-    clock[0] = t - 100
+def host(venues, clock, tmp_path, monkeypatch, pg_db, request):
+    import test_demo_modules
+    import test_explore
+
+    start = t - getattr(request, "param", 0) * STEP
+    monkeypatch.setattr(test_demo_modules, "t", start)
+    monkeypatch.setattr(test_explore, "t", start)
+    clock[0] = start - 100
     args = sample(adds=4)[0]
     mat, s, g = (args[k] for k in ("material", "registry", "grants"))
     mat.entries[3]["spec"] = s["entries"][1]["policy"]
@@ -49,7 +55,7 @@ def host(venues, clock, tmp_path, monkeypatch, pg_db):
     monkeypatch.setattr(m, "discover", lambda: (s, g, ("a", "b"), *docs))
     lib = m.Library(tmp_path / "modules.db")
     monkeypatch.setattr(m, "Library", lambda: lib)
-    opt = lib.check(mat, t)[0][args["choice"]["module"]]
+    opt = lib.check(mat, start)[0][args["choice"]["module"]]
     assert opt.offer()
     lib.select(lib.snapshot(), opt)
     choice = args["choice"] | {"explore": opt.offer()}
@@ -129,10 +135,10 @@ def host(venues, clock, tmp_path, monkeypatch, pg_db):
         assert session._journal.acquire() is None
         session._strategy = session._research = session._results = None
         session._stage = "account"
-        session._state = {"book": {}, "intentRecord": run.record(t), "fifteen": mat.digest}
+        session._state = {"book": {}, "intentRecord": run.record(start), "fifteen": mat.digest}
         session._view = {
             "verified": True,
-            "startedAt": t,
+            "startedAt": start,
             "threeMinute": True,
             "orders": [],
             "fills": [],
@@ -151,7 +157,7 @@ def host(venues, clock, tmp_path, monkeypatch, pg_db):
                     session._portfolio_leg(name, portfolio.scoped(account(), name), result, [])
 
         def tick(index, side=1, vol=300, review_only=False):
-            now = clock[0] = t + index * STEP
+            now = clock[0] = start + index * STEP
             api.verify()
             book = session._state["book"]
             feed.funding_window_ms = (now, now + STEP)
@@ -324,3 +330,75 @@ def test_rejected_add_restores_budget(host, venues):
         x["report"] == "rejected" and not x["adds"] and not x["pending"] for x in result.values()
     )
     assert prior == {s: (leg["reserve"], leg["lastIncrease"]) for s, leg in result.items()}
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize("host", [12], indirect=True)
+def test_inventory_renews_only_with_new_evidence(host, venues):
+    book = host.tick(0)
+    assert book
+    original = {s: leg["holding"]["clOrdId"] for s, leg in book.items()}
+    for n in range(1, 12):
+        book = host.tick(n, review_only=True)
+        assert {s: leg["holding"]["clOrdId"] for s, leg in book.items()} == original
+        assert all(
+            leg["extensions"] == n
+            and leg["lastTarget"] == t + (n - 12) * STEP
+            and leg["holding"]["exitAt"] == leg["lastTarget"] + STEP
+            for leg in book.values()
+        )
+    assert len(venues.posts) == len(book)
+    assert host.tick(12, -1, review_only=True)
+    assert not host.tick(13, -1, review_only=True)
+    assert not venues.positions and all(x[1]["reduceOnly"] for x in venues.posts[len(original) :])
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize("fault", ["stale", "blocked", "stop", "legacy"])
+def test_tenth_review_is_not_automatic(host, venues, clock, monkeypatch, fault):
+    book = host.tick(0)
+    assert book
+    for leg in book.values():
+        leg["extensions"] = 9
+    clock[0] = t + STEP
+    host.run.api.verify()
+    host.run._progress = {"issuedMs": clock[0]}
+    if fault == "legacy":
+        monkeypatch.setattr(host.run, "exploration", None)
+    if fault == "stop":
+        for pos in venues.positions.values():
+            pos["markPx"] = "99.4"
+        assert not host.tick(1, review_only=True)
+    else:
+        monkeypatch.setattr(host.run.orders, "step", lambda *args, **kw: ())
+        host.run.review_due(host.session, host.account(), set(book), blocked=fault == "blocked")
+        host.settle()
+    assert not venues.positions
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize("host", [6], indirect=True)
+def test_inventory_four_adds_only(host, venues):
+    book = host.tick(0, vol=100)
+    assert book
+    for n in range(1, 5):
+        book = host.tick(n, vol=10000)
+        assert book and all(x["adds"] == n for x in book.values())
+    count = len(venues.posts)
+    book = host.tick(5, vol=10000)
+    assert book and all(len(x["holding"]["parts"]) == 5 for x in book.values())
+    assert len(venues.posts) == count
+
+
+@pytest.mark.postgres
+def test_inventory_cost_ceiling_blocks_entries_and_adds(host, venues):
+    fees = host.run.market.additional_bps
+    host.run.market.additional_bps = dict.fromkeys(fees, D(65))
+    assert not host.tick(0) and not venues.posts
+    host.run.market.additional_bps = fees
+    assert host.tick(1, vol=100)
+    count = len(venues.posts)
+    host.run.market.additional_bps = dict.fromkeys(fees, D(65))
+    book = host.tick(2, vol=10000)
+    assert book and all(x["adds"] == 0 for x in book.values())
+    assert len(venues.posts) == count
