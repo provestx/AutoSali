@@ -246,3 +246,44 @@ public struct Client: Sendable {
     }
   }
 }
+
+public struct ObserverStatus: Decodable, Sendable {
+  public let run: String
+  public let enabled: Bool
+  public let samples: Int
+  public let missing: Int
+  public let dropped: Int
+  public let errors: Int
+  public let pending: Int
+  public let mode: String
+  public let clock: Bool
+
+  static func read(_ data: Data) throws -> Self {
+    struct Reply: Decodable {
+      let ok: Bool
+      let observer: ObserverStatus?
+    }
+    let reply = try JSONDecoder().decode(Reply.self, from: data)
+    guard reply.ok, let value = reply.observer, value.mode == "capture",
+      UUID(uuidString: value.run) != nil,
+      [value.samples, value.missing, value.dropped, value.errors, value.pending].allSatisfy({ $0 >= 0 })
+    else { throw ClientError.mismatch }
+    return value
+  }
+}
+
+extension Client {
+  public func observer(toggling prior: ObserverStatus? = nil) async throws -> ObserverStatus {
+    struct Query: Encodable {
+      let op = "demoObserver"
+      let run: String?
+      let enabled: Bool?
+    }
+    guard unambiguous else { throw ClientError.mismatch }
+    return try await Task.detached(priority: .utility) {
+      var data = try JSONEncoder().encode(Query(run: prior?.run, enabled: prior.map { !$0.enabled }))
+      data.append(10)
+      return try ObserverStatus.read(self.exchange(data))
+    }.value
+  }
+}

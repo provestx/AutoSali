@@ -978,6 +978,14 @@ class DemoSession:
                 self._fifteen = run
                 self._active.set()
                 self._status("running", "已启动模拟交易，每轮检查行情、仓位保护和预算。")
+                try:
+                    from .market_observer import Observer
+
+                    run.market.observer = Observer(
+                        self._home or data_home(), run.market._feed.clock_view
+                    )
+                except Exception:  # noqa: BLE001, S110 - 采集不可用时，管理窗口单独报告。
+                    pass
             except BaseException:
                 run.close()
                 binding.api.pause()
