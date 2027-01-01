@@ -16,6 +16,7 @@ from autosali.updates.payload import version
 ROOT = Path(__file__).resolve().parents[1]
 STANDALONE = {
     "uv.lock",
+    "scripts/ModeLink.swift",
     ".gitignore",
     "pyproject.toml",
     "start.command",
@@ -28,6 +29,7 @@ STANDALONE = {
 }
 DATA = {
     "docs/components-v1/abi/schema.json",
+    "docs/components-v1/abi/mode-index.schema.json",
     "docs/components-v1/abi/model-1.json",
     "docs/components-v1/abi/model-2.json",
     "docs/components-v1/abi/strategy-1.json",

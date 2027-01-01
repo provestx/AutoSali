@@ -1,0 +1,126 @@
+"""离线时钟驱动真实调度与检查点消费。无账户、行情网络或委托。"""
+
+import time
+from threading import Event, Lock
+from types import SimpleNamespace as NS
+
+from test_local_risk import PIN, T
+
+from autosali import flow_history_feed
+from autosali import flow_market as fm
+from autosali.flow_market import ISSUE, MINUTE, STEP, FlowMarket
+from autosali.flow_market_tape import Tape
+from autosali.updates.payload import decode
+
+
+def test_clock(tmp_path, monkeypatch):
+    m = FlowMarket.__new__(FlowMarket)
+    m._tape = Tape(tmp_path, PIN)
+    m._lock, m._stop = Lock(), Event()
+    m._first_live = m._worker = None
+    m._baseline, m._status, m._prefix = {}, {}, {}
+    m._journal = object(), time.monotonic()
+    entered, release = Event(), Event()
+    issues, records = [], []
+    now = T - STEP + 1000
+
+    def until(t):
+        nonlocal now
+        now = max(now, t)
+        if t == T - MINUTE - 10000:
+            assert entered.wait(2)
+        if t == T + 1000 and not release.is_set():
+            assert records == [T] and not issues and m._worker.is_alive()
+            release.set()
+            m._worker.join(3)
+        if t == T + STEP - MINUTE - 10000:
+            m._worker.join(3)
+        if t == T + 2 * STEP - ISSUE:
+            now = T + 2 * STEP
+        if t == T + 2 * STEP + 1000:
+            m._stop.set()
+        if t > T + 3 * STEP:
+            raise AssertionError("回放未终止")
+
+    def prepare(t, catalog):
+        book.end = t - MINUTE
+        feed.history_catalog = (t, (), catalog)
+
+    def record(data, **proof):
+        records.append(data["target_ms"])
+        return PIN
+
+    class History:
+        hits = 0
+
+        def __init__(self, book, cache):
+            self.assets = {}
+            self.target = book.end + MINUTE
+
+        def collect(self, t, **kwargs):
+            assert self.target == t
+            if t == T:
+                entered.set()
+                assert release.wait(3)
+
+        def q15(self, s):
+            return {}
+
+        def slot(self, s):
+            return s
+
+    feed = m._feed = NS(
+        sync=lambda **kw: (now, 0),
+        clock=lambda: (now, 0),
+        requests=0,
+        until=until,
+        catalog=lambda t: {"a": {}},
+        current=dict,
+        batch=lambda *a, **kw: ({}, {}),
+        close=lambda: None,
+        locks={},
+        next={},
+    )
+    book = m._book = NS(
+        prepare=prepare,
+        specs={"a": {}},
+        names=["a"],
+        notice=lambda *a: None,
+        edges={},
+        conflicts={},
+        cache={},
+        warm=None,
+        funding=None,
+        tail=None,
+        packet=lambda t, *a: (
+            {"target_ms": t, "ready_ms": now, "uncertainty_ms": 0},
+            {},
+            ["a"],
+            {},
+        ),
+    )
+    m._pair = NS(
+        store=NS(_profile=lambda t: "p", _path=lambda p, t, k: tmp_path / f"{t}.{k}"),
+        kernel=NS(marks=NS(digest=lambda x: PIN)),
+        warm=lambda *a, **kw: b"prior",
+        record=record,
+        advance=lambda *a: b"next",
+        published=None,
+        issue=lambda journal, data, **kw: issues.append((data["target_ms"], set(kw["history"]))),
+    )
+    m._history = NS(baseline=lambda pair, s, slot, compute: s)
+    monkeypatch.setattr(
+        fm, "Public", lambda *a, **kw: NS(requests=0, sync=feed.sync, close=feed.close)
+    )
+    monkeypatch.setattr(flow_history_feed, "History", History)
+    monkeypatch.setattr(fm, "costs", lambda *a: {"a": 1})
+    m._loop()
+    m._worker.join(3)
+    with m._tape.connect() as db:
+        rows = [decode(x[0]) for x in db.execute("select data from progress order by t")]
+    assert len(rows) == 3, rows
+    assert records == [T, T + STEP]
+    assert issues == [(T + STEP, set(range(T - 103 * STEP, T - 7 * STEP, STEP)))]
+    assert rows[0]["historyUsed"] == 0 and rows[0]["issueTarget"] == 0
+    assert rows[1]["historyUsed"] == 96 and rows[1]["issueTarget"] == T + STEP
+    assert rows[2]["notRecorded"] and rows[2]["missedDeadline"]

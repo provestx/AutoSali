@@ -156,6 +156,19 @@ class PairRun:
             if self.pair.get("historical")
             else f"配对实收 {n}/96"
         )
+        if self.pair.get("historical"):
+            total = progress.get("historyPool", 0)
+            summary += (
+                f" · 历史分钟 {progress.get('historyReady', 0)}/{total}"
+                f" · 结算 {progress.get('feeReady', 0)}/{total}"
+                f" · 估值 {'连续' if progress.get('valuation') else '等待'}"
+            )
+        if progress.get("decisionTarget") and progress["decisionTarget"] == progress.get(
+            "issuedMs"
+        ):
+            summary += f" · {progress['decisionReason']}"
+        if progress.get("status") == "tail":
+            summary += f" · 末根 {progress.get('tailReady', 0)}/{progress['pool']}"
         session._view.update(
             pairMature=n,
             pairHistory=hist,

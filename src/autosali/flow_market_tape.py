@@ -42,6 +42,16 @@ class Tape:
                 "CREATE TABLE IF NOT EXISTS schedules(id INTEGER PRIMARY KEY, data BLOB, pin TEXT) STRICT"
             )
 
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS progress(t INTEGER PRIMARY KEY, data BLOB NOT NULL) STRICT"
+            )
+
+    def diagnostic(self, t, metrics):
+        """匿名观察进度，不作为收件或授权依据。"""
+        require(metrics["targetMs"] == t)
+        with self.connect() as db:
+            db.execute("INSERT OR IGNORE INTO progress VALUES(?,?)", (t, encode(metrics)))
+
     @contextmanager
     def connect(self):
         s = self.path.lstat()

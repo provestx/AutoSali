@@ -324,10 +324,16 @@ class _Asset:
 class History:
     """单写者调用。每格沿用已核公共分钟对象，进度不足时不提交半份历史窗口。"""
 
-    def __init__(self, book):
+    def __init__(self, book, cache=None):
+        self.cache = cache
+        self.loaded = {}
         self.book = book
         self.assets = {}
         self.complete = False
+
+    @property
+    def hits(self):
+        return sum(self.loaded.values())
 
     def check_time(self):
         now, u = self.book.feed.sync()
@@ -335,13 +341,13 @@ class History:
             not self.book.feed.stop.is_set() and now + u + 1800 < self.deadline, "历史预热稍后继续"
         )
 
-    def collect(self, target_ms, *, deadline, progress=None):
+    def collect(self, target_ms, *, deadline, progress=None, funding_progress=None):
         self.complete = False
         t = target_ms
         require(
             REVIEW.accepts(t)
             and type(deadline) is int
-            and deadline < t
+            and deadline > 0
             and PLAN.digest == INPUT["planSha256"],
             "历史计划或预热截止无效",
         )
@@ -361,10 +367,21 @@ class History:
         }
 
         def ingest(k):
-            return self.assets[k].update(self, k)
+            asset = self.assets[k]
+            if self.cache and not asset.bars:
+                self.cache.restore(asset)
+                self.loaded[k] = sum(self.first <= ts < self.target - STEP for ts in asset.bars)
+            try:
+                return asset.update(self, k)
+            finally:
+                if self.cache:
+                    require(self.cache.checkpoint(asset), "历史分钟检查点未落盘")
 
         def fees(k):
-            return self.assets[k].supplement(self, k)
+            result = self.assets[k].supplement(self, k)
+            if self.cache:
+                require(self.cache.checkpoint(self.assets[k]), "结算检查点未落盘")
+            return result
 
         _, errors = self.book.feed.batch(
             ingest, self.assets, deadline - 1500, progress=progress, attempts=2
@@ -372,7 +389,9 @@ class History:
         if errors:
             raise Rejected("历史分钟未齐 " + str(len(errors)) + " " + next(iter(errors.values())))
         self.check_time()
-        _, errors = self.book.feed.batch(fees, self.assets, deadline - 1500, attempts=2)
+        _, errors = self.book.feed.batch(
+            fees, self.assets, deadline - 1500, attempts=2, progress=funding_progress
+        )
         if errors:
             raise Rejected("历史资金费未齐 " + str(len(errors)) + " " + next(iter(errors.values())))
         self.check_time()

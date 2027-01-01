@@ -43,7 +43,7 @@
     func currentVersion(_ channel: Channel) -> String {
       channel == .software
         ? (info?.software ?? Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString")
-          as? String ?? "0.6.14") : (current?.manifest.version ?? "未安装")
+          as? String ?? "0.6.15") : (current?.manifest.version ?? "未安装")
     }
     func refresh() {
       #if !AUTOSALI_MAC_CHECK
@@ -272,7 +272,10 @@
 
     var body: some View {
       VStack(alignment: .leading, spacing: 16) {
-        if !software { flowPanel }
+        if !software {
+          ModePicker().disabled(!console.connected || console.replacedWindow || desk.busy)
+          flowPanel
+        }
         Group {
           if software { softwarePanel } else { modelPanel }
         }.disabled(desk.busy || (software && console.replacedWindow))

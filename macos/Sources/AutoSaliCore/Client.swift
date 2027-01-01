@@ -124,6 +124,20 @@ public struct Client: Sendable {
     return try await query.load { try self.exchange($0) }
   }
 
+  public func modeParts(_ mode: String, confirmed: ModeParts? = nil,
+    pins: [String] = [], seats: Int = 5, rollback: Bool = false) async throws -> ModeParts
+  {
+    guard unambiguous, ["3min","15min","1d"].contains(mode),
+      confirmed == nil ? (!rollback && pins.isEmpty) :
+        (confirmed?.mode == mode && (rollback ? pins.isEmpty : pins.count == 3))
+    else { throw ClientError.mismatch }
+    let write = confirmed != nil
+    let request = ModeParts.Request(mode: mode, action: write ? (rollback ? "rollback" : "apply") : "list",
+      generation: confirmed?.generation, seats: write ? seats : nil,
+      pins: write ? pins : nil, confirmed: write ? true : nil)
+    return try await ModeParts.load(request) { try self.exchange($0, receiveSeconds: 125) }
+  }
+
   public func checkFlow() async throws -> FlowCheck {
     try await pairedFlow(installing: nil)
   }
