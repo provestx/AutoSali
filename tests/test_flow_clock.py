@@ -170,4 +170,5 @@ def test_clock(tmp_path, monkeypatch):
         "issued": True,
         "valuation": True,
     }
+    assert m._status["skippedTarget"] == T + 2 * STEP and m._status["skippedReason"]
     assert m._last_round == rounds[1] and m.published is None

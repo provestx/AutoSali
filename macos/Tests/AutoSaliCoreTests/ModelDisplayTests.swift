@@ -76,3 +76,36 @@ final class ModelDisplayTests: XCTestCase {
     } catch ClientError.mismatch {}
   }
 }
+
+extension ModelDisplayTests {
+  func testMarketStepsBeforeHistoryAndAcrossRounds() throws {
+    let target = 1_800_000_000_000
+    var snapshot: [String: Any] = [
+      "source": "okx_demo", "state": "running", "verified": true, "pairVersion": "0.2.2",
+      "nextTargetAt": target, "pairWarmKnown": false, "pairPool": 279, "pairReady": 176,
+      "pairValuation": false, "pairHistorical": true, "pairMature": 0, "pairHistory": 0,
+      "pairDecisionTarget": target - 900000, "pairDecisionReason": "上一轮无合格组合"
+    ]
+    func status() throws -> DemoSessionStatus {
+      try JSONDecoder().decode(DemoSessionStatus.self, from: JSONSerialization.data(withJSONObject: snapshot))
+    }
+    let early = try status().marketSteps
+    XCTAssertEqual(early.map(\.value), ["279 个", "176 / 279"] + Array(repeating: "等待", count: 8))
+    XCTAssertEqual(early[1].fraction, 176.0 / 279)
+    snapshot.merge(["pairHistoryPool": 279, "pairHistoryReady": 200, "pairFeesReady": 74,
+      "pairHistoryTarget": target - 900000, "pairIssuedAt": target - 900000,
+      "pairTailReady": 280]) { _, b in b }
+    let stale = try status().marketSteps
+    XCTAssertTrue(stale.dropFirst(2).allSatisfy { $0.value == "等待" && $0.fraction == nil })
+    snapshot.merge(["pairHistoryTarget": target, "pairWarmKnown": true, "pairHistory": 96,
+      "pairCurrentFeesReady": 270, "pairTailReady": 279, "pairValuation": true, "pairRecordedAt": target, "pairIssuedAt": target,
+      "pairDecisionTarget": target, "pairDecisionReason": "无合格组合",
+      "orders": [["instId": "BTC-USDT-SWAP", "state": "accepted", "at": target,
+        "side": "buy", "sz": "2", "accFillSz": "0"]]] as [String: Any]) { _, b in b }
+    let done = try status()
+    XCTAssertEqual(done.marketSteps.dropFirst(2).map(\.value),
+      ["270 / 279", "200 / 279", "74 / 279", "96 / 96", "已就绪", "279 / 279", "已签发", "无合格组合"])
+    XCTAssertTrue(done.recentOrder?.contains("已受理") == true)
+    XCTAssertFalse(done.recentOrder?.contains("已成交") == true)
+  }
+}

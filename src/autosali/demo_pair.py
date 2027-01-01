@@ -167,14 +167,20 @@ class PairRun:
             pairFeesReady=progress.get("feeReady"),
             pairCachedMinutes=progress.get("cachedMinutes"),
             pairValuation=progress.get("valuation"),
-            pairTailReady=progress.get("tailReady") if progress.get("status") == "tail" else None,
+            pairTailReady=progress.get("tailReady"),
             experimentStatus=message,
         )
         if progress.get("targetMs"):
             session._view.update(
                 nextTargetAt=progress["targetMs"],
+                pairCurrentFeesReady=progress.get("currentFeesReady"),
+                pairStage=progress.get("status"),
+                pairRecordedAt=progress.get("recorded") or None,
+                pairIssuedAt=progress.get("issueTarget") or None,
                 pairHistoryTarget=progress.get("historyTarget"),
                 pairWarmKnown=progress.get("warmKnown"),
+                pairSkippedTarget=progress.get("skippedTarget"),
+                pairSkippedReason=progress.get("skippedReason"),
                 pairLastRound=progress.get("lastRound"),
                 pairScreenTarget=progress.get("screenTarget"),
                 pairScreenCounts=progress.get("screenCounts"),

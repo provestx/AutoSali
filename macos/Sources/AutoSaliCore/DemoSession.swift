@@ -426,6 +426,9 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
   public let pairMature, pairHistory, pairRequired: Int?
   public let pairHistorical: Bool?
   public let pairPool, pairReady: Int?
+  public let pairStage, pairSkippedReason: String?
+  public let pairSkippedTarget: Int?
+  public let pairRecordedAt, pairIssuedAt, pairCurrentFeesReady: Int?
   public let pairHistoryPool, pairHistoryReady, pairFeesReady, pairCachedMinutes, pairTailReady: Int?
   public let pairValuation, pairWarmKnown: Bool?
   public struct RoundSummary: Decodable, Equatable, Sendable {

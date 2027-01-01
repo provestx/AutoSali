@@ -207,7 +207,11 @@ class FlowMarket:
         # 仅复制本格截止时的事实。旧结果不能回填 _price、授权、当前进度或估值。
         with self._lock:
             metrics = self._status.copy()
+            if metrics.get("targetMs") == t and metrics.get("recorded") != t:
+                self._status.update(skippedTarget=t, skippedReason=metrics.get("reason"))
             if metrics.get("recorded") == t == metrics.get("targetMs"):
+                self._status.pop("skippedTarget", None)
+                self._status.pop("skippedReason", None)
                 self._last_round = {
                     "targetMs": t,
                     "mature": metrics["mature"],
@@ -263,7 +267,7 @@ class FlowMarket:
                 historyReason="",
                 cachedMinutes=0,
                 historyReady=0,
-                feeReady=0,
+                feeReady=None,
                 historyPool=len(book.specs),
             )
             history.collect(
@@ -387,10 +391,11 @@ class FlowMarket:
             mature=0,
             reason="正在获取合约列表",
             pool=0,
-            ready=0,
+            ready=None,
             ranked=0,
-            valuation=False,
-            tailReady=0,
+            valuation=None,
+            tailReady=None,
+            currentFeesReady=None,
             missedDeadline=False,
             issueTarget=0,
             historyUsed=0,
@@ -411,15 +416,21 @@ class FlowMarket:
             self._show(labelReason="估值状态未核清，保留观察")
         now, u = feed.sync()
         book.warm_end = min(book.end - MINUTE, ((now - u - 5000) // MINUTE) * MINUTE)
-        self._show(status="warm", reason="正在读取已收盘的分钟行情")
+        self._show(status="warm", ready=0, reason="正在读取已收盘的分钟行情")
         _, gaps = feed.batch(
             book.warm, book.names, book.end - 20_000, progress=lambda n: self._show(ready=n)
         )
         if gaps:
             first = next(iter(gaps))
             raise Rejected(f"预热缺 {len(gaps)} 币，{first} {gaps[first]}")
-        self._show(status="funding", reason="正在核对结算记录")
-        fees, errors = feed.batch(book.funding, book.names, book.end - 10_000, attempts=2)
+        self._show(status="funding", currentFeesReady=0, reason="正在核对结算记录")
+        fees, errors = feed.batch(
+            book.funding,
+            book.names,
+            book.end - 10_000,
+            attempts=2,
+            progress=lambda n: self._show(currentFeesReady=n),
+        )
         try:
             self._bootstrap(t, expected, prior)
         except (ValueError, KeyError, TypeError, ArithmeticError, OSError, sqlite3.Error) as exc:
@@ -440,6 +451,7 @@ class FlowMarket:
             self._show(missedDeadline=True)
             raise Rejected("校时完成时已过行情截止时间")
         feed.until(book.end + 1200)
+        self._show(tailReady=0, status="collecting", reason="正在读取最新收盘数据")
         tails, gaps = feed.batch(
             book.tail,
             book.names,

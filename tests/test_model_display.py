@@ -126,3 +126,38 @@ def test_journal_reopens_original_candidate_and_corrected_events():
     ):
         assert not restore(row | bad)
     assert not restore(legacy | {"model": "ProvMO 0.2.2"}, None)
+
+
+def test_partial_minutes_without_history_then_current_round_result():
+    progress = {
+        "mature": 0,
+        "pool": 279,
+        "ready": 176,
+        "warmKnown": False,
+        "status": "warm",
+        "targetMs": 1800000000000,
+        "reason": "正在读取已收盘的分钟行情",
+    }
+    run = SimpleNamespace(
+        closed=SimpleNamespace(is_set=lambda: False),
+        orders=SimpleNamespace(plan=None),
+        market=SimpleNamespace(step=lambda journal: progress),
+    )
+    session = SimpleNamespace(_view={}, _state={})
+    PairRun.poll(run, session)
+    view = session._view
+    assert (view["pairReady"], view["pairPool"]) == (176, 279)
+    assert not view["pairWarmKnown"] and view["pairHistoryReady"] is None
+    assert view["pairCurrentFeesReady"] is None and view["pairRecordedAt"] is None
+    progress.update(
+        status="issued",
+        ready=279,
+        currentFeesReady=278,
+        tailReady=279,
+        issueTarget=progress["targetMs"],
+        recorded=progress["targetMs"],
+    )
+    PairRun.poll(run, session)
+    assert view["pairStage"] == "issued" and view["pairCurrentFeesReady"] == 278
+    assert view["pairTailReady"] == 279
+    assert view["pairRecordedAt"] == view["pairIssuedAt"] == view["nextTargetAt"]
