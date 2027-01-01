@@ -116,3 +116,62 @@ def test_local_snapshot(tmp_path):
     path.write_bytes(b"{}")
     with pytest.raises(ValueError):
         inspect["inspect"](tape.root, t)
+
+
+def test_consuming_fresh_price_does_not_reject_aged_first_snapshot():
+    """旧报价在定价中自然变老，不应抛掉仍有效的第二报价。"""
+    from types import SimpleNamespace as NS
+
+    from autosali.flow_directional import Directional
+    from autosali.settings import Rejected
+
+    now = 1000
+    name = "BTC-USDT-SWAP"
+    row = {"instId": name, "side": "long"}
+    q = NS(at_ms=now, symbol=name)
+    session = NS(_state={"book": {}})
+    run = NS(rule=NS(targetBps=400), seats=5, _ready=lambda _: True)
+    orders = Directional(run)
+    orders._last = now
+    orders._clock = lambda _: now
+    orders.cap = NS(scope="okx-demo")
+    i = NS(action="enter", side="long")
+    consumed = []
+    orders.round = NS(
+        decisions={name: NS(intent=i)},
+        validate=lambda *args, **kw: None,
+        consume=lambda *args, **kw: consumed.append(args),
+    )
+    orders._armed = (session, {}, row.copy(), q, now)
+    orders._priced = False
+    assert orders.preflight(row, now, {}) == "long"
+    now += 5500
+    with pytest.raises(Rejected):
+        orders.preflight(row, now, {})
+    orders._priced = True
+    orders._priced_at = now - 100
+    with pytest.raises(Rejected):
+        orders.consume({**row, "side": "short"}, now, {})
+    assert not consumed
+    assert orders.consume(row, now, {}) == "long"
+    assert len(consumed) == 1 and orders._armed is None
+    orders._armed = (session, {}, row.copy(), q, 1000)
+    now += 5000
+    with pytest.raises(Rejected):
+        orders.consume(row, now, {})
+    assert len(consumed) == 1
+
+
+@pytest.mark.parametrize("rows", [[], [{"instId": "BTC-USDT-SWAP", "state": "suspend"}]])
+def test_empty_or_ineligible_single_contract_is_named_local_refusal(exchange, rows):
+    from test_demo_api import ENTRY
+
+    from autosali.okx.demo import EntryCheck
+
+    with exchange.api() as api:
+        api.start()
+        exchange.data["public/instruments"] = rows
+        with pytest.raises(EntryCheck) as e:
+            api.place(ENTRY)
+        assert e.value.diagnostic == "entry_catalog"
+        assert not exchange.posts and api._running and api._verified and not api._unknown

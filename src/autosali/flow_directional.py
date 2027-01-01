@@ -444,7 +444,12 @@ class Directional(Orders):
         require(self._armed is not None, INVALID)
         session, book, expected, q, stamp = self._armed
         now = self._clock(self._last)
-        require(0 <= now - stamp < QUOTE_MS and 0 <= now - q.at_ms < QUOTE_MS, EXPIRED)
+        # 定价成功后只用已复核的最新报价。原账户快照与首轮盘口
+        # 已在首次核验时通过；发送前仍由适配器重取全账户及保护。
+        if self._priced:
+            require(0 <= now - self._priced_at < QUOTE_MS, EXPIRED)
+        else:
+            require(0 <= now - stamp < QUOTE_MS and 0 <= now - q.at_ms < QUOTE_MS, EXPIRED)
         require(
             self.run._ready(session)
             and row == expected
@@ -509,6 +514,7 @@ class Directional(Orders):
                 )
         else:
             require(self.run.rule.recheck(d.prediction, max(d.cost, cost)), UNSAFE)
+        self._priced_at = sizing["entryQuoteAt"]
         self._priced = True
 
     def consume(self, row, at, occupied):

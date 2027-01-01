@@ -1103,11 +1103,11 @@ class DemoAPI:
             if not approval or approval[0] != body or deadline != approval[4]:
                 raise EntryCheck("entry_intent")
             self._identity()
-            balance = funds(self.balance(), self._reader.server_ms())
-            if len(approval) == 5 and (
-                balance.equity != approval[3].equity or balance.available != approval[3].available
-            ):
-                raise Rejected("预算复核时资金发生变化")
+            # 组合委托稍后必定重新读取完整账户（含余额），不重复请求余额。
+            if len(approval) == 5:
+                balance = funds(self.balance(), self._reader.server_ms())
+                if balance.equity != approval[3].equity or balance.available != approval[3].available:
+                    raise Rejected("预算复核时资金发生变化")
         else:
             self.verify()
         symbol = body["instId"]
@@ -1115,8 +1115,13 @@ class DemoAPI:
         at = self._reader.server_ms()
         raw_public = self._reader.get(Endpoint.PUBLIC, **query)
         raw_account = self._reader.get(Endpoint.PRODUCTS, **query)
-        public = catalog(raw_public, at)
-        account = catalog(raw_account, at)
+        # 本次是单币只读核验。空列表、暂停合约、字段不合格及重复
+        # 单币结果均不改变其他币种的账户或保护证据。
+        try:
+            public = catalog(raw_public, at)
+            account = catalog(raw_account, at)
+        except (Rejected, ArithmeticError) as exc:
+            raise EntryCheck("entry_catalog") from exc
         result = intersection(public, account, set(banned_at(at) | quarantined(at)))
         product = result.products.get(symbol)
         if product is None:
