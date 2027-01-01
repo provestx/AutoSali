@@ -97,11 +97,13 @@ public struct DemoModules: Decodable, Sendable {
 public struct ModuleCatalog: Sendable {
   public private(set) var library: DemoModules?
   public private(set) var requestID: UUID?
+  public private(set) var changingSelection = false
   public private(set) var failure: String?
   private var revision: String?
 
   public init() {}
-  public mutating func begin(revision: String?) -> UUID {
+  public mutating func begin(revision: String?, changingSelection: Bool = false) -> UUID {
+    self.changingSelection = changingSelection
     let id = UUID()
     requestID = id
     self.revision = revision
@@ -110,6 +112,7 @@ public struct ModuleCatalog: Sendable {
   public mutating func finish(_ id: UUID, result: Result<DemoModules, Error>) {
     guard id == requestID else { return }
     requestID = nil
+    changingSelection = false
     switch result {
     case .success(let value):
       library = value
@@ -119,7 +122,7 @@ public struct ModuleCatalog: Sendable {
     }
   }
   public func issue(at current: String?) -> String? {
-    if requestID != nil { return "正在检查策略目录…" }
+    if requestID != nil { return changingSelection ? "正在切换策略…" : "正在检查策略目录…" }
     if let failure {
       return library == nil ? failure : failure + " 当前显示上次结果，仅供查看，请重新检查。"
     }

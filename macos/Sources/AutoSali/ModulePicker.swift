@@ -22,9 +22,18 @@
           Text("模拟策略").font(.headline)
           Spacer()
           if catalog.requestID != nil { ProgressView().controlSize(.small) }
-          Button("检查策略目录") { request() }.accessibilityIdentifier("modules.check")
+          Button("检查策略目录") { request() }
+            .disabled(catalog.requestID != nil).accessibilityIdentifier("modules.check")
         }
-        row(item.strategy + " · 双腿", option: nil)
+        if let saved = catalog.library {
+          if !saved.active.isEmpty && !model.demo.hasModuleSelection {
+            Text("上次选择的策略已撤销、过期或与当前模型不兼容。请明确选择其他策略。")
+              .foregroundStyle(Style.amber)
+          }
+          row(item.strategy + " · 双腿", option: nil)
+        } else if catalog.failure != nil {
+          Text("未能读取已保存的策略，未切换为双腿。请重新检查。").foregroundStyle(Style.amber)
+        }
         if let library = catalog.library {
           ForEach(library.options) { option in
             row(option.label + (option.choice.directional ? " · 独立多空" : " · 双腿"), option: option)
@@ -36,23 +45,26 @@
           }
         }
         if let issue {
-          Text(issue).font(.callout).foregroundStyle(Style.amber).fixedSize(horizontal: false, vertical: true)
+          Text("策略目录 · " + issue).font(.callout).foregroundStyle(Style.amber).fixedSize(horizontal: false, vertical: true)
         } else if let library = catalog.library {
-          Text(library.options.isEmpty ? "当前模型没有其他兼容策略。" : "已核对发行来源和兼容范围。").font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+          Text(library.options.isEmpty ? "可检查策略目录以选择其他策略。" : "已核对发行来源和兼容范围。").font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
         if let option = model.demo.moduleOption, option.choice.directional {
           Text("逐币判断方向，允许全部做多、全部做空或空仓。每 15 分钟复评。")
             .font(.callout).foregroundStyle(.secondary)
         }
         Toggle("满仓探索 · 仅限模拟专户", isOn: $model.demo.moduleCash)
-          .disabled(locked || model.demo.moduleOption?.cash != true)
+          .disabled(!model.demo.canChooseModuleCash || model.demoStatus?.processing == true)
           .accessibilityIdentifier("modules.cash")
         Text(model.demo.moduleOption?.cash == true
           ? "按可用 USDT 分配保证金，仍受每币上限、深度和风险约束。"
           : "当前策略或模型授权未开放这项预算。")
           .font(.caption).foregroundStyle(.secondary)
       }
-      .disabled(catalog.requestID != nil || model.disabled)
+      .onChange(of: model.connected && !model.replacedWindow, initial: true) { _, connected in
+        if connected && catalog.library == nil { request(restore: true) }
+      }
+      .disabled(model.disabled)
       .confirmationDialog("确认更换模拟策略？", isPresented: Binding(
         get: { panel.proposed != nil }, set: { if !$0 { panel.proposed = nil } }), presenting: panel.proposed
       ) { key in
@@ -68,7 +80,7 @@
       HStack {
         Text(label).fontWeight(.medium)
         Spacer()
-        if model.demo.moduleOption == option {
+        if model.demo.hasModuleSelection && model.demo.moduleOption == option {
           Label("已选择", systemImage: "checkmark.circle").foregroundStyle(Style.teal)
         } else if let option, catalog.library?.active != option.id {
           Button("安装并选择") { panel.rollback = false; panel.proposed = option.id }
@@ -84,21 +96,19 @@
       }.disabled(locked)
     }
 
-    private func request(_ key: String? = nil, undo: Bool = false) {
+    private func request(_ key: String? = nil, undo: Bool = false, restore: Bool = false) {
       guard catalog.requestID == nil, key == nil || !locked else { return }
       let confirmed = key == nil ? nil : catalog.library
-      let id = model.demo.moduleCatalog.begin(revision: model.demoStatus?.revision)
-      model.demo.cancel()
+      let revision = model.demoStatus?.revision
+      let id = model.demo.moduleCatalog.begin(revision: revision, changingSelection: key != nil)
+      if key != nil { model.demo.cancel() }
       Task {
         do {
-          let result = try await Client().demoModules(item, confirmed: confirmed, key: key, rollback: undo)
+          let result = try await Client().demoModules(item, confirmed: confirmed, key: key, rollback: undo, restore: restore)
           guard model.demo.pairSelection == item, catalog.requestID == id else { return }
-          model.demo.moduleCatalog.finish(id, result: .success(result))
-          guard issue == nil, let key else { return }
-          model.demo.moduleOption = result.options.first { $0.id == key }
-          model.demo.moduleCash = false
+          model.demo.finishModules(id, result: .success(result))
         } catch {
-          model.demo.moduleCatalog.finish(id, result: .failure(error))
+          model.demo.finishModules(id, result: .failure(error))
         }
       }
     }

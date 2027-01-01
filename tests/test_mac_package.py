@@ -38,10 +38,10 @@ def test_only_expected_payload_and_no_overwrite(source):
     (source / "Scripts" / ".env").write_bytes(b"local")
     (source / "Sources" / "report.json").write_bytes(b"local")
     assert build(source).returncode == 0
-    path = source.parent / "dist" / "AutoSali-Mac-0.6.23.zip"
+    path = source.parent / "dist" / "AutoSali-Mac-0.6.24.zip"
     original = path.read_bytes()
     with ZipFile(path) as files:
-        prefix = "AutoSali-Mac-0.6.23/"
+        prefix = "AutoSali-Mac-0.6.24/"
         assert files.testzip() is None
         logo = files.read(prefix + "Sources/AutoSaliCore/Resources/AutoSali.png")
         assert logo.startswith(b"\x89PNG") and logo[16:24] == (1600).to_bytes(4, "big") * 2
@@ -67,7 +67,7 @@ def test_no_account_in_review(source, change):
     review = source / "Sources" / "AutoSaliCore" / "Resources" / "review.json"
     review.write_text(json.dumps(json.loads(review.read_text()) | change))
     assert build(source).returncode != 0
-    assert not (source.parent / "dist" / "AutoSali-Mac-0.6.23.zip").exists()
+    assert not (source.parent / "dist" / "AutoSali-Mac-0.6.24.zip").exists()
 
 
 def test_no_links_to_external_swift_files(source):
@@ -75,7 +75,7 @@ def test_no_links_to_external_swift_files(source):
     example.write_text("outside")
     (source / "Scripts" / "link.swift").symlink_to(example)
     assert build(source).returncode != 0
-    assert not (source.parent / "dist" / "AutoSali-Mac-0.6.23.zip").exists()
+    assert not (source.parent / "dist" / "AutoSali-Mac-0.6.24.zip").exists()
 
 
 def test_model_selection_works_without_swiftui_state_macro(source):
@@ -84,7 +84,10 @@ def test_model_selection_works_without_swiftui_state_macro(source):
     assert not re.search(r"@State\b", page)
     assert "@ObservedObject var desk: ReleaseDesk" in page
     assert 'op: "installUnified"' not in page
-    assert 'accessibilityIdentifier("demo.pair.select")' in page
+    assert "demo.pair.select" not in page and "使用此模型" not in page
+    assert "desk.loadInstalledIfNeeded()" in page
+    assert "model.demo.pairSelection = item" in page
+    assert 'accessibilityIdentifier("demo.pair.seats")' in page
     assert "demo.horizon" not in page and "desk.name(for: status)" in page
     assert "guard hasSession, let status else { return .pair }" in page
     assert "model.demo.mode == sessionMode" in page
@@ -164,7 +167,12 @@ def test_strategy_center_and_brand_are_accessible_before_configuration(source):
     assert "flow = result" in updates and "candidate = result" in updates
     assert "配对模型" not in updates + page
     assert "checkComponents" not in updates and "modelPanel" not in updates
-    for control in ("check", "install", "confirm"):
+    assert "验证已安装模型" not in updates + page
+    assert "desk.loadInstalledIfNeeded()" in updates
+    assert "flow == nil, candidate == nil, flowProgress == nil" in updates
+    assert "saved.map { .selected($0) } ?? .installed" in updates
+    assert 'Button("检查更新") { desk.requestFlow(latest: true) }' in updates
+    for control in ("install", "confirm"):
         assert f'accessibilityIdentifier("model.flow.{control}")' in updates
     assert "if desk.approval?.request.channel == channel" in updates
     assert "PairedColumns(" in page

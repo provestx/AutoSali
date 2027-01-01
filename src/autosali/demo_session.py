@@ -919,6 +919,11 @@ class DemoSession:
                 raise Rejected(portfolio.UNVERIFIED)
             if status["startedAt"]:
                 historical = identity(prior).get("pairHistorical", False)
+            if not status["startedAt"] and choice is None:
+                from .strategies.modules import Library
+
+                if Library().snapshot()[1] is not None:
+                    raise Rejected("已选择独立策略，请核对选择后启动")
             run = PairRun(
                 historical=historical,
                 api=binding.api,

@@ -32,8 +32,8 @@ async def dispatch(control, req, window, peer):
     )
     require(not getattr(control, "parts_busy", False), "正在核验其他组件，请稍后重新检查")
     action = req.get("action")
-    require(action in ("list", "install", "rollback"), "不支持此操作")
-    write = action != "list"
+    require(action in ("restore", "list", "install", "rollback"), "不支持此操作")
+    write = action in ("install", "rollback")
     fields(
         req,
         "op",
@@ -56,6 +56,20 @@ async def dispatch(control, req, window, peer):
     control.parts_busy = True
     try:
         control.lease.heartbeat()
+        # 无独立选择时立即恢复双腿，不依赖在线目录。旧库只存模块摘要，
+        # 恢复独立选择时自动从签名目录取得对应模型的授权，不改写用户选择。
+        if action == "restore":
+            generation, active, prior = Library().snapshot()
+            if active is None:
+                return {
+                    "modules": {
+                        "generation": generation,
+                        "active": "",
+                        "prior": prior or "",
+                        "canRollback": False,
+                        "options": [],
+                    }
+                }
         revision = control.demo.revision
         target = REVIEW.next(now_ms())
         library, options, origins = await asyncio.wait_for(

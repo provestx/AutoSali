@@ -66,6 +66,14 @@
       flowAt = Int(Date.now.timeIntervalSince1970 * 1000)
     }
 
+    // 只读取已安装版本，不覆盖待确认的安装或回退，也不选择新版本。
+    func loadInstalledIfNeeded() {
+      #if !AUTOSALI_MAC_CHECK
+        guard flow == nil, candidate == nil, flowProgress == nil else { return }
+        requestFlow()
+      #endif
+    }
+
     func requestFlow(installing item: FlowCheck? = nil, latest: Bool = false, previous: Bool = false) {
       guard flowProgress == nil else { return }
       if let item {
@@ -73,7 +81,6 @@
       }
       confirmOperators = false
       candidate = nil
-      if item == nil && !previous && !latest { flow = nil }
       flowIssue = nil
       flowNotice = nil
       flowProgress = item == nil ? "正在检查模型…" : "正在验证模型和策略…"
@@ -266,6 +273,9 @@
           softwarePanel.disabled(desk.busy || console.replacedWindow)
         } else {
           flowPanel
+            .onChange(of: console.connected && !console.replacedWindow, initial: true) { _, connected in
+              if connected { desk.loadInstalledIfNeeded() }
+            }
         }
         if software && desk.lastChannel == channel {
           if let text = desk.progress {
@@ -384,10 +394,6 @@
     private var flowPanel: some View {
       Panel(desk.name(for: console.demoStatus), "每 15 分钟评估一次。安装不会启动模拟交易。") {
         HStack {
-          Button("验证已安装模型") { desk.requestFlow() }
-            .buttonStyle(.borderedProminent)
-            .disabled(!console.connected || console.replacedWindow || desk.flowProgress != nil)
-            .accessibilityIdentifier("model.flow.check")
           Button("检查更新") { desk.requestFlow(latest: true) }
             .disabled(!console.connected || console.replacedWindow || desk.flowProgress != nil)
           if desk.flow != nil {
@@ -417,7 +423,7 @@
           Label("上次检查 · " + Style.date(desk.flowAt), systemImage: "clock")
             .font(.caption).foregroundStyle(.secondary)
           if flow.operators {
-            Label("已安装并验证", systemImage: "checkmark.circle")
+            Label("已安装", systemImage: "checkmark.circle")
               .foregroundStyle(Style.teal)
             Button("前往模拟盘会话") {
               console.demo.mode = .pair

@@ -147,10 +147,17 @@ async def test_window_and_rollback(tmp_path, monkeypatch):
         )
         return result["modules"]
 
+    monkeypatch.setattr(ui, "Library", lambda: m.Library(tmp_path / "parts"))
+    assert (await call("restore"))["active"] == ""
     state = await call("list")
     key = state["options"][0]["choice"]["module"]
     state = await call("install", generation=0, confirmed=True, key=key)
     assert state["active"] == key and state["canRollback"]
+    control.module_offer = None
+    library = m.Library(tmp_path / "parts")
+    saved = await call("restore")
+    assert saved["active"] == key and saved["generation"] == 1
+    assert any(row["choice"]["module"] == key for row in saved["options"])
 
     def refused():
         raise Rejected("busy")
