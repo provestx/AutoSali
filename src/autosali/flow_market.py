@@ -65,6 +65,8 @@ def _reason(exc):
 class FlowMarket:
     """构造时核对已装组件。step 只更新本机库存快照，绝不等待公共采集或模型。"""
 
+    observer = None
+
     def __init__(self, *, version, manifest, root, historical=False):
         require(
             type(manifest) is str
@@ -227,8 +229,20 @@ class FlowMarket:
         state["issuedMs"] = result.target_ms if result else 0
         return state
 
+    def _observe(self, t, *packet):
+        if self.observer is not None:
+            try:
+                self.observer.offer(t, *packet)
+            except Exception:  # noqa: BLE001
+                self.observer_failed = True
+
     def close(self):
         self._stop.set()
+        if self.observer is not None:
+            try:
+                self.observer.close()
+            except Exception:  # noqa: BLE001
+                self.observer_failed = True
         with self._lock:
             if self._thread is None:
                 self._feed.close()
@@ -462,9 +476,12 @@ class FlowMarket:
             return result
 
     def _slot(self, t):
+        self._pending_capture = ()
         try:
             self._collect_slot(t)
         finally:
+            self._observe(t, *self._pending_capture)
+            self._pending_capture = ()
             # 预告仅保存一次，不能因辅助写入失败改写已完成的预测或签发。
             if self._book.edges:
                 try:
@@ -609,6 +626,8 @@ class FlowMarket:
                 if tails[name][1] is None:
                     raise Rejected(f"{name} {error}")
             data, proof, ranks, q15 = book.packet(t, tails, fees)
+            if self.observer is not None:
+                self._pending_capture = book, data.copy(), proof, ranks
             self.inventory_tape = t, {k: tuple(data["rows"][k][-61:]) for k in ranks}
             self._rank = t, ranks, data["ready_ms"], data["uncertainty_ms"]
             self._show(status="frozen", reason="行情已齐，等待下一轮评估", ranked=len(ranks))
@@ -625,6 +644,13 @@ class FlowMarket:
         require(now + u < t, "本格已过签发时刻")
         # 无风险窗也先收预测。未对账、超时、风险超限均不能擦掉已登记的观察。
         pin = pair.record(data, **proof)
+        if self.observer is not None:
+            try:
+                base = self.materials.digest, pair.recorded_groups(pin), feed.clock()
+            except Exception:  # noqa: BLE001
+                base = None
+            self._observe(t, *self._pending_capture, base)
+            self._pending_capture = ()
         tape.record(t, pin, q15, catalog)
         if self._first_live is None:
             self._first_live = t
