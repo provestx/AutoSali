@@ -92,6 +92,7 @@ def preview(
             require(intent.action == "enter", "方向、收益或尾部不合格")
             ceiling = min(
                 funds.equity * w.gross_bps / 10000 - held.notional,
+                funds.equity * (w.review.perSymbolBps if w.review else 2500) / 10000,
                 capacity,
                 unit * min(q.ask_units, q.bid_units),
             )
@@ -149,6 +150,7 @@ def preview(
                     "quantity": str(order.quantity),
                     "limit": str(order.price),
                     "estimatedCostBps": str(actual),
+                    "ceilingBps": bps,
                     "estimatedNetBps": str(net),
                     "exitReserve": str(order.reservation.notional * DEMO_EXIT_COST),
                     "sizing": sizing,
@@ -183,10 +185,12 @@ def stage_limit(
     slippage,
     protected,
     settled,
+    strong=None,
 ):
     """分级增仓仅计算保本数量上界。没有连续保护、真实回执及独立复核不得发单。"""
     require(
         w.adds
+        and (w.review is None or strong is True)
         and pin == w.pin
         and type(previous) is int
         and previous < w.target

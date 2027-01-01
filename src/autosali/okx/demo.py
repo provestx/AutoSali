@@ -568,6 +568,17 @@ class DemoAPI:
             "at_ms": self._reader.server_ms(),
         }
 
+    def _fixture_run(self, run):
+        if self._source != "fixture" or type(self._mock_transport) is not httpx.MockTransport:
+            return False
+        from ..explore_fixture import FixtureRun
+
+        return (
+            type(run) is FixtureRun
+            and run.api is self
+            and self._client._transport is self._mock_transport
+        )
+
     @_operation
     def start(self, *, strategy=None, target_percent=0, public_input=False, fifteen=None) -> dict:
         from .features import Features
@@ -577,7 +588,7 @@ class DemoAPI:
             from ..demo_pair import PairRun
 
             if (
-                type(fifteen) not in (Run, PairRun)
+                (type(fifteen) not in (Run, PairRun) and not self._fixture_run(fifteen))
                 or (
                     type(fifteen) is PairRun
                     and (self._source != "okx_demo" or not fifteen.authorized(self, target_percent))
@@ -1485,7 +1496,7 @@ class DemoAPI:
 
         self._ready()
         if (
-            type(self._fifteen) is not PairRun
+            (type(self._fifteen) is not PairRun and not self._fixture_run(self._fifteen))
             or not self._running
             or self._exits_only
             or self._write_hold
@@ -1803,7 +1814,9 @@ class DemoAPI:
             cash=cash,
             settled=settled,
         )
-        if pair:
+        if self._fixture_run(self._fifteen):
+            self._fifteen.recheck(forecast, order, self.sizing)
+        elif pair:
             self._fifteen.orders.recheck(forecast, order, self.sizing)
         elif self._fifteen and self._fifteen.rule.coverCosts:
             fresh_cost = sum(

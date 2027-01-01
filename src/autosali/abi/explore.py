@@ -8,6 +8,7 @@ from autosali.okx.notices import banned_at
 from autosali.okx.products import intersection
 from autosali.okx.reviews import quarantined
 from autosali.strategies.contract import encode
+from autosali.strategies.explore_review import Review
 from autosali.strategies.modules import CASH, SCOPE, resolve
 from autosali.updates.payload import decode, fields, require, sha, trusted
 
@@ -28,6 +29,7 @@ class Window:
     loss_bps: int
     adds: int
     pin: str
+    review: Review | None = None
 
 
 def bind(material, registry, grants, target, choice, *, confirmation, model, strategy, revoked):
@@ -73,6 +75,7 @@ def bind(material, registry, grants, target, choice, *, confirmation, model, str
             "maxGrossBps",
             "maxDeficitBps",
             "maxAdds",
+            *(["review"] if role == "strategy" and "review" in item else []),
         )
         require(
             encode(item) == raw
@@ -109,6 +112,7 @@ def bind(material, registry, grants, target, choice, *, confirmation, model, str
         limit("maxDeficitBps"),
         limit("maxAdds") if model_adds == strategy_adds else 0,
         sha(encode([choice, {k: v for k, v in confirmation.items() if k != "target"}])),
+        Review.parse(caps[1]["review"]) if "review" in caps[1] else None,
     )
 
 
