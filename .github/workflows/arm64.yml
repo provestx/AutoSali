@@ -1,4 +1,4 @@
-name: AutoSali 0.6.20 · Apple 芯片、采集与决策与打包验收
+name: AutoSali 0.6.20 · Apple 芯片、采集、决策和打包验收
 on:
   push:
     branches: ["publish/arm64-0620"]
@@ -14,8 +14,8 @@ jobs:
         run: |
           set -euo pipefail
           git init -q
-          git fetch -q --no-tags --depth=1 https://github.com/provestx/AutoSali.git c0f019bcb54c7cd69d0ef066b64a5ae963dac083
-          test "$(git rev-parse 'FETCH_HEAD^{tree}')" = c8424197b8722fa3cd8eed335edf72a949798bca
+          git fetch -q --no-tags --depth=1 https://github.com/provestx/AutoSali.git dc292c31e6f465338491d8d07154c850fab9a8a4
+          test "$(git rev-parse 'FETCH_HEAD^{tree}')" = 519e20ddceb786b300959ea48426945062f52e8e
           git archive FETCH_HEAD | tar -xf -
           test "$(uname -m)" = arm64
       - name: 行情进度、会话和导出测试
@@ -41,8 +41,8 @@ jobs:
         run: |
           set -euo pipefail
           git init -q
-          git fetch -q --no-tags --depth=2 https://github.com/provestx/AutoSali.git c0f019bcb54c7cd69d0ef066b64a5ae963dac083
-          test "$(git rev-parse 'FETCH_HEAD^{tree}')" = c8424197b8722fa3cd8eed335edf72a949798bca
+          git fetch -q --no-tags --depth=2 https://github.com/provestx/AutoSali.git dc292c31e6f465338491d8d07154c850fab9a8a4
+          test "$(git rev-parse 'FETCH_HEAD^{tree}')" = 519e20ddceb786b300959ea48426945062f52e8e
           git checkout -q --detach FETCH_HEAD
       - name: 隔离数据库回归，验证缓存、费率刷新、模拟意图和升级
         run: |
@@ -67,9 +67,9 @@ jobs:
           from pathlib import Path
           raw = Path("dist/AutoSali-0.6.20.zip").read_bytes()
           version, items = software(raw, sha(raw), "0.6.19")
-          assert sha(raw) == "afe8425ff16b2218627f6502692e30e8abdd99615bd8912e1ec54b4def75adc7"
+          assert sha(raw) == "30360ac8be4e272b2132cc10daa7d85e2711932d3e3eecfd1635321a8fab043e"
           assert version == "0.6.20"
-          assert items["SOURCE_COMMIT.txt"].strip() == b"c0f019bcb54c7cd69d0ef066b64a5ae963dac083"
+          assert items["SOURCE_COMMIT.txt"].strip() == b"dc292c31e6f465338491d8d07154c850fab9a8a4"
           PY
 
   migration:
@@ -81,8 +81,8 @@ jobs:
         run: |
           set -euo pipefail
           git init -q
-          git fetch -q --no-tags --depth=2 https://github.com/provestx/AutoSali.git c0f019bcb54c7cd69d0ef066b64a5ae963dac083
-          test "$(git rev-parse 'FETCH_HEAD^{tree}')" = c8424197b8722fa3cd8eed335edf72a949798bca
+          git fetch -q --no-tags --depth=2 https://github.com/provestx/AutoSali.git dc292c31e6f465338491d8d07154c850fab9a8a4
+          test "$(git rev-parse 'FETCH_HEAD^{tree}')" = 519e20ddceb786b300959ea48426945062f52e8e
           git checkout -q --detach FETCH_HEAD
       - name: 279 合约旧缓存迁移与双缓存重启
         run: |
