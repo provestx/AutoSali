@@ -43,14 +43,15 @@ def _fault(reason, **_):
 
 
 class Public:
-    def __init__(self, stop):
+    def __init__(self, stop, *, workers=8):
+        self.requests = 0
         self.stop = stop
         self.client = httpx.Client(timeout=4, trust_env=False, follow_redirects=False)
         self.time = ExchangeTime(now_ms, _fault)
         self.sync_lock = Lock()
         self.locks = {route: Lock() for route in PACE}
         self.next = {}
-        self.workers = ThreadPoolExecutor(max_workers=8, thread_name_prefix="flow-public")
+        self.workers = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="flow-public")
 
     def close(self):
         self.workers.shutdown(wait=True, cancel_futures=True)
@@ -85,6 +86,7 @@ class Public:
         with self.locks[route]:
             self.wait(self.next.get(route, 0) - ticks())
             self.next[route] = ticks() + PACE[route]
+        self.requests += 1
         try:
             resp = self.client.get(
                 ORIGIN + "/api/v5/" + route,

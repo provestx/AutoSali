@@ -3,6 +3,7 @@
 import re
 import sqlite3
 import time
+from copy import copy
 from threading import Event, Lock, Thread
 
 from .abi.demo_flow import INPUT
@@ -91,10 +92,13 @@ class FlowMarket:
             self._first_live = None
             self._baseline = {}
             self._history = None
+            self._eligible = set()
             if historical is True:
-                from .flow_history_feed import History
+                from .flow_checkpoint import Cache
 
-                self._history = History(self._book)
+                self._history = Cache(self._tape.root.parent)
+                self._worker = None
+                self._prefix = {}
             self._book.edges = {
                 s: {int(k): v for k, v in table.items()}
                 for s, table in self._tape.schedules().items()
@@ -146,7 +150,7 @@ class FlowMarket:
             ),
             "本格预测或可见资金费无效",
         )
-        return self._pair.decide(
+        result = self._pair.decide(
             journal=journal,
             inventory=inventory,
             quotes=quotes,
@@ -154,6 +158,11 @@ class FlowMarket:
             additional_bps=additional_bps,
             force_exit=force_exit,
         )
+
+        self._show(
+            decisionTarget=forecast.target_ms, decision=result.action, decisionReason=result.reason
+        )
+        return result
 
     def _roster(self, t):
         stamp, names, ready, u = self._rank
@@ -214,71 +223,131 @@ class FlowMarket:
         self._show(mature=len(complete), history=0, labelReason=missing[0] if missing else "")
         return complete
 
-    def _bootstrap(self, t, live, prior):
-        """只补本场开始前的基准。实收已出现但未核清或有孤件的格绝不改走历史。"""
-        feed, tape, pair = self._feed, self._tape, self._pair
-        if self._history is None or len(live) == 96:
-            self._baseline.clear()
-            return {}, prior
+    def _prepare_history(self, t, book, catalog, missing):
         from .abi.flow_history import replay
-        from .updates.payload import sha
+        from .flow_history_feed import History
 
-        stamps = range(t - 104 * STEP, t - 8 * STEP, STEP)
-        recorded = tape.pins(t)
-        missing = {s for s in stamps if s not in recorded and s < (self._first_live or t)}
-        self._baseline = {s: b for s, b in self._baseline.items() if s in missing}
-        self._show(history=len(self._baseline))
-        if not missing:
-            return {}, prior
-        profile = pair.store._profile(t)
+        started = time.monotonic()
+        public = Public(self._stop, workers=2)
+        # 独立连接与校时，按路由共用限速。预热只使用两个工作线程。
+        public.locks, public.next = self._feed.locks, self._feed.next
+        public.history_catalog = catalog
+        book.feed = public
         try:
-            if self._baseline.keys() != missing or prior is None:
-                self._show(status="replay", reason="准备公开历史与独立结算日历", ready=0)
-                self._history.collect(
-                    t, deadline=t - 105_000, progress=lambda n: self._show(ready=n)
-                )
-            if prior is None:
-                # 历史只能用于启动成交额。已有的真实成交额和估值状态优先。
-                existing = tape.observed_since(t - 95 * STEP, t)
-                prefix = []
-                for s in range(t - 95 * STEP, t, STEP):
-                    if s in existing:
-                        q15 = tape.data(s)[1]
-                    else:
-                        require(s < (self._first_live or t), "中途缺格，保留真实估值边界")
-                        q15 = self._history.q15(s)
-                    prefix.append([s // MINUTE, q15])
-                raw = pair.warm(t, prefix, history_pin=pair.kernel.marks.digest(prefix))
-                prior = raw, sha(raw)
-            self._show(status="replay", reason="按当时截止线逐格复算历史")
-            gaps = 0
-            for s in sorted(missing - self._baseline.keys(), reverse=True):
-                if self._stop.is_set() or feed.sync()[0] >= t - 95_000:
+            history = History(book, self._history)
+            self._show(
+                historyTarget=t,
+                historyReason="",
+                historyReady=0,
+                feeReady=0,
+                historyPool=len(book.specs),
+            )
+            history.collect(
+                t,
+                deadline=public.sync()[0] + 6 * STEP,
+                progress=lambda n: self._show(historyReady=n, historyPool=len(history.assets)),
+                funding_progress=lambda n: self._show(feeReady=n),
+            )
+            prefix = {s: history.q15(s) for s in range(t - 95 * STEP, t, STEP)}
+            with self._lock:
+                self._prefix = prefix
+            self._show(cachedMinutes=history.hits)
+            for stamp in sorted(missing, reverse=True):
+                if self._stop.is_set():
                     break
                 try:
-                    require(
-                        not any(
-                            pair.store._path(profile, s, k).exists() for k in ("forecast", "labels")
-                        ),
-                        "实收孤件禁止历史覆盖",
+                    slot = history.slot(stamp)
+                    row = self._history.baseline(
+                        self._pair,
+                        stamp,
+                        slot,
+                        lambda s=stamp, x=slot: replay(self._pair, s, x, public.sync),
                     )
-                    slot = self._history.slot(s)
-                    self._baseline[s] = replay(pair, s, slot, feed.sync)
-                    self._show(history=len(self._baseline))
-                except (ValueError, KeyError, TypeError, ArithmeticError, IndexError) as e:
-                    gaps += 1
-                    if gaps == 1:
-                        self._show(labelReason="历史复算未齐，" + _reason(e))
-            if gaps == 0 and len(self._baseline) + len(live) < 96:
-                self._show(labelReason="历史复算尚未齐备，下一格继续")
-        except (ValueError, KeyError, TypeError, ArithmeticError, OSError, sqlite3.Error) as e:
-            self._show(labelReason="历史预热未完成，" + _reason(e))
-        return self._baseline.copy(), prior
+                    with self._lock:
+                        if stamp not in self._eligible:
+                            continue
+                        self._baseline[stamp] = row
+                        self._status.update(checkpoint=stamp, history=len(self._baseline))
+                except (ValueError, KeyError, IndexError, ArithmeticError) as exc:
+                    self._show(historyReason=_reason(exc))
+        except Exception as exc:  # noqa: BLE001
+            self._show(historyReason=_reason(exc))
+        finally:
+            public.close()
+            self._show(
+                historyMs=int(1000 * (time.monotonic() - started)), historyRequests=public.requests
+            )
+
+    def _schedule(self, t, missing):
+        if self._worker and self._worker.is_alive():
+            return
+        book = copy(self._book)
+        book.cache = {k: v.copy() for k, v in book.cache.items()}
+        book.conflicts = book.conflicts.copy()
+        book.edges = {k: v.copy() for k, v in book.edges.items()}
+        self._worker = Thread(
+            target=self._prepare_history,
+            args=(t, book, self._feed.history_catalog, missing),
+            daemon=True,
+            name="history-replay",
+        )
+        self._worker.start()
+
+    def _bootstrap(self, t, live, prior, *, schedule=True):
+        from .updates.payload import sha
+
+        if self._history is None or len(live) == 96:
+            with self._lock:
+                self._eligible = set()
+                self._baseline.clear()
+            self._show(history=0)
+            return {}, prior
+        tape, pair = self._tape, self._pair
+        stamps = range(t - 104 * STEP, t - 8 * STEP, STEP)
+        recorded = tape.pins(t)
+        profile = pair.store._profile(t)
+
+        def clean(s):
+            return s < (self._first_live or t) and not any(
+                pair.store._path(profile, s, k).exists() for k in ("forecast", "labels")
+            )
+
+        missing = {s for s in stamps if s not in recorded and clean(s)}
+        with self._lock:
+            self._eligible = missing
+            self._baseline = {s: b for s, b in self._baseline.items() if s in missing}
+            baseline = self._baseline.copy()
+            prefix = self._prefix
+        self._show(history=len(baseline))
+        if schedule and (missing - baseline.keys() or prior is None):
+            self._schedule(t, missing - baseline.keys())
+        if schedule:
+            return baseline, prior
+        if prior is None and prefix:
+            existing = tape.observed_since(t - 95 * STEP, t)
+            values = []
+            for s in range(t - 95 * STEP, t, STEP):
+                if s in existing:
+                    q = tape.data(s)[1]
+                elif s in prefix and clean(s):
+                    q = prefix[s]
+                else:
+                    return baseline, None
+                values.append([s // MINUTE, q])
+            raw = pair.warm(t, values, history_pin=pair.kernel.marks.digest(values))
+            prior = raw, sha(raw)
+        return baseline, prior
 
     def _slot(self, t):
         feed, book, pair, tape = self._feed, self._book, self._pair, self._tape
         self._show(
-            targetMs=t, status="catalog", reason="核对本格独立公开母集", pool=0, ready=0, ranked=0
+            targetMs=t,
+            status="catalog",
+            reason="核对本格独立公开母集",
+            pool=0,
+            ready=0,
+            ranked=0,
+            valuation=False,
         )
         feed.until(t - STEP + 1000)
         catalog = feed.catalog(t)
@@ -304,10 +373,20 @@ class FlowMarket:
             raise Rejected(f"预热缺 {len(gaps)} 币，{first} {gaps[first]}")
         self._show(status="funding", reason="核对独立结算日历与实际结算")
         fees, errors = feed.batch(book.funding, book.names, book.end - 10_000, attempts=2)
-        historical, prior = self._bootstrap(t, expected, prior)
+        try:
+            self._bootstrap(t, expected, prior)
+        except (ValueError, KeyError, TypeError, ArithmeticError, OSError, sqlite3.Error) as exc:
+            self._show(historyReason=_reason(exc))
+        self._show(valuation=prior is not None)
         # 任何一个进入排名的币缺费率，均由独立冻结检查拒绝本格。
         self._show(status="tail", reason="等待末根确认，收盘后补尾")
         feed.until(book.end - 10_000)
+        try:
+            historical, prior = self._bootstrap(t, expected, prior, schedule=False)
+        except (ValueError, KeyError, TypeError, ArithmeticError, OSError, sqlite3.Error) as exc:
+            historical, prior = {}, None
+            self._show(labelReason=_reason(exc))
+        self._show(valuation=prior is not None)
         feed.sync(force=True)
         feed.until(book.end + 1200)
         tails, gaps = feed.batch(
@@ -350,11 +429,17 @@ class FlowMarket:
             reason=self._status.get("labelReason") or "已收预测，继续积累实际标签",
         )
         if prior is None:
+            self._show(reason="连续估值尚未建立，保留观察")
             return
         state, state_pin = prior
         advanced = pair.advance(t, pin, state, state_pin)
         tape.advance(t, advanced)
         if len(expected) + len(historical) < 96:
+            self._show(
+                reason=self._status.get("labelReason")
+                or self._status.get("historyReason")
+                or "风险窗不足 96 格"
+            )
             return
         require(extra, "本格缺少可核定的资金费上界")
         with self._lock:
@@ -384,7 +469,15 @@ class FlowMarket:
                     now, _ = feed.sync()
                     t = REVIEW.next(now)
                     if t - now > FREEZE:
-                        self._slot(t)
+                        began = time.monotonic()
+                        before = feed.requests
+                        try:
+                            self._slot(t)
+                        finally:
+                            self._show(
+                                slotMs=int(1000 * (time.monotonic() - began)),
+                                slotRequests=feed.requests - before,
+                            )
                 except Exception as e:  # noqa: BLE001 - 公共采集故障不得退出保护线程。
                     self._show(status="blocked", reason=_reason(e))
                 if self._stop.is_set():
@@ -392,6 +485,13 @@ class FlowMarket:
                 try:
                     if t:
                         feed.until(t + 1000)
+                        if self._status.get("targetMs") == t:
+                            with self._lock:
+                                metrics = self._status.copy()
+                            metrics["missedDeadline"] = (
+                                feed.clock()[0] >= t and metrics.get("recorded") != t
+                            )
+                            self._tape.diagnostic(t, metrics)
                     else:
                         self._stop.wait(5)
                 except Exception as e:  # noqa: BLE001
