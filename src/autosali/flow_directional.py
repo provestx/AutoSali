@@ -12,7 +12,7 @@ from .abi.pair_inputs import CONTRACT, valid
 from .abi.pair_review import Journal, Leg
 from .abi.runtime import Round, Snapshot
 from .demo_session_orders import QUOTE_MS, amount, intent
-from .flow_orders import INVALID, UNSAFE, Orders, _row, number
+from .flow_orders import EXPIRED, INVALID, UNSAFE, Orders, _row, number
 from .strategies.contract import encode
 from .strategies.intent import BUFFER, IMPACT
 from .updates.payload import require, sha
@@ -182,6 +182,7 @@ class Directional(Orders):
             self.original = {x.symbol: x.units for x in prior.positions}
             self.sent = {}
             self.attempts = set()
+            self.refusals = Counter()
             self.frozen_plan = None
             self.done = False
         require(self.frozen_forecast is f and self.frozen_fees == extra, INVALID)
@@ -268,11 +269,12 @@ class Directional(Orders):
                 exits.append(name)
         names = [s for s in r.ranked() if s not in self.attempts]
         if w:
-            names = list(self.caps)
+            names = [s for s in self.caps if s not in self.attempts]
         possible = names and (w or len(book) < run.seats) and not exits
+        self.screen = self.quote_counts | dict(counts)
         run.market._show(
             screenTarget=self._last,
-            screenCounts=self.quote_counts | dict(counts),
+            screenCounts=self.screen | dict(self.refusals),
             decisionTarget=self._last,
             decision="EXIT" if exits else "OPEN" if possible else "HOLD" if book else "FLAT",
             decisionReason="独立多空复评完成"
@@ -292,8 +294,12 @@ class Directional(Orders):
         if self._last == f.target_ms and getattr(self, "done", False):
             return None
         book = session._state.get("book", {})
+        name = None
+        api = self.run.api
+        api._entry_stage = "报价筛选"
         try:
             market = self._market(session, account, f, additional_bps)
+            api._entry_stage = "组合复评"
             exits, names = self._round(session, account, book, f, market, additional_bps)
             if (
                 exits
@@ -303,6 +309,7 @@ class Directional(Orders):
                 return exits
             name = names[0]
             self.attempts.add(name)
+            api._entry_stage = "持仓核验"
             side = self.round.decisions[name].intent.target_bps
             q = market[name]
             row = _row(Leg(name, name, D(1 if side > 0 else -1)), q, f.target_ms)
@@ -311,12 +318,15 @@ class Directional(Orders):
             )
             self._armed = (session, deepcopy(book), row.copy(), q, account.read_at_ms)
             self._priced = False
+            api._entry_stage = "会话与规格"
             order, quote = self.run.api.short_horizon_order(account, row, book)
             require(self._armed is None and self._priced, INVALID)
-        except (ArithmeticError, ValueError, TypeError, KeyError):
+        except (ArithmeticError, ValueError, TypeError, KeyError) as exc:
             self._armed = None
-            self.run.api.discard_entry()
-            session._view["experimentStatus"] = "独立多空未通过本轮复核，保留保护和退出。"
+            api.discard_entry()
+            self._refused(session, f.target_ms, name, exc)
+            if getattr(exc, "unknown", False) or api._unknown:
+                raise
             return None
         pending = intent(
             order, row["decisionId"], order.signal.terms.mark, session._journal.session_id
@@ -363,16 +373,82 @@ class Directional(Orders):
             self.sent.pop(name, None)
         return ()
 
+    def _refused(self, session, target, name, exc):
+        from . import demo_fault
+        from .demo_experiment_risk import STALE
+        from .okx.entry_checks import CHECKS
+
+        api = self.run.api
+        stage = api._entry_stage
+        fault = demo_fault.details(exc, "risk", session._now())
+        reason = demo_fault.CHECKS.get(fault["faultCheck"]) or demo_fault.KINDS[fault["faultKind"]]
+        if isinstance(exc, portfolio.PortfolioCheck):
+            prefix = "entry_" if stage == "组合预算" else "held_"
+            reason = CHECKS.get(prefix + (exc.constraint or exc.code), portfolio.UNVERIFIED)
+        elif getattr(exc, "price_drift", False):
+            reason = "标记价偏离预测基准"
+        elif str(exc) == STALE:
+            reason = "盘口时效、深度或价差不符"
+        elif str(exc) == EXPIRED:
+            reason = "已过报价或签发窗口"
+        elif stage == "合约与定价":
+            limit = api.sizing.get("sizeReason")
+            constraints = {
+                "exchange": "交易所限额",
+                "tier": "仓位档位",
+                "budget": "分席预算",
+                "exposure": "冻结额度",
+                "depth": "入场深度",
+                "exitDepth": "退出深度",
+                "risk": "风险预算",
+                "available": "可用资金",
+                "margin": "保证金",
+                "lot": "数量步长",
+            }
+            if api.sizing.get("plannedQty") == "0" and limit in constraints:
+                reason = "不足最小张数 · " + constraints[limit]
+            elif str(exc) == "单侧费率超过五基点，未提交。":
+                reason = "单侧费率超过五基点"
+            elif fault["faultEndpoint"] != "LOCAL":
+                reason += " · " + fault["faultEndpoint"]
+        label = f"{stage} · {reason}"
+        message = f"{name or '本轮'} · {label}"
+        if getattr(self, "_refusal_target", None) != target:
+            self._refusal_target = target
+            self._logged = set()
+        if name:
+            self.refusals["未提交·" + label] += 1
+            self.run.market._show(screenCounts=self.screen | dict(self.refusals))
+        if name not in self._logged:
+            self._logged.add(name)
+            session._save(
+                {
+                    "kind": "risk",
+                    "reason": message,
+                    "targetStart": target,
+                    **({"instId": name} if name else {}),
+                }
+            )
+        self.run.market._show(decisionTarget=target, decisionReason=message)
+        session._view.update(
+            experimentStatus=message, pairDecisionReason=message, pairDecisionTarget=target
+        )
+        if (
+            name
+            and getattr(self.run, "exploration", None)
+            and self.frozen_plan.keys() <= self.attempts
+        ):
+            self.done = True
+
     def preflight(self, row, at, occupied):
         require(self._armed is not None, INVALID)
         session, book, expected, q, stamp = self._armed
         now = self._clock(self._last)
+        require(0 <= now - stamp < QUOTE_MS and 0 <= now - q.at_ms < QUOTE_MS, EXPIRED)
         require(
             self.run._ready(session)
             and row == expected
-            and book == occupied == session._state.get("book", {})
-            and 0 <= now - stamp < QUOTE_MS
-            and 0 <= now - q.at_ms < QUOTE_MS,
+            and book == occupied == session._state.get("book", {}),
             INVALID,
         )
         i = self.round.decisions[q.symbol].intent
@@ -390,6 +466,11 @@ class Directional(Orders):
         )
         d = self.round.decisions[q.symbol]
         ongoing, capacity = self.cost[q.symbol]
+        self.run.api._entry_stage = "二次报价时效"
+        require(0 <= now - sizing["entryQuoteAt"] < QUOTE_MS, EXPIRED)
+        self.run.api._entry_stage = "冻结容量"
+        require(order.reservation.notional <= capacity, UNSAFE)
+        self.run.api._entry_stage = "张数与步长"
         require(
             row == expected
             and order.symbol == q.symbol
@@ -398,12 +479,11 @@ class Directional(Orders):
             and not order.reduce_only
             and not self._priced
             and fee <= 5
-            and 0 <= now - sizing["entryQuoteAt"] < QUOTE_MS
-            and order.reservation.notional <= capacity
             and q.minimum <= order.quantity <= min(q.bid_units, q.ask_units)
             and order.quantity % q.lot == 0,
             UNSAFE,
         )
+        self.run.api._entry_stage = "二次成本"
         mark = order.signal.terms.mark
         fill_cost = max(D(0), (order.price - mark) * order.side) * 10000 / mark
         cost = (
@@ -417,6 +497,7 @@ class Directional(Orders):
             require(net >= -w.loss_bps, UNSAFE)
             sizing.update(estimatedCostBps=amount(max(d.cost, cost)), estimatedNetBps=amount(net))
             if d.intent.action == "add":
+                self.run.api._entry_stage = "增持保护"
                 prior = self._armed[1][q.symbol]
                 require(
                     order.quantity <= abs(D(prior["holding"]["net"]))

@@ -135,7 +135,13 @@ def host(venues, clock, tmp_path, monkeypatch, pg_db, request):
         assert session._journal.acquire() is None
         session._strategy = session._research = session._results = None
         session._stage = "account"
-        session._state = {"book": {}, "intentRecord": run.record(start), "fifteen": mat.digest}
+        session._state = {
+            "book": {},
+            "pending": None,
+            "holding": None,
+            "intentRecord": run.record(start),
+            "fifteen": mat.digest,
+        }
         session._view = {
             "verified": True,
             "startedAt": start,

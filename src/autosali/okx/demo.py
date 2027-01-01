@@ -1762,6 +1762,7 @@ class DemoAPI:
             at = self._reader.server_ms()
             from ..demo_experiment_risk import PriceDrift
 
+            self._entry_stage = "意图核验"
             direction = self._fifteen.preflight(forecast, at, book)
             try:
                 priced = self._priced_entry(
@@ -1773,6 +1774,7 @@ class DemoAPI:
                 error.price_drift = True
                 raise error from None
             try:
+                self._entry_stage = "意图消费"
                 self._fifteen.consume(forecast, self._reader.server_ms(), book)
             except Exception:
                 self._approved_entry = None
@@ -1852,6 +1854,7 @@ class DemoAPI:
         t = forecast["targetStart"]
         self.sizing = {}
         funds = account.balance
+        self._entry_stage = "持仓核验"
         other = portfolio.validate(
             account, book, at, limit=limit, strategy=self._fifteen or self._strategy
         )
@@ -1859,6 +1862,7 @@ class DemoAPI:
         settled = portfolio.settled_margin(account, book) if cash else Decimal(0)
         side = "buy" if direction == "long" else "sell"
         self._reader._research_top = None
+        self._entry_stage = "合约与定价"
         order, quote = proposal(
             self._reader,
             funds,
@@ -1873,11 +1877,17 @@ class DemoAPI:
             settled=settled,
             target_bps=self._entry_cap(symbol, account, book, other) if self._fifteen else None,
             **(
+                {"entry_limits": self._fifteen.orders.entry_limits[symbol]}
+                if pair and self._inventory_window()
+                else {}
+            ),
+            **(
                 {"exact_units": self._fifteen.orders.units(forecast)}
                 if pair and self._fifteen.orders.exact
                 else {}
             ),
         )
+        self._entry_stage = "组合预算"
         portfolio.budget(
             funds,
             other,
@@ -1889,6 +1899,7 @@ class DemoAPI:
         if self._fixture_run(self._fifteen):
             self._fifteen.recheck(forecast, order, self.sizing)
         elif pair:
+            self._entry_stage = "费用与容量"
             self._fifteen.orders.recheck(forecast, order, self.sizing)
         elif self._fifteen and self._fifteen.rule.coverCosts:
             fresh_cost = sum(
@@ -1897,12 +1908,15 @@ class DemoAPI:
             signal = self._fifteen.round.decisions[symbol]
             if not self._fifteen.rule.recheck(signal.prediction, max(signal.cost, fresh_cost * 2)):
                 raise Rejected(portfolio.NO_CAPACITY)
+        self._entry_stage = "最新额度"
         if self._fifteen and order.reservation.notional * 10000 > funds.equity * self._entry_cap(
             symbol, account, book, other
         ):
             raise Rejected(portfolio.NO_CAPACITY)
+        self._entry_stage = "合约复核"
         if order.signal.instrument != self._scan_products[symbol]:
             raise Rejected("扫描后合约规格已变化")
+        self._entry_stage = "委托构造"
         self._approved_entry = (
             order_shape(order),
             order.signal.instrument,

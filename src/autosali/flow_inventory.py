@@ -165,6 +165,7 @@ def evaluate(orders, account, book, market, extra, now, positions, counts):
     if not due and orders.frozen_plan is None:
         orders.frozen_plan = plan
     orders.caps = {}
+    orders.entry_limits = {}
     for s, value in (orders.frozen_plan or {}).items():
         if s not in plan:
             continue
@@ -176,7 +177,12 @@ def evaluate(orders, account, book, market, extra, now, positions, counts):
         if not cap:
             continue
         d = r.decisions[s]
-        orders.cost[s] = (orders.cost[s][0], min(value, plan[s]))
+        # 基点上取整只用于意图。二次报价必须同时遵守精确金额和首轮可用张数。
+        amount = min(value, plan[s])
+        unit = rows[s][2]
+        lot = market[s].lot
+        orders.entry_limits[s] = (amount, amount // (unit * lot) * lot)
+        orders.cost[s] = (orders.cost[s][0], amount)
         orders.caps[s] = cap
         i = replace(
             d.intent,

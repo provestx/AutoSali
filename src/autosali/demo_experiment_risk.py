@@ -227,6 +227,7 @@ def proposal(
     settled=0,
     target_bps=None,
     exact_units=None,
+    entry_limits=None,
 ):
     if (
         type(target_percent) is not int
@@ -307,6 +308,12 @@ def proposal(
             if type(target_bps) is not int or not 1 <= target_bps <= 10000:
                 raise Rejected(UNSAFE)
             exposure_cap = min(exposure_cap, funds.equity * target_bps / 10000 / unit)
+        if entry_limits is not None:
+            # 先缩至原冻结额度内的可执行整手，再照常核对风险、深度和费用。
+            cash_limit, units_limit = entry_limits
+            if not all(type(x) is Decimal and x.is_finite() and x > 0 for x in entry_limits):
+                raise Rejected(UNSAFE)
+            exposure_cap = min(exposure_cap, cash_limit / unit, units_limit)
         # 两套风险预算与 allocate 使用同一公式；最终仍由 allocate 复核。
         risk = risk_units(
             funds.equity,
