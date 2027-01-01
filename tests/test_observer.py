@@ -139,6 +139,8 @@ async def test_observer_retries_recover_without_exposing_network_errors(monkeypa
         Rejected("合格产品列表为空"),
         OSError("private"),
         dict(summary, 待复核公告=3),
+        dict(summary, 待复核公告=3),
+        dict(summary, 待复核公告=3, 待核对来源=["changed"]),
         summary,
     ]
     monkeypatch.setattr(observer, "survey", Mock(side_effect=results))
@@ -156,7 +158,80 @@ async def test_observer_retries_recover_without_exposing_network_errors(monkeypa
     with pytest.raises(asyncio.CancelledError):
         await observer.observe("test")
     events = [call.args for call in store.event.call_args_list]
-    assert waits == [60, 120, 1800]
-    assert [e[1] for e in events] == ["更新名单", "巡检暂停", "巡检暂停", "巡检暂停", "巡检通过"]
+    assert waits == [60, 120, 1800, 1800, 1800]
+    assert [e[1] for e in events] == [
+        "更新名单",
+        "巡检暂停",
+        "巡检暂停",
+        "巡检暂停",
+        "巡检暂停",
+        "巡检通过",
+    ]
     assert "合格产品列表为空" in events[1][2] and "private" not in str(events)
     assert "3 条公告" in events[3][2]
+
+
+def test_soph_spot_review_is_exact_and_keeps_independent_perpetual_exclusions():
+    from autosali.okx.reviews import lookup, quarantined
+    from autosali.survey import notice_scopes, notice_status, notices
+
+    at = 1798624901372
+    row = {
+        "pTime": str(at),
+        "title": "OKX to delist SOPH and LRC spot trading pairs",
+        "annType": "announcements-delistings",
+        "url": "https://www.okx.com/help/okx-to-delist-soph-and-lrc-spot-trading-pairs",
+    }
+    reader = Mock()
+    reader.get.return_value = [{"totalPage": "1", "details": [row]}]
+    (entry,) = notices(reader, at)
+    assert lookup(entry)["涉及合约"] == []
+    isolated = {k + "-USDT-SWAP" for k in ("SOPH", "CAT", "CATI", "KITE")}
+    assert isolated <= quarantined(at)
+    symbols = [*isolated, "LRC-USDT-SWAP"]
+    blocked, unknown, details = notice_scopes([entry], symbols)
+    assert not blocked and not unknown
+    note = notice_status(details)
+    assert "现货" in note and "已核对" in note and row["title"] in note
+    for change in (
+        {"标题": row["title"] + " "},
+        {"公布时间": at + 1},
+        {"链接": row["url"] + "-new"},
+    ):
+        _, pending, data = notice_scopes([entry | change], symbols)
+        assert pending and "影响范围未核实" in notice_status(data)
+    derivative = {"标题": "OKX to delist perpetual futures for SOPHUSDT and others", "链接": "new"}
+    hits, pending, data = notice_scopes([entry, derivative], symbols)
+    assert hits == {"SOPH-USDT-SWAP"} and pending == ["new"]
+    assert "待复核" in notice_status(data)
+    summary = {"公开观察名单": NAMES, "待复核公告": 0, "隔离合约": sorted(isolated)}
+    assert len(targets(summary)) == 31
+    with pytest.raises(Rejected):
+        targets(summary | {"隔离合约": [NAMES[0]]})
+
+
+def test_unresolved_hourly_scope_stops_before_backfill(monkeypatch):
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    from autosali import survey
+
+    store = Mock()
+    monkeypatch.setattr(survey, "database", lambda _: nullcontext(Mock()))
+    monkeypatch.setattr(survey, "MarketStore", lambda _: store)
+    monkeypatch.setattr(
+        survey, "capture_catalog", lambda *args: (1798624901372, SimpleNamespace(products=NAMES))
+    )
+    monkeypatch.setattr(
+        survey,
+        "notices",
+        lambda *args: [{"标题": "Unknown global risk", "链接": "url", "公布时间": 100}],
+    )
+    backfill = Mock()
+    monkeypatch.setattr(survey, "backfill", backfill)
+    result = survey.survey("test", scoring=True)
+    with pytest.raises(Rejected, match="Unknown global risk"):
+        targets(result)
+    backfill.assert_not_called()
+    assert store.snapshot.call_args_list[0].args[2]["复核详情"][0]["状态"] == "待复核"
+    assert store.snapshot.call_args.args[2]["摘要"] == result

@@ -61,13 +61,24 @@ def notices(reader: Reader, as_of: int, pages: int = 12) -> list[dict]:
     return sorted(collected.values(), key=lambda r: r["公布时间"], reverse=True)
 
 
-def notice_review(records: list[dict], symbols: list[str]) -> tuple[set[str], list[str]]:
+def notice_scopes(records: list[dict], symbols: list[str]):
+    """只有原文复核匹配才能限定范围。标题命中仅追加隔离，不能解除全局暂停。"""
+    details = []
     blocked = set()
     ambiguous = []
     for entry in records:
         review = lookup(entry)
         if review:
-            blocked.update(set(review["涉及合约"]).intersection(symbols))
+            affected = sorted(set(review["涉及合约"]).intersection(symbols))
+            blocked.update(affected)
+            details.append(
+                entry
+                | {
+                    "范围": review["范围"],
+                    "隔离合约": affected,
+                    "状态": "已按合约隔离" if affected else "已核对，本次名单不受影响",
+                }
+            )
             continue
         title = entry["标题"]
         tokens = set(re.findall(r"(?<![A-Za-z0-9])[A-Z0-9]+(?![A-Za-z0-9])", title))
@@ -81,7 +92,32 @@ def notice_review(records: list[dict], symbols: list[str]) -> tuple[set[str], li
                 hits.add(s)
         ambiguous.append(entry["链接"])
         blocked.update(hits)
+        details.append(
+            entry
+            | {
+                "范围": "影响范围未核实",
+                "隔离合约": sorted(hits),
+                "状态": "待复核",
+            }
+        )
+    return blocked, ambiguous, details
+
+
+def notice_review(records: list[dict], symbols: list[str]) -> tuple[set[str], list[str]]:
+    blocked, ambiguous, _ = notice_scopes(records, symbols)
     return blocked, ambiguous
+
+
+def notice_status(details):
+    """摘要优先显示未核实的公告，完整范围保留在快照中。"""
+    pending = [row for row in details if row["状态"] == "待复核"]
+    row = (pending or details)[0]
+    title = " ".join("".join(c if c.isprintable() else " " for c in row["标题"]).split())[:140]
+    hits = row["隔离合约"]
+    suffix = " · " + "、".join(hits[:5]) if hits else ""
+    if len(hits) > 5:
+        suffix += f" 等 {len(hits)} 个合约"
+    return f"{row['状态']} · {row['范围']} · {title}{suffix}"
 
 
 def survey(dsn: str, *, keys: DemoKeys | None = None, scoring: bool = False) -> dict:
@@ -90,13 +126,31 @@ def survey(dsn: str, *, keys: DemoKeys | None = None, scoring: bool = False) -> 
         api = DownloadReader(http, Pacer())
         at, public = capture_catalog(api, store)
         entries = notices(api, at)
-        blocked, unknown = notice_review(entries, list(public.products))
+        blocked, unknown, details = notice_scopes(entries, list(public.products))
         blocked.update(quarantined(at).intersection(public.products))
         if not entries:
             raise Rejected("未收到公告清单")
         store.snapshot(
-            at, "下架公告线索", {"公告": entries, "待复核": sorted(blocked), "未匹配": unknown}
+            at,
+            "下架公告线索",
+            {"公告": entries, "待复核": sorted(blocked), "未匹配": unknown, "复核详情": details},
         )
+        review_status = notice_status(details)
+        if scoring and keys is None and unknown:
+            # 小时观察无法安全选池时，无需反复下载全池行情。
+            summary = {
+                "公开观察名单": [],
+                "待核对来源": [
+                    (r["链接"], r["公布时间"], r["标题"]) for r in details if r["状态"] == "待复核"
+                ],
+                "待复核公告": len(unknown),
+                "公告状态": review_status,
+                "隔离合约": sorted(blocked),
+                "观察时刻": at,
+                "下单": "禁止",
+            }
+            store.snapshot(at, "公开巡检", {"摘要": summary, "入围数据": {}, "排除": {}})
+            return summary
         account = None
         if keys is not None:
             with httpx.Client(timeout=10) as private:
@@ -173,6 +227,7 @@ def survey(dsn: str, *, keys: DemoKeys | None = None, scoring: bool = False) -> 
             "小时线截至": end,
             "公开初筛": len(public.products),
             "公告条数": len(entries),
+            "公告状态": review_status,
             "待复核公告": len(unknown),
             "隔离合约": sorted(blocked),
             "公开数据齐备": len(candidates),
