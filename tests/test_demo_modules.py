@@ -131,7 +131,7 @@ async def test_window_and_rollback(tmp_path, monkeypatch):
     control = NS(
         managed=True,
         window=True,
-        demo=NS(can_restart=lambda: True, revision=3),
+        demo=NS(require_strategy_selection=lambda: None, revision=3),
         account=None,
         stopping=False,
         lease=NS(heartbeat=lambda: None),
@@ -151,12 +151,60 @@ async def test_window_and_rollback(tmp_path, monkeypatch):
     key = state["options"][0]["choice"]["module"]
     state = await call("install", generation=0, confirmed=True, key=key)
     assert state["active"] == key and state["canRollback"]
-    control.demo.can_restart = lambda: False
+
+    def refused():
+        raise Rejected("busy")
+
+    control.demo.require_strategy_selection = refused
     with pytest.raises(Rejected):
         await call("rollback", generation=1, confirmed=True, key="")
-    control.demo.can_restart = lambda: True
+    control.demo.require_strategy_selection = lambda: None
+    await call("list")
     state = await call("rollback", generation=1, confirmed=True, key="")
     assert state["active"] == "" and state["generation"] == 2
+
+    import asyncio
+    from threading import Event
+
+    started, release = Event(), Event()
+
+    def delayed(*args):
+        started.set()
+        release.wait(3)
+        return library, options, ("s", "g")
+
+    monkeypatch.setattr(ui, "_load", delayed)
+    pending = asyncio.create_task(call("list"))
+    try:
+        assert await asyncio.to_thread(started.wait, 2)
+        with pytest.raises(Rejected, match="正在核验其他组件"):
+            await call("list")
+        pending.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await pending
+        assert not control.parts_busy and control.module_offer is None
+    finally:
+        release.set()
+
+    def timeout(*args):
+        raise TimeoutError
+
+    monkeypatch.setattr(ui, "_load", timeout)
+    with pytest.raises(Rejected, match="超时"):
+        await call("list")
+    assert not control.parts_busy
+    monkeypatch.setattr(ui, "_load", delayed)
+    assert (await call("list"))["options"]
+
+    def changed(*args):
+        control.demo.revision += 1
+        return delayed()
+
+    monkeypatch.setattr(ui, "_load", changed)
+    with pytest.raises(Rejected, match="已变化"):
+        await call("install", generation=2, confirmed=True, key=key)
+    assert library.snapshot() == (2, None, key)
+    assert (await call("list"))["selectionIssue"] and control.module_offer is None
 
 
 def test_scope_digest_and_budget():

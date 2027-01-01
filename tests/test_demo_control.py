@@ -432,3 +432,97 @@ async def test_no_early_end_on_external_strategy_order(
         final = await settled(request)
         assert final["state"] == "ended" and not exchange.posts
         assert (await request(op="demoObserve"))["observation"]["sessions"][0]["status"] == "已结束"
+
+
+async def test_first_monitor_strategy_install(pg_db, monkeypatch, tmp_path, exchange, keychain):
+    """真实窗口套接字、模拟传输及隔离数据库。只在控制器投影中替代来源。"""
+    import os
+    from uuid import uuid4
+
+    from test_demo_modules import m, setup, t, ui
+
+    mat, strategies, grants = setup()
+    lib = m.Library(tmp_path / "modules.sqlite")
+    monkeypatch.setattr(ui, "Library", lambda: lib)
+    monkeypatch.setattr(ui.flow_install, "installed", lambda **kw: mat)
+    monkeypatch.setattr(ui, "now_ms", lambda: t - 1)
+    monkeypatch.setattr(m, "discover", lambda: (strategies, grants, ("s", "g")))
+    monkeypatch.setattr(adapter, "DemoAPI", partial(DemoAPI, transport=exchange.transport))
+    captured = []
+    original = server.Control
+
+    def capture(*args, **kw):
+        control = original(*args, **kw)
+        captured.append(control)
+        return control
+
+    monkeypatch.setattr(server, "Control", capture)
+    async with socket(pg_db, tmp_path, monkeypatch) as request:
+        before = await settled(request)
+        assert (await request(**dict(CONFIG, revision=before["revision"])))["ok"]
+        view = await settled(request)
+        assert view["source"] == "fixture" and view["state"] == "paused" and view["verified"]
+        assert view["startedAt"] is None
+        control = captured[0]
+        control.window = "desktop"
+        control.archive = tmp_path / "archive"
+        token = uuid4().hex
+        (tmp_path / "run").mkdir(exist_ok=True)
+        (tmp_path / "run/current-window.json").write_text(
+            json.dumps({"instance": control.instance, "pid": os.getpid(), "token": token})
+        )
+        c = control.demo
+        assert not c.can_restart()
+
+        async def choose(action, **kw):
+            return await request(
+                op="demoModules",
+                version="0.2.2",
+                manifest=mat.digest,
+                action=action,
+                _window=token,
+                **kw,
+            )
+
+        state = (await choose("list"))["modules"]
+        key = state["options"][0]["choice"]["module"]
+        change = {"confirmed": True, "generation": 0, "key": key}
+        assert not (await choose("install", **change))["ok"]
+        original_view = dict(c.view, source="okx_demo")
+        c.view = original_view
+        assert (await choose("list"))["modules"]["selectionIssue"] is None
+        result = await choose("install", **change)
+        assert result["ok"], result.get("message")
+        assert lib.snapshot() == (1, key, None)
+        for override, reason in [
+            ({"hasPosition": True}, "空仓"),
+            ({"account": dict(view["account"], positions=[{}])}, "空仓"),
+            ({"account": dict(view["account"], openOrders=1)}, "挂单"),
+            ({"account": dict(view["account"], stops=1)}, "保护单"),
+            ({"pending": True}, "未决"),
+            ({"unknownCount": 1}, "未决"),
+            ({"startedAt": 1}, "已启动"),
+            ({"verified": False}, "未核实"),
+            ({"lastAccountAt": 1}, "过期"),
+            ({"reviewRequired": True}, "复核"),
+        ]:
+            c.view = original_view | override
+            reject = await choose("rollback", confirmed=True, generation=1, key="")
+            assert not reject["ok"] and reason in reject["message"], reject.get("message")
+            assert lib.snapshot() == (1, key, None)
+        c.view = original_view
+        assert (await choose("list"))["modules"]["generation"] == 1
+        assert (await choose("rollback", confirmed=True, generation=1, key=""))["ok"]
+        assert lib.snapshot() == (2, None, key)
+        assert not c.can_restart() and not exchange.posts
+
+        c.busy = "checking"
+        checking = (await choose("list"))["modules"]
+        assert checking["options"] and "处理请求" in checking["selectionIssue"]
+        assert not (await choose("install", **(change | {"generation": 2})))["ok"]
+        c.busy = None
+        c.view = dict(original_view, state="ended", startedAt=1, verified=False)
+        assert (await choose("list"))["modules"]["selectionIssue"] is None
+        assert (await choose("install", **(change | {"generation": 2})))["ok"]
+        assert lib.snapshot() == (3, key, None)
+        assert not exchange.posts

@@ -1451,8 +1451,9 @@ public struct DemoSessionControls: Sendable {
   public var mode: Mode = .monitor {
     didSet { if oldValue != mode { cancel() } }
   }
+  public var moduleCatalog = ModuleCatalog()
   public var pairSelection: FlowCheck? {
-    didSet { if oldValue != pairSelection { moduleOption = nil; if mode == .pair && status?.startedAt == nil { cancel() } } }
+    didSet { if oldValue != pairSelection { moduleCatalog = ModuleCatalog(); moduleOption = nil; if mode == .pair && status?.startedAt == nil { cancel() } } }
   }
   public var moduleOption: DemoModules.Option? {
     didSet {
@@ -1468,7 +1469,7 @@ public struct DemoSessionControls: Sendable {
   }
   public var pairSeats = 5 { didSet { if oldValue != pairSeats { cancel() } } }
   public var selectedPair: PairPlan? {
-    if let status, status.startedAt != nil || status.resumeExits == true { return status.frozenPair }
+    if let status, status.state != .ended, status.startedAt != nil || status.resumeExits == true { return status.frozenPair }
     guard let item = pairSelection, item.operators else { return nil }
     var choice = moduleOption?.choice
     if moduleCash {
@@ -1571,6 +1572,9 @@ public struct DemoSessionControls: Sendable {
     switch action {
     case .three:
       if mode == .pair {
+        if status.startedAt == nil && moduleOption != nil && moduleCatalog.issue(at: status.revision) != nil {
+          return false
+        }
         guard let plan = selectedPair, plan.valid, status.permitsThree(at: now, fifteen: true),
           status.startedAt == nil || plan == status.frozenPair,
           status.resumeExits != true || plan == status.frozenPair,

@@ -37,5 +37,34 @@ final class DemoModulesTests: XCTestCase {
     XCTAssertEqual(result.options.first?.choice.cash, false)
     XCTAssertTrue(result.options[0].cash)
     XCTAssertEqual(result.options[0].minimum, 1)
+    var catalog = ModuleCatalog()
+    let first = catalog.begin(revision: "monitor")
+    catalog.finish(first, result: .success(result))
+    let failed = catalog.begin(revision: "monitor")
+    catalog.finish(failed, result: .failure(ClientError.timeout))
+    XCTAssertNotNil(catalog.library)
+    XCTAssertTrue(catalog.issue(at: "monitor")?.contains("仅供查看") == true)
+    let retry = catalog.begin(revision: "checking")
+    catalog.finish(first, result: .failure(ClientError.mismatch))
+    XCTAssertEqual(catalog.requestID, retry)
+    catalog.finish(retry, result: .success(result))
+    XCTAssertNotNil(catalog.issue(at: "ended"))
+    let fresh = catalog.begin(revision: "ended")
+    catalog.finish(fresh, result: .success(result))
+    XCTAssertNil(catalog.issue(at: "ended"))
+  }
+  func testSelectionFailureIsSpecificAndRedacted() async throws {
+    let request = DemoModules.Request(version: "0.2.2", manifest: pin, action: "install",
+      generation: 0, key: pin, confirmed: true)
+    let reason = "尚未确认无挂单和保护单，请核对专户委托"
+    for (message, expected) in [(reason, reason), ("private detail", "策略请求失败，请重新检查。")] {
+      let reply = try JSONSerialization.data(withJSONObject: ["ok": false, "message": message])
+      do {
+        _ = try await DemoModules.load(request) { _ in reply }
+        XCTFail("错误回复不可视为安装成功")
+      } catch {
+        XCTAssertEqual(error.localizedDescription, expected)
+      }
+    }
   }
 }
