@@ -111,15 +111,12 @@ def test_history_chain(tmp_path, monkeypatch):
 
 
 def test_incremental_public_replay(tmp_path, monkeypatch):
-    from threading import Event
     from types import SimpleNamespace
 
     from autosali.abi.flow_history import replay
-    from autosali.abi.public_funding import Funding
-    from autosali.abi.public_minutes import PublicMinute
     from autosali.flow_checkpoint import Cache
     from autosali.flow_history_feed import History
-    from autosali.flow_market_feed import HOUR, MINUTE, STEP, Book
+    from autosali.flow_market_feed import STEP, Book
 
     if not os.getenv("FLOW_REPLAY_INPUTS"):
         pytest.skip("需要固定的模拟数据和算子")
@@ -135,13 +132,48 @@ def test_incremental_public_replay(tmp_path, monkeypatch):
     names = ("BTC-USDT-SWAP", "ETH-USDT-SWAP", "SOL-USDT-SWAP", "XRP-USDT-SWAP")
     specs = {k: {"instId": k, "listTime": "1500000000000"} for k in names}
 
+    def load(t):
+        feed = public_sample(t)
+        book = Book(feed)
+        book.prepare(t, specs)
+        history = History(book, Cache(tmp_path))
+        history.collect(t, deadline=t + STEP)
+        return history, feed
+
+    cold, first = load(T)
+    assert first.count > 4 * 2865
+    rows = {}
+    for stamp in cold.stamps:
+        slot = cold.slot(stamp)
+        rows[stamp] = cold.cache.baseline(
+            pair, stamp, slot, lambda s=stamp, x=slot: replay(pair, s, x, first.sync)
+        )
+    assert len(rows) == 96
+    warm, second = load(T)
+    assert second.count == 0
+    for stamp in warm.stamps:
+        assert (
+            warm.cache.baseline(pair, stamp, warm.slot(stamp), lambda: pytest.fail("重复复算"))
+            == rows[stamp]
+        )
+    rolling, third = load(T + STEP)
+    assert third.count == 4 * 15 and len(rolling.q15(T)) == 4
+
+
+def public_sample(target):
+    from threading import Event
+
+    from autosali.abi.public_funding import Funding
+    from autosali.abi.public_minutes import PublicMinute
+    from autosali.flow_market_feed import HOUR, MINUTE, STEP
+
     class PublicSample:
         def __init__(self, t):
             self.stop = Event()
             self.t = t
             self.at = t - STEP + 1000
             self.history_catalog = (t, (PIN, self.at, self.at, 0), {})
-            self.count = 0
+            self.count = self.fee_calls = 0
             self.dates = tuple(range(T - 64 * HOUR, T, 4 * HOUR))
 
         def sync(self):
@@ -176,6 +208,7 @@ def test_incremental_public_replay(tmp_path, monkeypatch):
             return tuple(x for x in self.dates if start - 9 * HOUR < x <= end), self.sync()
 
         def history(self, k, after, limit):
+            self.fee_calls += 1
             return [
                 Funding(
                     source="history",
@@ -192,29 +225,4 @@ def test_incremental_public_replay(tmp_path, monkeypatch):
                 if x < after
             ]
 
-    def load(t):
-        feed = PublicSample(t)
-        book = Book(feed)
-        book.prepare(t, specs)
-        history = History(book, Cache(tmp_path))
-        history.collect(t, deadline=t + STEP)
-        return history, feed
-
-    cold, first = load(T)
-    assert first.count > 4 * 2865
-    rows = {}
-    for stamp in cold.stamps:
-        slot = cold.slot(stamp)
-        rows[stamp] = cold.cache.baseline(
-            pair, stamp, slot, lambda s=stamp, x=slot: replay(pair, s, x, first.sync)
-        )
-    assert len(rows) == 96
-    warm, second = load(T)
-    assert second.count == 0
-    for stamp in warm.stamps:
-        assert (
-            warm.cache.baseline(pair, stamp, warm.slot(stamp), lambda: pytest.fail("重复复算"))
-            == rows[stamp]
-        )
-    rolling, third = load(T + STEP)
-    assert third.count == 4 * 15 and len(rolling.q15(T)) == 4
+    return PublicSample(target)

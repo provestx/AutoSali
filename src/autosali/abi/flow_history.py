@@ -2,6 +2,7 @@
 
 import re
 from dataclasses import dataclass
+from decimal import Decimal
 
 from autosali.updates.payload import require, sha
 
@@ -42,7 +43,7 @@ class Baseline:
         )
 
 
-def replay(pair, stamp, slot, clock):
+def replay(pair, stamp, slot, clock, *, cache=None):
     """只把旧格确认截止之前的截面交给已核实算子，四期结果只进入风控评分。"""
     m = pair.materials
     w = slot.window
@@ -60,7 +61,20 @@ def replay(pair, stamp, slot, clock):
         set(names) == labels.keys() and len(names) >= 4 and tuple(sorted(names)) == names,
         "历史名单与标签不符",
     )
-    rows = slot.compute(pair.kernel, m)
+    key = None
+    cached = None
+    if cache is not None and slot.numeric_pin:
+        from .demo_flow import OPERATORS, operators
+
+        key = ["history-numeric-v1", m.digest, m.first_replay_ms, stamp, sorted(OPERATORS.items())]
+        cached = cache.read(key, tuple[str, dict[str, dict[str, Decimal]]])
+    if cached and cached[0] == slot.numeric_pin and tuple(cached[1]) == names:
+        operators(pair.kernel)
+        require(pair.kernel.p.BTC in names, "历史排名缺少基准")
+        rows = [dict(cached[1][name], inst_id=name, minute=stamp // risk.MINUTE) for name in names]
+    else:
+        cached = None
+        rows = slot.compute(pair.kernel, m)
     forecasts = {}
     for k, row in zip(names, rows, strict=True):
         require(row["inst_id"] == k and row["minute"] * risk.MINUTE == stamp, "历史复算错币或错格")
@@ -88,6 +102,17 @@ def replay(pair, stamp, slot, clock):
     )
     # 与实时组共用缺标、全原始分母及最坏情形规则。接收时间为今天的真实读数。
     risk._group(roster, row, stamp, now + u, [proof] if proof else [])
+    if key is not None and cached is None:
+        # 只缓存已核对的四期数值。每次仍对新目录、时钟、标签和缺标证据重新评分。
+        values = {
+            name: {
+                k + h: _number(result[k + h])
+                for h in risk.PERIODS
+                for k in ("prob", "lo", "q50_", "hi")
+            }
+            for name, result in zip(names, rows, strict=True)
+        }
+        cache.save(key, (slot.numeric_pin, values))
     row["history"] = {
         "schema": "autosali.public-replay.v1",
         "inputSha256": w.digest,

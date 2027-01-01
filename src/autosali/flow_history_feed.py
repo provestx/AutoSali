@@ -39,6 +39,7 @@ class Historical:
     labels_received_ms: int
     historical_proxy: bool = True
     trading_authority: bool = False
+    numeric_pin: str | None = None
 
     @property
     def received_upper_ms(self):
@@ -428,6 +429,7 @@ class History:
         labels = {}
         excluded = {}
         inputs = []
+        numeric = []
         labels_upper = 0
         clocks = [(self.catalog[1], self.catalog[3])]
         for k in names:
@@ -443,6 +445,9 @@ class History:
             if why:
                 exclusions.append((k, why))
                 continue
+            # 按实际参与运算的规格、已确认分钟块和结算值绑定。重新读取目录的
+            # 时间仍进入完整证据摘要，不参与纯数值重复计算的判断。
+            numeric.append(inputs[-1])
             rows = asset.events(self, k, stamp)
             events.extend(rows)
             clocks.extend((e[3], e[5]) for e in rows)
@@ -488,4 +493,16 @@ class History:
             stamp, names, ranked, tuple(exclusions), opens, tuple(values), tuple(events), pin
         )
         received, uncertainty = max(clocks, key=sum)
-        return Historical(window, q15, labels, excluded, received, uncertainty, labels_upper)
+        numeric_pin = sha(
+            msgspec.msgpack.encode([PLAN.digest, stamp, ranked, numeric, [e[:3] for e in events]])
+        )
+        return Historical(
+            window,
+            q15,
+            labels,
+            excluded,
+            received,
+            uncertainty,
+            labels_upper,
+            numeric_pin=numeric_pin,
+        )
