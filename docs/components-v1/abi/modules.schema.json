@@ -1,0 +1,283 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "AutoSali 模块协议 1.0.0",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/registry"
+    },
+    {
+      "$ref": "#/$defs/grants"
+    }
+  ],
+  "$defs": {
+    "pin": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "module": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema",
+        "id",
+        "version",
+        "minProtocol",
+        "beforeProtocol",
+        "policySha256",
+        "engine",
+        "requires",
+        "operations",
+        "sizing",
+        "predictions"
+      ],
+      "properties": {
+        "schema": {
+          "const": "strategy.module.v1"
+        },
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9-]{0,39}$"
+        },
+        "version": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$"
+        },
+        "minProtocol": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$"
+        },
+        "beforeProtocol": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$"
+        },
+        "policySha256": {
+          "$ref": "#/$defs/pin"
+        },
+        "engine": {
+          "enum": [
+            "directional.v1",
+            "relative.v1"
+          ]
+        },
+        "requires": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "enum": [
+              "intent.groups.v1",
+              "journal.cumulative.v1",
+              "risk.isolated.v1"
+            ]
+          }
+        },
+        "operations": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "enum": [
+              "exit",
+              "hold",
+              "open",
+              "reduce"
+            ]
+          }
+        },
+        "sizing": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "enum": [
+              "2a05ff257a1139dbd8cc32ea0ea37339f8552cb4169a0ebd441c09b78557e9fe",
+              "strategy.default"
+            ]
+          }
+        },
+        "predictions": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "enum": [
+              "mean.900",
+              "probability.900",
+              "quantiles.900",
+              "relative.hedge",
+              "risk.capacity"
+            ]
+          }
+        }
+      }
+    },
+    "grant": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "manifest",
+        "model",
+        "weights",
+        "operators",
+        "native",
+        "provides",
+        "sizing",
+        "first",
+        "until",
+        "protocol"
+      ],
+      "properties": {
+        "manifest": {
+          "$ref": "#/$defs/pin"
+        },
+        "model": {
+          "$ref": "#/$defs/pin"
+        },
+        "weights": {
+          "$ref": "#/$defs/pin"
+        },
+        "operators": {
+          "$ref": "#/$defs/pin"
+        },
+        "native": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Z0-9]{1,32}-USDT-SWAP$"
+          }
+        },
+        "provides": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "enum": [
+              "mean.900",
+              "probability.900",
+              "quantiles.900",
+              "relative.hedge",
+              "risk.capacity"
+            ]
+          }
+        },
+        "sizing": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "enum": [
+              "2a05ff257a1139dbd8cc32ea0ea37339f8552cb4169a0ebd441c09b78557e9fe",
+              "strategy.default"
+            ]
+          }
+        },
+        "first": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "until": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "protocol": {
+          "const": "1.0.0"
+        }
+      }
+    },
+    "registry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema",
+        "scope",
+        "revision",
+        "revoked",
+        "entries"
+      ],
+      "properties": {
+        "schema": {
+          "const": "strategy.registry.v1"
+        },
+        "scope": {
+          "const": "okx-demo"
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "revoked": {
+          "type": "array",
+          "minItems": 0,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/pin"
+          }
+        },
+        "entries": {
+          "type": "array",
+          "minItems": 0,
+          "uniqueItems": true,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "module",
+              "policy"
+            ],
+            "properties": {
+              "module": {
+                "$ref": "#/$defs/module"
+              },
+              "policy": {
+                "$ref": "schema.json#/$defs/policy"
+              }
+            }
+          },
+          "maxItems": 128
+        }
+      }
+    },
+    "grants": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema",
+        "scope",
+        "revision",
+        "revoked",
+        "entries"
+      ],
+      "properties": {
+        "schema": {
+          "const": "forecast.grants.v1"
+        },
+        "scope": {
+          "const": "okx-demo"
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "revoked": {
+          "type": "array",
+          "minItems": 0,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/pin"
+          }
+        },
+        "entries": {
+          "type": "array",
+          "minItems": 0,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/grant"
+          },
+          "maxItems": 128
+        }
+      }
+    }
+  }
+}
