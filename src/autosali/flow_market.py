@@ -294,7 +294,9 @@ class FlowMarket:
                         self._pair,
                         stamp,
                         slot,
-                        lambda s=stamp, x=slot: replay(self._pair, s, x, public.sync),
+                        lambda s=stamp, x=slot: replay(
+                            self._pair, s, x, public.sync, cache=self._history
+                        ),
                     )
                     with self._lock:
                         if stamp not in self._eligible:
@@ -432,7 +434,11 @@ class FlowMarket:
             historical, prior = {}, None
             self._show(labelReason=_reason(exc))
         self._show(valuation=prior is not None, historyUsed=len(historical))
-        feed.sync(force=True)
+        cutoff = t - FREEZE - 1000
+        at, uncertainty = feed.sync(force=True, deadline=cutoff)
+        if at + uncertainty >= cutoff:
+            self._show(missedDeadline=True)
+            raise Rejected("校时完成时已过行情截止时间")
         feed.until(book.end + 1200)
         tails, gaps = feed.batch(
             book.tail,
@@ -509,21 +515,27 @@ class FlowMarket:
 
     def _loop(self):
         feed = self._feed
+        completed = None
         try:
             while not self._stop.is_set():
                 t = None
                 try:
                     now, _ = feed.sync()
                     t = REVIEW.next(now)
-                    if t - now > FREEZE:
+                    if t != completed and t - now > FREEZE:
                         began = time.monotonic()
                         before = feed.requests
+                        retries = getattr(feed, "clock_retries", 0)
+                        feed.clock_error = ""
+                        completed = t
                         try:
                             self._slot(t)
                         finally:
                             self._show(
                                 slotMs=int(1000 * (time.monotonic() - began)),
                                 slotRequests=feed.requests - before,
+                                clockRetries=getattr(feed, "clock_retries", 0) - retries,
+                                clockError=feed.clock_error,
                             )
                 except Exception as e:  # noqa: BLE001 - 公共采集故障不得退出保护线程。
                     self._show(status="blocked", reason=_reason(e))
@@ -531,11 +543,12 @@ class FlowMarket:
                     break
                 try:
                     if t:
-                        feed.until(t + 1000)
-                        if self._status.get("targetMs") == t:
+                        # 在等待下一轮前写入，持续断网也不会丢失本轮失败原因。
+                        if self._status.get("targetMs") == t and completed == t:
                             metrics = self._finish_round(t)
                             metrics["notRecorded"] = metrics.get("recorded") != t
                             self._tape.diagnostic(t, metrics)
+                        feed.until(t + 1000)
                     else:
                         self._stop.wait(5)
                 except Exception as e:  # noqa: BLE001
