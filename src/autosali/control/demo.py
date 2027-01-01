@@ -303,6 +303,11 @@ class DemoController:
             required.add("revision")
             if req.get("revision") != self.revision:
                 _refuse()
+        if "moduleChoice" in req:
+            from autosali.strategies.modules import valid_choice
+            if op!="demoPair" or not valid_choice(req["moduleChoice"]):
+                _refuse()
+            required.add("moduleChoice")
         if "historical" in req:
             if (
                 op != "demoPair"
@@ -399,7 +404,7 @@ class DemoController:
                 or type(manifest) is not str
                 or not re.fullmatch("[a-f0-9]{64}", manifest)
                 or type(seats) is not int
-                or not 2 <= seats <= 5
+                or not (1 if req.get("moduleChoice") else 2) <= seats <= 5
                 or resume != immediate
                 or (not resume and (view["pending"] or view["hasPosition"] or view["finishing"]))
                 or (
@@ -407,6 +412,7 @@ class DemoController:
                     and (
                         view.get("pairVersion") != version
                         or view.get("pairManifest") != manifest
+                        or view.get("moduleChoice")!=req.get("moduleChoice")
                         or view.get("fifteenDigest") != manifest
                         or (view.get("intentPolicy") or {}).get("limit") != seats
                     )
@@ -547,6 +553,7 @@ class DemoController:
                 req["seats"],
                 immediate,
                 req.get("historical", False),
+                *([req["moduleChoice"]] if "moduleChoice" in req else []),
             )
         if op == "demoFifteen":
             payload = (
@@ -594,13 +601,14 @@ class DemoController:
             self._marker(False)
             return _resting(self.conn)
         if op == "demoPair":
-            version, manifest, seats, immediate, historical = keys
+            version, manifest, seats, immediate, historical,*choices = keys
             if bool(self.session.snapshot().get("resumeExits")) != immediate:
                 _refuse()
             return self.session.pair_minute(
                 self.cancelled,
                 version=version,
                 historical=historical,
+                **({"choice":choices[0]} if choices else {}),
                 manifest=manifest,
                 seats=seats,
                 confirmed=True,

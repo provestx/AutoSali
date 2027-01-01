@@ -75,6 +75,14 @@ def discover():
     entry = client._tree(tree)["grants.json"]
     require(entry["type"] == "blob" and entry["mode"] == "100644" and 0 < entry["size"] <= 524288)
     grants = _index(client._blob(entry), grant, "forecast.grants.v1")
+    # 不允许签发方在两个目录的下载间隙换头后继续安装。
+    current = decode(source._get(source.HEAD, 131072))
+    require(
+        current["name"] == source.BRANCH
+        and _signed(current["commit"], STRATEGY) == (commit, pin)
+        and _signed(client.main(), MODEL) == (origin, grant),
+        "发行来源变化，请重新检查",
+    )
     return strategies, grants, (commit, origin)
 
 
@@ -146,6 +154,8 @@ def resolve(material, strategies, grants, target):
         and type(g["first"]) is type(g["until"]) is int
         and g["first"] <= target < g["until"]
         and material.binding.valid(target)
+        and material.binding.scope == SCOPE
+        and g["native"] == model["spec"]["native"]
         and not revoked.intersection(
             (grant, material.digest, g["model"], g["weights"], g["operators"], *OPERATORS.values())
         ),
@@ -154,6 +164,11 @@ def resolve(material, strategies, grants, target):
     native = symbols(g["native"])
     available = _strings(g["provides"])
     budgets = _strings(g["sizing"])
+    require(
+        {DEFAULT} <= budgets <= {DEFAULT, CASH}
+        and BASE <= available <= set.union(*ENGINES.values()),
+        "未知预算或能力",
+    )
     result = {}
     seen = set()
     for row in strategies["entries"]:
@@ -197,7 +212,7 @@ def resolve(material, strategies, grants, target):
         sizing = _strings(m["sizing"])
         if not (
             ENGINES[m["engine"]] <= _strings(m["predictions"]) <= available
-            and _strings(m["requires"]) <= FEATURES
+            and _strings(m["requires"]) == FEATURES
             and {"open", "hold", "exit"} <= ops <= OPS
             and DEFAULT in sizing & budgets
             and sizing <= {DEFAULT, CASH}
@@ -230,6 +245,9 @@ class Library:
     def __init__(self, path=None):
         self.path = path or flow_install.directory().parent.parent / "modules.sqlite"
         with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS identities(name TEXT,version TEXT,pin TEXT,PRIMARY KEY(name,version))"
+            )
             db.execute("CREATE TABLE IF NOT EXISTS library(pin TEXT PRIMARY KEY,data BLOB)")
             db.execute(
                 "CREATE TABLE IF NOT EXISTS selection(id INTEGER PRIMARY KEY,g INTEGER,active TEXT,prior TEXT)"
@@ -262,7 +280,22 @@ class Library:
                     "INSERT OR REPLACE INTO heads VALUES(?,?,?,?)",
                     (i, version, digest, encode(doc["revoked"])),
                 )
-        return resolve(material, strategies, grants, target), origins
+        options = resolve(material, strategies, grants, target)
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            for module in options.values():
+                identity = module.rule.id, module.rule.version
+                db.execute(
+                    "INSERT OR IGNORE INTO identities VALUES(?,?,?)", (*identity, module.key)
+                )
+                require(
+                    db.execute(
+                        "SELECT pin FROM identities WHERE name=? AND version=?", identity
+                    ).fetchone()
+                    == (module.key,),
+                    "禁止同版本更换模块原件",
+                )
+        return options, origins
 
     def select(self, expected, module, *, rollback=False):
         with closing(sqlite3.connect(self.path)) as db, db:

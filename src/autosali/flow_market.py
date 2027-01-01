@@ -156,6 +156,10 @@ class FlowMarket:
         t = self._price[0]
         return (t, t + STEP) if t else None
 
+    def take_group(self,forecast):
+        require(self.published is forecast and self.additional_bps,"本轮费用或预测不可用")
+        return self._pair.take_group(forecast)
+
     def decide(
         self,
         *,

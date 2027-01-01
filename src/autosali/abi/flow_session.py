@@ -185,8 +185,25 @@ class PairSession:
             now, u = self.clock()
             require(now + u < t, "登记迟到，本格只保留保护")
             self._last = t
+            self._committed = now
             self._published = result
             return pin, result.next_state
+
+    def take_group(self, expected):
+        with self._lock:
+            now, u = self.clock()
+            require(
+                type(now) is type(u) is int
+                and 0 <= u <= 1001
+                and self._published is expected
+                and expected.groups
+                and all(not g.receipt.synthetic for g in expected.groups)
+                and expected.target_ms <= now - u
+                and now + u < expected.target_ms + 60000,
+                "预测已消费或超时",
+            )
+            self._published = None
+            return self._committed
 
     def decide(self, *, journal, inventory, quotes, limits, additional_bps, force_exit=frozenset()):
         """按实收时钟一次性消费。未决、保护不足或证据缺失时先移交保护。"""
