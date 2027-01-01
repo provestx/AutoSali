@@ -2628,6 +2628,7 @@ class DemoSession:
                 **(
                     {
                         "report": "rejected",
+                        **self._restore_increase(pending),
                         "rejectedExit": {**pending, "state": "rejected"}
                         if pending.get("threeExit")
                         and error.kind == "rejected"

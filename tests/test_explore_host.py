@@ -73,6 +73,18 @@ def host(venues, clock, tmp_path, monkeypatch, pg_db):
                     if row["instId"] == key and k != key:
                         del venues.protection[k]
             elif key in venues.positions:
+                if getattr(venues, "reject_add", False):
+                    return response(
+                        [
+                            {
+                                "sCode": "51008",
+                                "clOrdId": body["clOrdId"],
+                                "ordId": "",
+                                "sMsg": "fixture",
+                            }
+                        ],
+                        "1",
+                    )
                 prior = venues.positions.pop(key)
                 old = venues.protection.pop(key)
                 reply = previous(req)
@@ -101,6 +113,7 @@ def host(venues, clock, tmp_path, monkeypatch, pg_db):
         api.start(public_input=True, target_percent=run.target, fifteen=run)
         session = DemoSession.__new__(DemoSession)
         session._active = Event()
+        session._rechecks = None
         session._active.set()
         session._closing = Event()
         session._review = session._recovery = session._fast_finish = False
@@ -125,6 +138,7 @@ def host(venues, clock, tmp_path, monkeypatch, pg_db):
             "fills": [],
             "decisions": [],
         }
+        session._view["state"] = "running"
         session._now = lambda: clock[0]
 
         def account():
@@ -296,3 +310,17 @@ def test_minimum_and_maintain(host, venues):
         Counter(),
     )
     assert set(orders.caps) == set(book)
+
+
+@pytest.mark.postgres
+def test_rejected_add_restores_budget(host, venues):
+    book = host.tick(0)
+    assert book
+    prior = {s: (leg["reserve"], leg["lastIncrease"]) for s, leg in book.items()}
+    venues.reject_add = True
+    result = host.tick(1, vol=10000)
+    assert set(result) == set(book)
+    assert all(
+        x["report"] == "rejected" and not x["adds"] and not x["pending"] for x in result.values()
+    )
+    assert prior == {s: (leg["reserve"], leg["lastIncrease"]) for s, leg in result.items()}
