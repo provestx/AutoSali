@@ -1,33 +1,39 @@
-name: AutoSali 0.6.18 · Apple 芯片发行验收
+name: AutoSali 0.6.18 · 公告、行情与发行包验收
 on:
   push:
     branches: ["publish/arm64-0618"]
 permissions:
   contents: read
 jobs:
-  mac:
+  release:
     if: github.repository == 'provestx/AutoSali' && github.actor == 'provestx'
-    runs-on: macos-15
-    timeout-minutes: 15
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
-      - name: 核对候选提交和完整源码树
+      - name: 检查与 Mac 验收版本之间只有安装说明变化
         run: |
           set -euo pipefail
           git init -q
-          git fetch -q --no-tags --depth=1 https://github.com/provestx/AutoSali.git 6535c6ca751d2319daf19a1f4f082b53a02aaf38
-          test "$(git rev-parse 'FETCH_HEAD^{tree}')" = 19ceae13dd036f3753fac9ffe5ae282048b40c8e
-          git archive FETCH_HEAD | tar -xf -
-          test "$(uname -m)" = arm64
-      - name: 行情进度、会话和导出测试
-        run: swift test --package-path macos -j 3 --filter 'ModelDisplayTests|DemoSessionTests|DemoDayTests'
-      - name: 正式应用编译、签名及版本核对
-        working-directory: macos
+          git fetch -q --no-tags --depth=2 https://github.com/provestx/AutoSali.git 5e43a7c9efacc78100295a701563751d0af2a87d
+          test "$(git rev-parse 'FETCH_HEAD^{tree}')" = 5d2c14ba7c24db887ea4ba09b923315826b7a376
+          git checkout -q --detach FETCH_HEAD
+          git diff --exit-code 6535c6ca751d2319daf19a1f4f082b53a02aaf38 HEAD -- . ':(exclude)README.md' ':(exclude)docs/Mac使用与更新.md'
+      - name: 按锁定依赖测试行情进度、断点恢复、公告隔离和重试
         run: |
           set -euo pipefail
-          bash Scripts/build-mac.sh --prepare
-          app=(.build/pack.*/AutoSali.app)
-          test "${#app[@]}" = 1
-          codesign --verify --strict "${app[0]}"
-          test "$(lipo -archs "${app[0]}/Contents/MacOS/AutoSali")" = arm64
-          test "$(plutil -extract CFBundleVersion raw "${app[0]}/Contents/Info.plist")" = 54
-          test "$(plutil -extract CFBundleShortVersionString raw "${app[0]}/Contents/Info.plist")" = 0.6.18
+          python3 -m venv "$RUNNER_TEMP/uv"
+          "$RUNNER_TEMP/uv/bin/pip" install -q uv==0.10.12
+          "$RUNNER_TEMP/uv/bin/uv" sync --locked --python 3.12 --extra research
+          .venv/bin/python -m pytest -q tests/test_{observer,universe,model_display,screen_diagnostics,flow_clock,flow_sync,flow_checkpoint}.py
+      - name: 构建完整候选并核对内部发行清单
+        run: |
+          set -euo pipefail
+          .venv/bin/python scripts/package_release.py
+          .venv/bin/python - <<'PY'
+          from autosali.updates.payload import software, sha
+          from pathlib import Path
+          raw = Path("dist/AutoSali-0.6.18.zip").read_bytes()
+          version, items = software(raw, sha(raw), "0.6.17")
+          assert version == "0.6.18"
+          assert items["SOURCE_COMMIT.txt"].strip() == b"5e43a7c9efacc78100295a701563751d0af2a87d"
+          PY
