@@ -1,0 +1,33 @@
+name: AutoSali 0.6.18 · Apple 芯片发行验收
+on:
+  push:
+    branches: ["publish/arm64-0618"]
+permissions:
+  contents: read
+jobs:
+  mac:
+    if: github.repository == 'provestx/AutoSali' && github.actor == 'provestx'
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - name: 核对候选提交和完整源码树
+        run: |
+          set -euo pipefail
+          git init -q
+          git fetch -q --no-tags --depth=1 https://github.com/provestx/AutoSali.git 6535c6ca751d2319daf19a1f4f082b53a02aaf38
+          test "$(git rev-parse 'FETCH_HEAD^{tree}')" = 19ceae13dd036f3753fac9ffe5ae282048b40c8e
+          git archive FETCH_HEAD | tar -xf -
+          test "$(uname -m)" = arm64
+      - name: 行情进度、会话和导出测试
+        run: swift test --package-path macos -j 3 --filter 'ModelDisplayTests|DemoSessionTests|DemoDayTests'
+      - name: 正式应用编译、签名及版本核对
+        working-directory: macos
+        run: |
+          set -euo pipefail
+          bash Scripts/build-mac.sh --prepare
+          app=(.build/pack.*/AutoSali.app)
+          test "${#app[@]}" = 1
+          codesign --verify --strict "${app[0]}"
+          test "$(lipo -archs "${app[0]}/Contents/MacOS/AutoSali")" = arm64
+          test "$(plutil -extract CFBundleVersion raw "${app[0]}/Contents/Info.plist")" = 54
+          test "$(plutil -extract CFBundleShortVersionString raw "${app[0]}/Contents/Info.plist")" = 0.6.18
