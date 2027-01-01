@@ -455,7 +455,11 @@ class Control:
                     raise Rejected("管理请求格式异常")
                 window = req.get("_window")
                 self.window_request(req, writer.get_extra_info("socket"))
-                if req.get("op") in ("checkFlow", "installFlowOperators"):
+                if req.get("op") == "modeParts":
+                    from .mode_parts import dispatch
+
+                    data = await dispatch(self, req, window, writer.get_extra_info("socket"))
+                elif req.get("op") in ("checkFlow", "installFlowOperators"):
                     data = await self.check_flow(req, window)
                 elif req.get("op") == "demoObserve":
                     data = await self.observation(req)

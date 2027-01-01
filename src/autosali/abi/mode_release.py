@@ -193,13 +193,21 @@ class Slots:
         return self.choose(mode, g, boundary, target, pins=pins, seats=seats)
 
     def choose(self, mode, expected, boundary, target, *, pins=None, seats=5, rollback=False):
+        before = boundary()
+        before.safe()
+        finish = self.stage(mode, expected, target, pins=pins, seats=seats, rollback=rollback)
+        with self.lock:
+            after = boundary()
+            after.safe()
+            require(type(before) is type(after) is Boundary and before == after, "场次已变化")
+            return finish()
+
+    def stage(self, mode, expected, target, *, pins=None, seats=5, rollback=False):
+        """后台只写已核验缓存及不可倒退水位。调用方须在空场锁内提交。"""
         require(type(rollback) is bool and type(expected) is int and expected >= 0)
         if not rollback:
             require(type(pins) in (tuple, list) and len(pins) == 3)
             pins = tuple(pins)
-        before = boundary()
-        require(type(before) is Boundary)
-        before.safe()
         g, current, prior = self.snapshot(mode)
         require(
             g == expected and (not rollback or prior is not None and pins is None),
@@ -239,13 +247,12 @@ class Slots:
                 and result.first <= target < result.until,
                 "组合当前无效",
             )
-            with self.lock, db:
+
+        def finish():
+            with closing(sqlite3.connect(self.path, timeout=0.05)) as db, db:
                 db.execute("BEGIN IMMEDIATE")
-                after = boundary()
-                after.safe()
                 require(
-                    after == before
-                    and db.execute("SELECT models,strategies FROM heads WHERE id=1").fetchone()
+                    db.execute("SELECT models,strategies FROM heads WHERE id=1").fetchone()
                     == tuple(map(encode, new)),
                     "场次或目录已变化",
                 )
@@ -258,3 +265,5 @@ class Slots:
                     (mode, g + 1, encode([pins, seats]), current),
                 )
             return result
+
+        return finish

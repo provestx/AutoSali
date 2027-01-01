@@ -272,7 +272,10 @@
 
     var body: some View {
       VStack(alignment: .leading, spacing: 16) {
-        if !software { flowPanel }
+        if !software {
+          ModePicker().disabled(!console.connected || console.replacedWindow || desk.busy)
+          flowPanel
+        }
         Group {
           if software { softwarePanel } else { modelPanel }
         }.disabled(desk.busy || (software && console.replacedWindow))

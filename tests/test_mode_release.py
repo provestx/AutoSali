@@ -79,7 +79,7 @@ def test_swap(mode, m, w, s):
             loaded.start(wrong, T, SYMS)
 
 
-def test_switch_and_revocation(tmp_path, monkeypatch):
+def signed_fixture(monkeypatch):
     client = Transport()
     monkeypatch.setattr(mr.flow_source, "_transport", lambda: client)
     a, w, policy = parts("15min")
@@ -124,6 +124,11 @@ def test_switch_and_revocation(tmp_path, monkeypatch):
         )
         return record
 
+    return publish, a, b, w, policy
+
+
+def test_switch_and_revocation(tmp_path, monkeypatch):
+    publish, a, b, w, policy = signed_fixture(monkeypatch)
     slots = mr.Slots(tmp_path / "slots")
 
     def boundary():
