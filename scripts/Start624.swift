@@ -13,10 +13,11 @@ import Foundation
   c.mode = .pair
   c.pairSelection=FlowCheck(version:"0.2.2",commit:String(repeating:"a",count:40),strategy:"pair-net 0.1.0",manifest:CommandLine.arguments[1],operators:true)
   let installed = DemoModules(selectionIssue: nil, generation: 1, active: option.id, prior: "", canRollback: true, options: [option])
-  let token = c.moduleCatalog.begin(revision: rev, changingSelection: true)
+  precondition(c.selectedPair == nil)
+  let token = c.moduleCatalog.begin(revision: rev)
   precondition(!c.allows(.three, at: now, modelReady: false))
-  c.moduleCatalog.finish(token, result: .success(installed))
-  c.moduleOption=option
+  c.finishModules(token, result: .success(installed))
+  precondition(c.moduleOption == option && !c.moduleCash)
   c.pairSeats=1
   print("selected",c.allows(.three,at:now,modelReady:false))
   let id=c.moduleCatalog.begin(revision:rev)

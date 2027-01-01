@@ -10,7 +10,11 @@ export AUTOSALI_HOME="$tmp/home" PYTHONPATH="$PWD/src:$PWD/tests" PYTHONDONTWRIT
 mkdir "$AUTOSALI_HOME"
 swift build --package-path macos --target AutoSaliCore -j 3
 bin="$(swift build --package-path macos --show-bin-path)"
-swiftc -parse-as-library -I "$bin/Modules" "$tools/Start624.swift" "$bin"/AutoSaliCore.build/*.swift.o -o "$tmp/start"
+if [[ -f "$bin/AutoSaliCore.o" && -e "$bin/AutoSaliCore.swiftmodule" ]]; then
+  swiftc -parse-as-library -I "$bin" "$tools/Start624.swift" "$bin/AutoSaliCore.o" -o "$tmp/start"
+else
+  swiftc -parse-as-library -I "$bin/Modules" "$tools/Start624.swift" "$bin"/AutoSaliCore.build/*.swift.o -o "$tmp/start"
+fi
 export PROBE="$tmp/start"
 "${PYTHON:-.venv/bin/python}" - "$tmp" <<'PY'
 from pathlib import Path
