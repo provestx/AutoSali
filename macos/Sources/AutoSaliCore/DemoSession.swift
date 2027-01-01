@@ -1464,6 +1464,23 @@ public struct DemoSessionControls: Sendable {
       }
     }
   }
+  /// 只有明确读到空选择才可使用双腿，不能把尚未读取或失效的策略解释为空选择。
+  public var hasModuleSelection: Bool {
+    guard let saved = moduleCatalog.library else { return false }
+    return saved.active.isEmpty ? moduleOption == nil : moduleOption?.id == saved.active
+  }
+
+  public mutating func finishModules(_ id: UUID, result: Result<DemoModules, Error>) {
+    guard moduleCatalog.requestID == id else { return }
+    moduleCatalog.finish(id, result: result)
+    // 临时读失败沿用本次已核对的选择；成功读取时以后台持久化选择为准。
+    if case .success(let saved) = result {
+      let selected = saved.options.first { $0.id == saved.active }
+      if moduleOption != selected { moduleOption = selected }
+      if !hasModuleSelection { cancel() }
+    }
+  }
+
   public var canChooseModuleCash: Bool {
     moduleOption?.cash == true && !moduleCatalog.changingSelection
   }
@@ -1473,7 +1490,7 @@ public struct DemoSessionControls: Sendable {
   public var pairSeats = 5 { didSet { if oldValue != pairSeats { cancel() } } }
   public var selectedPair: PairPlan? {
     if let status, status.state != .ended, status.startedAt != nil || status.resumeExits == true { return status.frozenPair }
-    guard let item = pairSelection, item.operators else { return nil }
+    guard let item = pairSelection, item.operators, hasModuleSelection else { return nil }
     var choice = moduleOption?.choice
     if moduleCash {
       guard moduleOption?.cash == true else { return nil }

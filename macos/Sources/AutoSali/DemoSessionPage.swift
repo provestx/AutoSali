@@ -512,7 +512,9 @@
       if !status.verified { return "已保存凭据。请先验证模拟专户身份、权限及连接。" }
       if action == .monitor { return "启动后记录专户变化。不提交委托。" }
       if model.demo.mode == .pair {
-        guard let pair = model.demo.selectedPair else { return "请等待已安装模型载入，或前往 ProvMO 安装模型。" }
+        guard let pair = model.demo.selectedPair else {
+          return desk.flow == nil ? "请等待已安装模型载入，或前往 ProvMO 安装模型。" : "正在核对上次选择，请查看下方策略状态。"
+        }
         return "已选" + pair.sessionLabel + "。确认启动后才会提交模拟委托。"
       }
       if action == .three && model.demo.mode == .fifteen {

@@ -18,7 +18,11 @@
           Text("本次会话 · " + plan.strategy).fontWeight(.medium)
           Text(plan.budget)
         } else if let flow = desk.flow {
-          Label(console.demo.moduleOption?.label ?? flow.strategy, systemImage: "checkmark.seal")
+          if console.demo.pairSelection == flow, console.demo.hasModuleSelection {
+            Label(console.demo.moduleOption?.label ?? flow.strategy, systemImage: "checkmark.seal")
+          } else {
+            Text("请在模拟盘会话中查看已选策略。")
+          }
           Text(flow.operators ? "启动前可设置持仓上限。" : "安装模型时将一并安装此策略。")
         } else {
           Text("模型载入后可查看对应的策略。").foregroundStyle(.secondary)

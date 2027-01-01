@@ -179,8 +179,30 @@ final class DemoSessionTests: XCTestCase {
       strategy: "pair-net 0.1.0", manifest: pin, operators: true)
     let install = form.moduleCatalog.begin(revision: revision, changingSelection: true)
     XCTAssertFalse(form.allows(.three, at: time, modelReady: false))
-    form.moduleCatalog.finish(install, result: .success(installed))
-    form.moduleOption = option
+    form.finishModules(install, result: .success(installed))
+    XCTAssertEqual(form.moduleOption, option)
+    let model = form.pairSelection
+    form = DemoSessionControls()
+    form.receive(monitor, at: time)
+    form.mode = .pair
+    form.pairSelection = model
+    XCTAssertNil(form.selectedPair)
+    let restore = form.moduleCatalog.begin(revision: revision)
+    form.finishModules(restore, result: .success(installed))
+    XCTAssertEqual(form.selectedPair?.module, choice)
+    XCTAssertFalse(form.moduleCash)
+    var revoked = form
+    let reload = revoked.moduleCatalog.begin(revision: revision)
+    let missing = DemoModules(selectionIssue: nil, generation: 1, active: pin, prior: "",
+      canRollback: true, options: [])
+    revoked.finishModules(reload, result: .success(missing))
+    XCTAssertNil(revoked.selectedPair)
+    XCTAssertFalse(revoked.allows(.three, at: time, modelReady: false))
+    let rollback = revoked.moduleCatalog.begin(revision: revision, changingSelection: true)
+    let original = DemoModules(selectionIssue: nil, generation: 2, active: "", prior: pin,
+      canRollback: true, options: [option])
+    revoked.finishModules(rollback, result: .success(original))
+    XCTAssertEqual(revoked.selectedPair?.strategy, "pair-net 0.1.0")
     form.pairSeats = 1
     let current = try status(fields.merging(["revision": String(repeating: "c", count: 32)]) { _, new in new })
     form.receive(current, at: time)
@@ -189,7 +211,7 @@ final class DemoSessionTests: XCTestCase {
     let refresh = form.moduleCatalog.begin(revision: current.revision)
     XCTAssertTrue(form.canChooseModuleCash)
     XCTAssertTrue(form.allows(.three, at: time, modelReady: false))
-    form.moduleCatalog.finish(refresh, result: .failure(ClientError.timeout))
+    form.finishModules(refresh, result: .failure(ClientError.timeout))
     XCTAssertTrue(form.canChooseModuleCash)
     for cash in [false, true] {
       var controls = form
