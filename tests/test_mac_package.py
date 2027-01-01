@@ -38,10 +38,10 @@ def test_only_expected_payload_and_no_overwrite(source):
     (source / "Scripts" / ".env").write_bytes(b"local")
     (source / "Sources" / "report.json").write_bytes(b"local")
     assert build(source).returncode == 0
-    path = source.parent / "dist" / "AutoSali-Mac-0.6.17.zip"
+    path = source.parent / "dist" / "AutoSali-Mac-0.6.18.zip"
     original = path.read_bytes()
     with ZipFile(path) as files:
-        prefix = "AutoSali-Mac-0.6.17/"
+        prefix = "AutoSali-Mac-0.6.18/"
         assert files.testzip() is None
         logo = files.read(prefix + "Sources/AutoSaliCore/Resources/AutoSali.png")
         assert logo.startswith(b"\x89PNG") and logo[16:24] == (1600).to_bytes(4, "big") * 2
@@ -67,7 +67,7 @@ def test_no_account_in_review(source, change):
     review = source / "Sources" / "AutoSaliCore" / "Resources" / "review.json"
     review.write_text(json.dumps(json.loads(review.read_text()) | change))
     assert build(source).returncode != 0
-    assert not (source.parent / "dist" / "AutoSali-Mac-0.6.17.zip").exists()
+    assert not (source.parent / "dist" / "AutoSali-Mac-0.6.18.zip").exists()
 
 
 def test_no_links_to_external_swift_files(source):
@@ -75,7 +75,7 @@ def test_no_links_to_external_swift_files(source):
     example.write_text("outside")
     (source / "Scripts" / "link.swift").symlink_to(example)
     assert build(source).returncode != 0
-    assert not (source.parent / "dist" / "AutoSali-Mac-0.6.17.zip").exists()
+    assert not (source.parent / "dist" / "AutoSali-Mac-0.6.18.zip").exists()
 
 
 def test_model_selection_works_without_swiftui_state_macro(source):
