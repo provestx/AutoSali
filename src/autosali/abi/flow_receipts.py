@@ -290,7 +290,8 @@ class ReceiptStore:
             type(window) is Window
             and type(window.digest) is str
             and re.fullmatch("[a-f0-9]{64}", window.digest)
-            and type(expected) is dict,
+            and type(expected) is dict
+            and (history is None or type(history) is dict),
             "E_GATE_BINDING 缺少本格窗口或外部收件锚",
         )
         t = window.target_ms

@@ -140,13 +140,13 @@ class PairSession:
             if recorded_pin is not None:
                 trusted(prior, prior_pin)
                 require(self._recorded and self._valuation, "本格尚未估值")
-                pin, window, rows, groups, binding, history, keys = self._recorded
+                pin, window, rows, groups, binding, history_digest, keys = self._recorded
                 state_pin, values, encoded = self._valuation
                 require(
                     pin == recorded_pin
                     and binding == self.materials.binding
                     and window.target_ms == t
-                    and history == expected_history
+                    and history_digest == expected_history
                     and keys == expected_keys
                     and state_pin == prior_pin,
                     "本格观察或估值来源变化",
