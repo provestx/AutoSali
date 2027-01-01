@@ -16,6 +16,7 @@ from autosali.updates.payload import version
 ROOT = Path(__file__).resolve().parents[1]
 STANDALONE = {
     "uv.lock",
+    "scripts/ModeLink.swift",
     ".gitignore",
     "pyproject.toml",
     "start.command",
