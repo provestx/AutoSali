@@ -38,8 +38,15 @@ CURRENT = "public/funding-rate"
 PACE = {TIME: 225, CATALOG: 140, HISTORY: 140, RECENT: 60, FEES: 220, CURRENT: 230}
 
 
-def _fault(reason, **_):
-    return Rejected("交易所校时异常 " + reason)
+class ClockFault(Rejected):
+    def __init__(self, code, **values):
+        super().__init__("交易所校时异常 " + code)
+        self.code = code
+        self.age = values.get("age")
+
+
+def _fault(reason, **values):
+    return ClockFault(reason, **values)
 
 
 class Public:
@@ -47,6 +54,8 @@ class Public:
         self.requests = 0
         self.clock_retries = 0
         self.clock_error = ""
+        self.clock_age = None
+        self.wait_recoveries = 0
         self.stop = stop
         self.client = httpx.Client(timeout=4, trust_env=False, follow_redirects=False)
         self.time = ExchangeTime(now_ms, _fault)
@@ -61,13 +70,32 @@ class Public:
 
     def clock(self):
         clock = self.time
-        return clock.now(), clock.anchor.uncertainty
+        try:
+            return clock.now(), clock.anchor.uncertainty
+        except ClockFault as exc:
+            self.clock_error, self.clock_age = exc.code, exc.age
+            raise
 
-    def sync(self, force=False, *, deadline=None):
+    def sync(self, force=False, *, deadline=None, deadline_tick=None):
         with self.sync_lock:
             anchor = self.time.anchor
-            if not force and anchor and ticks() - anchor.midpoint < 39_000:
-                return self.clock()
+            if not force and anchor and 0 <= ticks() - anchor.midpoint < 39_000:
+                try:
+                    return self.clock()
+                except ClockFault as exc:
+                    if exc.code != "clock_expired":
+                        raise
+                    # 排队跨过有效期。只重新取样，不用旧锚继续本次读。
+                    self.clock_retries += 1
+            # 单调截止只限制重试。不能将本机时钟或已失效的原锚用作授权时间。
+            if (
+                deadline is not None
+                and anchor
+                and self.time.valid
+                and 0 <= ticks() - anchor.midpoint < 60_000
+            ):
+                limit = anchor.midpoint + deadline - anchor.server - anchor.uncertainty
+                deadline_tick = limit if deadline_tick is None else min(limit, deadline_tick)
             for attempt in range(2):
                 fresh = self.time.snapshot()
                 fresh.valid = False
@@ -80,26 +108,27 @@ class Public:
                         "匿名行情网络错误 " + TIME: "network",
                         "公开行情限频 " + TIME: "rate_limit",
                         "公开响应为空或失败 " + TIME: "unavailable",
-                        **{
-                            "交易所校时异常 " + k: k
-                            for k in (
-                                "clock_rtt",
-                                "clock_jump",
-                                "clock_consensus",
-                                "clock_window",
-                                "clock_expired",
-                            )
-                        },
                     }.get(str(exc), "invalid")
+                    if isinstance(exc, ClockFault):
+                        code = exc.code
+                        self.clock_age = exc.age
                     self.clock_error = code
                     if attempt or code not in ("network", "rate_limit", "unavailable", "clock_rtt"):
                         raise Rejected("交易所校时失败 " + code) from exc
                     self.wait(250)
                     if deadline is not None:
-                        at, u = self.clock()
-                        require(at + u + 3 * PACE[TIME] < deadline, "校时重试已截止")
+                        require(
+                            deadline_tick is not None and ticks() + 3 * PACE[TIME] < deadline_tick,
+                            "校时重试已截止",
+                        )
                     self.clock_retries += 1
                     continue
+                if deadline is not None:
+                    require(
+                        now + fresh.anchor.uncertainty < deadline
+                        and (deadline_tick is None or ticks() < deadline_tick),
+                        "校时完成时已过截止时间",
+                    )
                 self.time = fresh
                 return now, fresh.anchor.uncertainty
 
@@ -107,8 +136,31 @@ class Public:
         require(not self.stop.wait(max(0, ms) / 1000), "行情采集已停止")
 
     def until(self, earliest):
+        # 仅在尚有等待余量时恢复一次。原锚只用于判断剩余时间。
+        retried = False
         while True:
-            now, u = self.sync()
+            try:
+                now, u = self.sync()
+            except ClockFault as exc:
+                if retried or exc.code != "clock_jump":
+                    raise
+                # 等待阶段没有在途回包。废弃跳变样本，重新取得三份时间并复核原锚。
+                retried = True
+                self.wait_recoveries += 1
+                now, u = self.sync(force=True, deadline=earliest)
+            except Rejected as exc:
+                if retried or str(exc) not in {
+                    "交易所校时失败 " + code
+                    for code in ("network", "rate_limit", "unavailable", "clock_rtt")
+                }:
+                    raise
+                now, u = self.clock()
+                if now + u + 10_000 >= earliest:
+                    raise
+                self.wait(1000)
+                retried = True
+                self.wait_recoveries += 1
+                now, u = self.sync(force=True, deadline=earliest)
             if now - u >= earliest:
                 return
             self.wait(min(15000, earliest - now + u + 1))
@@ -148,7 +200,19 @@ class Public:
     def get(self, route, **query):
         require(route in PACE and route != TIME, "非公开行情路径")
         self.sync()
-        return self._get(route, query)
+        try:
+            return self._get(route, query)
+        except Rejected as exc:
+            # 分币任务已有批次重试。全池目录与当前费率仅补一次瞬态读。
+            if route not in (CATALOG, CURRENT) or not (
+                isinstance(exc, ClockFault)
+                and exc.code == "clock_expired"
+                or str(exc) in {"匿名行情网络错误 " + route, "公开行情限频 " + route}
+            ):
+                raise
+            self.wait(250)
+            self.sync()
+            return self._get(route, query)
 
     def batch(self, fn, items, deadline, *, attempts=3, progress=None):
         """分批提交，若干币失败时先完成其他币。保留分币错误，不默许缺失。"""
@@ -310,8 +374,10 @@ class Book:
         self.edges = {}
         self.listings = {}
         self.conflicts = {}
+        self.recent_fallbacks = set()
 
     def prepare(self, t, catalog):
+        self.recent_fallbacks = set()
         self.first = t - (LENGTH + 1) * MINUTE
         self.end = t - MINUTE
         self.names = tuple(catalog)
@@ -347,11 +413,32 @@ class Book:
             missing = [k for k in range(left, right, MINUTE) if k not in history]
             if not missing:
                 continue
-            require(self.feed.sync()[0] < self.end - 20_000, "预热已到补尾窗口")
-            bars = self.feed.bars(
-                self.specs[name], missing[-1] + MINUTE, 1 + (missing[-1] - missing[0]) // MINUTE
-            )
+            now, u = self.feed.sync()
+            require(now + u < self.end - 20_000, "预热已到补尾窗口")
+            # 近期页与远期页分用已有两条限速队列。仍按原时间范围和规格逐行核验。
+            after = missing[-1] + MINUTE
+            count = 1 + (missing[-1] - missing[0]) // MINUTE
+            recent = now + u - missing[0] <= 1300 * MINUTE and name not in self.recent_fallbacks
+            if recent:
+                try:
+                    bars = self.feed.bars(self.specs[name], after, count, recent=True)
+                except Rejected as exc:
+                    if str(exc) not in {
+                        "匿名行情网络错误 " + RECENT,
+                        "公开行情限频 " + RECENT,
+                        "公开分钟页缺行或未到达",
+                        "公开响应为空或失败 " + RECENT,
+                    }:
+                        raise
+                    self.recent_fallbacks.add(name)
+                    now, u = self.feed.sync()
+                    require(now + u < self.end - 20_000, "预热已到补尾窗口")
+                    bars = self.feed.bars(self.specs[name], after, count)
+            else:
+                bars = self.feed.bars(self.specs[name], after, count)
             self._insert(name, bars)
+            at, u = self.feed.clock()
+            require(at + u < self.end - 20_000, "预热已到补尾窗口")
 
     def tail(self, name):
         length = (self.end - self.warm_end) // MINUTE
@@ -423,6 +510,7 @@ class Book:
 
     def packet(self, t, tails, fees):
         names = self.names
+        require(set(tails) == set(names), "末根行情与合约清单不一致")
         ranks = tuple(k for k in names if tails[k][1] is None)
         require(len(ranks) >= 4 and "BTC-USDT-SWAP" in ranks, "排名母集缺少基准或不足四币")
         absent = [k for k in ranks if k not in fees]

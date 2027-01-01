@@ -19,7 +19,8 @@ from autosali.strategies.contract import encode, sha
 from autosali.strategies.pair_net import screening
 
 
-def test_isolated_forecast_to_order_intent():
+@pytest.mark.parametrize("names", [NAMES, NAMES + ("SOL-USDT-SWAP",)])
+def test_isolated_forecast_to_order_intent(names):
     t = T - 4 * STEP
     rule = replace(
         example(1)[1],
@@ -54,7 +55,7 @@ def test_isolated_forecast_to_order_intent():
         source_scope="okx-demo",
     )
     groups, rows, marks = [], [], []
-    for name, side in zip(NAMES, (1, -1), strict=True):
+    for name, side in zip(names, (1, -1, 1)[: len(names)], strict=True):
         receipt = ForecastReceipt(
             symbol=name,
             input_sha256=pin,
@@ -110,7 +111,7 @@ def test_isolated_forecast_to_order_intent():
     aux, digest = supplement(
         selection=selection,
         groups=groups,
-        roster=NAMES,
+        roster=names,
         target_ms=t,
         now_ms=t,
         input_sha256=pin,
@@ -126,11 +127,11 @@ def test_isolated_forecast_to_order_intent():
         Quote(
             s, *map(D, ["1", "1", "1", "0.01", "100", "99.99", "100.01", "10", "10", "5", "1"]), t
         )
-        for s in NAMES
+        for s in names
     )
-    inventory = Inventory((), (), frozenset(NAMES), D(10000), D(10000), t, True, True, True)
+    inventory = Inventory((), (), frozenset(names), D(10000), D(10000), t, True, True, True)
 
-    def decide(cost=1, at=t, inv=inventory):
+    def decide(cost=1, at=t, inv=inventory, available=names):
         return flow_runtime.decide(
             materials,
             forecast,
@@ -138,18 +139,30 @@ def test_isolated_forecast_to_order_intent():
             inventory=inv,
             limits=Limits(5, 398, 1990, 1000, STEP),
             quotes=quotes,
-            additional_bps=dict.fromkeys(NAMES, D(cost)),
+            additional_bps=dict.fromkeys(available, D(cost)),
             now_ms=at,
         )
 
     with screening() as counts:
         result = decide()
-        assert result.action == "OPEN" and counts["净收益为正"] == 1
+        assert result.action == "OPEN" and counts["净收益为正"] == len(names) - 1
         assert sorted(c.leg.units for c in result.changes) == [D(-3), D(3)]
     assert result.state == j and not forecast.trading_authority
     assert all(g.receipt.synthetic and not g.trading_authority for g in groups)
     with screening() as counts:
-        assert decide(200).action == "FLAT" and counts["组合·单边收益不足以覆盖成本"] == 1
+        assert (
+            decide(200).action == "FLAT" and counts["组合·单边收益不足以覆盖成本"] == len(names) - 1
+        )
+    with screening() as counts:
+        if len(names) == 3:
+            subset = decide(available=names[:2])
+            assert subset.action == "OPEN" and {c.leg.symbol for c in subset.changes} == set(
+                names[:2]
+            )
+        else:
+            with pytest.raises(Rejected, match="缺同格费用"):
+                decide(available=names[:1])
+        assert counts["合约·附加成本无效"] == 1
     assert not decide(inv=replace(inventory, risk_known=False)).changes
     with pytest.raises(Rejected):
         decide(at=t + STEP)

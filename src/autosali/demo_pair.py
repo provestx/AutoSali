@@ -166,7 +166,11 @@ class PairRun:
             pairHistoryReady=progress.get("historyReady"),
             pairFeesReady=progress.get("feeReady"),
             pairCachedMinutes=progress.get("cachedMinutes"),
-            pairValuation=progress.get("valuation"),
+            pairValuation=(
+                None
+                if progress.get("valuationChecked") is False and not progress.get("valuation")
+                else progress.get("valuation")
+            ),
             pairTailReady=progress.get("tailReady"),
             experimentStatus=message,
         )

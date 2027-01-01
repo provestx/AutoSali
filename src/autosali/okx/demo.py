@@ -513,6 +513,10 @@ class DemoAPI:
         return self._reader.clock.timeline()
 
     def _sync_clock(self):
+        # 一次快速复核不会延长旧锚寿命。为只读往返及限速等待预留时间。
+        clock = self._reader.clock
+        if clock.anchor and clock.age_ms() >= 40_000:
+            clock.valid = False
         sample = self._reader.sync()
         return min(sample, self.account_clock())
 
@@ -534,7 +538,8 @@ class DemoAPI:
         if self._verified and time.monotonic() - self._reader._synced_at < 50:
             try:
                 self._reader.server_ms()
-                return
+                if self._reader.clock.age_ms() < 40_000:
+                    return
             except DemoError as exc:
                 if not sample_retry(exc):
                     raise
@@ -645,6 +650,17 @@ class DemoAPI:
     def positions(self, symbol: str | None = None) -> list[dict]:
         query = _filter(symbol)
         self._ready()
+        try:
+            return self._read_positions(symbol, query)
+        except DemoError as exc:
+            if not sample_retry(exc) or exc.diagnostic != "clock_expired":
+                raise
+            # 丢弃失效时间下的整个读结果。只允许重读持仓，不重放任何写操作。
+            self._reader.clock.valid = False
+            self._identity()
+            return self._read_positions(symbol, query)
+
+    def _read_positions(self, symbol, query):
         rows = objects(self._reader.get(Endpoint.POSITIONS, **query))
         net_positions(rows)
         latest = max(
