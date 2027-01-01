@@ -157,6 +157,7 @@ class Directional(Orders):
         run = self.run
         now = self._clock(f.target_ms)
         prior = journal(book)
+        w = getattr(run, "exploration", None)
         require(
             run._ready(session)
             and set(account.positions) == set(book)
@@ -169,7 +170,11 @@ class Directional(Orders):
             require(f.target_ms > self._last, INVALID)
             committed = run.market.take_group(f)
             self.cap, self.pool = inputs(run.market.materials, run.module, f, prior, now, committed)
-            require(self.cap.scope == "okx-demo", INVALID)
+            require(
+                self.cap.scope == "okx-demo"
+                or (w and self.cap.scope == "offline" and run.api.isolated_pair(run)),
+                INVALID,
+            )
             self.frozen_forecast = f
             self.frozen_fees = extra.copy()
             self._last = f.target_ms
@@ -177,61 +182,94 @@ class Directional(Orders):
             self.original = {x.symbol: x.units for x in prior.positions}
             self.sent = {}
             self.attempts = set()
+            self.frozen_plan = None
             self.done = False
         require(self.frozen_forecast is f and self.frozen_fees == extra, INVALID)
         require(all(account.positions[k].mark > 0 for k in book), INVALID)
         positions = {}
         for leg in prior.positions:
             name = leg.symbol
-            if name in self.original:
+            if w and name in self.sent:
+                client, units = self.sent[name]
+                held = book[name]["holding"]
+                base = self.original.get(name, 0)
+                require(
+                    leg.units == base
+                    or (
+                        held.get("lastClient", held["clOrdId"]) == client
+                        and (leg.units - base) * units > 0
+                        and abs(leg.units - base) <= abs(units)
+                    ),
+                    INVALID,
+                )
+            elif name in self.original:
                 require(leg.units == self.original[name], INVALID)
             else:
                 client, units = self.sent[name]
                 require(book[name]["holding"]["clOrdId"] == client and leg.units == units, INVALID)
+            if w and name not in market:
+                positions[name] = 1 if leg.units > 0 else -1
+                continue
             q = market[name]
             positions[name] = (1 if leg.units > 0 else -1) * max(
                 1, int(abs(leg.units) * q.face * q.mark * 10000 / inv.equity)
             )
-        require(set(positions) == self.original.keys() | self.sent.keys(), INVALID)
-        r = Round(Snapshot(self.cap, run.rule, run.seats), self._last, self.pool)
-        counts = Counter()
-        self.cost = {}
-        for name, (p, row) in self.pool.items():
-            if name in self.sent:
-                continue
-            if row["exit_risk"] is None:
-                counts["合约·退出风险未知"] += 1
-                continue
-            if name not in market or name not in extra:
-                counts["合约·报价或费用缺失"] += 1
-                continue
-            nominal = inv.equity * abs(positions.get(name, run.rule.targetBps)) / 10000
-            try:
-                ongoing, total, limit = costs(p, row, market[name], extra[name], now, nominal)
-            except ValueError:
-                counts["合约·容量或成本不符"] += 1
-                continue
-            cost = (ongoing if name in positions else total).quantize(
-                D("1e-16"), rounding=ROUND_CEILING
-            )
-            i = r.register(name, p, self.committed, positions, cost)
-            self.cost[name] = (ongoing, limit)
-            counts[
-                {"enter": "可新增", "exit": "退出", "hold": "续持", "skip": "未达到开仓条件"}[
-                    i.action
-                ]
-            ] += 1
+        require(
+            set(positions) == self.original.keys() | self.sent.keys()
+            or w
+            and self.original.keys() <= positions.keys() <= self.original.keys() | self.sent.keys(),
+            INVALID,
+        )
+        if w:
+            from .flow_inventory import evaluate
+
+            counts = Counter()
+            r = evaluate(self, account, book, market, extra, now, positions, counts)
+        else:
+            r = Round(Snapshot(self.cap, run.rule, run.seats), self._last, self.pool)
+            counts = Counter()
+            self.cost = {}
+            for name, (p, row) in self.pool.items():
+                if name in self.sent:
+                    continue
+                if row["exit_risk"] is None:
+                    counts["合约·退出风险未知"] += 1
+                    continue
+                if name not in market or name not in extra:
+                    counts["合约·报价或费用缺失"] += 1
+                    continue
+                nominal = inv.equity * abs(positions.get(name, run.rule.targetBps)) / 10000
+                try:
+                    ongoing, total, limit = costs(p, row, market[name], extra[name], now, nominal)
+                except ValueError:
+                    counts["合约·容量或成本不符"] += 1
+                    continue
+                cost = (ongoing if name in positions else total).quantize(
+                    D("1e-16"), rounding=ROUND_CEILING
+                )
+                i = r.register(name, p, self.committed, positions, cost)
+                self.cost[name] = (ongoing, limit)
+                counts[
+                    {"enter": "可新增", "exit": "退出", "hold": "续持", "skip": "未达到开仓条件"}[
+                        i.action
+                    ]
+                ] += 1
         exits = []
         for name in self.original:
+            if w and name in self.sent:
+                continue
             if name not in r.decisions:
                 exits.append(name)
                 continue
             i = r.decisions[name].intent
-            r.consume(name, i, now, positions, verified=True, scope=self.cap.scope)
+            if i.action != "add":
+                r.consume(name, i, now, positions, verified=True, scope=self.cap.scope)
             if i.action == "exit":
                 exits.append(name)
         names = [s for s in r.ranked() if s not in self.attempts]
-        possible = names and len(book) < run.seats and not exits
+        if w:
+            names = list(self.caps)
+        possible = names and (w or len(book) < run.seats) and not exits
         run.market._show(
             screenTarget=self._last,
             screenCounts=self.quote_counts | dict(counts),
@@ -242,6 +280,8 @@ class Directional(Orders):
             else "没有覆盖成本和风险的方向信号",
         )
         self.done = not possible or bool(exits)
+        if w and not exits and any(x["holding"]["exitAt"] <= self._last for x in book.values()):
+            self.done = False
         self.round = r
         return tuple(exits), names if possible else []
 
@@ -283,6 +323,25 @@ class Directional(Orders):
         )
         pending.update(exitAt=f.target_ms + REVIEW.step, entryUntil=f.target_ms + 60000)
         self.sent[name] = (order.client_id, order.quantity * order.side)
+        meta = {}
+        if getattr(self.run, "exploration", None):
+            w = self.run.exploration
+            meta = {"inventoryPin": w.pin, "lastIncrease": f.target_ms, "adds": 0}
+            if name in book:
+                leg = book[name]
+                pending["increase"] = {
+                    "pin": w.pin,
+                    "client": leg["holding"]["clOrdId"],
+                    "net": leg["holding"]["net"],
+                    "priorReserve": leg["reserve"],
+                    "adds": leg.get("adds", 0),
+                    "lastIncrease": leg["lastIncrease"],
+                }
+                meta["adds"] = leg.get("adds", 0) + 1
+                reserve = {
+                    key: amount(D(value) + D(leg["reserve"][key]))
+                    for key, value in pending["reserve"].items()
+                }
         skipped = session._submit(
             pending,
             **self.run.api.sizing,
@@ -291,7 +350,8 @@ class Directional(Orders):
             cooldown=f.target_ms + REVIEW.step,
             leverage=order.leverage,
             face=amount(order.signal.instrument.contract_value),
-            reserve=pending["reserve"],
+            reserve=reserve if "increase" in pending else pending["reserve"],
+            **meta,
             direction=row["side"],
             quantity=pending["body"]["sz"],
             filled="0",
@@ -299,6 +359,8 @@ class Directional(Orders):
         )
         if not skipped:
             self.run.entered += 1
+        elif getattr(self.run, "exploration", None):
+            self.sent.pop(name, None)
         return ()
 
     def preflight(self, row, at, occupied):
@@ -315,7 +377,9 @@ class Directional(Orders):
         )
         i = self.round.decisions[q.symbol].intent
         self.round.validate(q.symbol, i, at, book, verified=True, scope=self.cap.scope)
-        require(i.action == "enter" and row["side"] == i.side, INVALID)
+        require(
+            i.action == ("add" if q.symbol in book else "enter") and row["side"] == i.side, INVALID
+        )
         return i.side
 
     def recheck(self, row, order, sizing):
@@ -347,7 +411,23 @@ class Directional(Orders):
             + BUFFER
             + 2 * max(fee + spread + max(IMPACT, slip), fill_cost + fee * order.price / mark)
         )
-        require(self.run.rule.recheck(d.prediction, max(d.cost, cost)), UNSAFE)
+        w = getattr(self.run, "exploration", None)
+        if w:
+            net = abs(d.prediction.mean) - max(d.cost, cost)
+            require(net >= -w.loss_bps, UNSAFE)
+            sizing.update(estimatedCostBps=amount(max(d.cost, cost)), estimatedNetBps=amount(net))
+            if d.intent.action == "add":
+                prior = self._armed[1][q.symbol]
+                require(
+                    order.quantity <= abs(D(prior["holding"]["net"]))
+                    and order.leverage == prior["leverage"]
+                    and D(prior["face"]) == q.face
+                    and order.side * (order.signal.backup - D(prior["holding"]["backup"])) >= 0
+                    and order.side * (order.signal.normal - D(prior["holding"]["normal"])) >= 0,
+                    UNSAFE,
+                )
+        else:
+            require(self.run.rule.recheck(d.prediction, max(d.cost, cost)), UNSAFE)
         self._priced = True
 
     def consume(self, row, at, occupied):

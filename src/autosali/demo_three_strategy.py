@@ -136,9 +136,10 @@ def exit_signal(frozen, net, average, mark):
     with localcontext() as ctx:
         ctx.prec = 72
         move = (mark - average) * (10000 if net > 0 else -10000)
-        if move <= -average * frozen.rule.stopLossBps:
+        inventory = getattr(getattr(frozen, "exploration", None), "inventory", None)
+        if move <= -average * (inventory.stopBps if inventory else frozen.rule.stopLossBps):
             return "strategy_stop"
-        if move >= average * frozen.rule.takeProfitBps:
+        if move >= average * (inventory.takeBps if inventory else frozen.rule.takeProfitBps):
             return "strategy_profit"
     return None
 

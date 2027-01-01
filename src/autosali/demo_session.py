@@ -2448,6 +2448,15 @@ class DemoSession:
         if not self._active.is_set() or self._binding.executor is None:
             raise Rejected("当前会话未取得执行权限")
 
+    @staticmethod
+    def _restore_increase(pending):
+        prior = pending.get("increase")
+        if not prior:
+            return {}
+        return dict(
+            reserve=prior["priorReserve"], adds=prior["adds"], lastIncrease=prior["lastIncrease"]
+        )
+
     def _entry_refusal(self, leg, pending, code):
         if type(self._binding.executor) is DemoAPI:
             self._binding.executor.discard_entry()
@@ -2457,6 +2466,7 @@ class DemoSession:
             leg=leg,
             pending=None,
             report="rejected",
+            **self._restore_increase(pending),
         )
         self._view["experimentStatus"] = reason
         return code
@@ -2749,7 +2759,7 @@ class DemoSession:
                 raise Rejected("撤单回执与原单不符")
             self._save({"kind": "risk", "reason": "撤余请求已受理，等待委托终态"})
 
-    def _protective_exit(self, holding, *, leg=None):
+    def _protective_events(self, holding):
         detail, fills = self._binding.api.protective_fills(holding)
         self._source(detail)
         common = {
@@ -2788,6 +2798,12 @@ class DemoSession:
                     fillPnl=trade.get("fillPnl"),
                 )
             )
+        return events
+
+    def _protective_exit(self, holding, *, leg=None):
+        events = []
+        for part in holding.get("parts", [{}]):
+            events.extend(self._protective_events({**holding, **part}))
         if leg:
             previous = self._view.get("fault")
             if (
@@ -3833,7 +3849,21 @@ class DemoSession:
             # 防重只与当前未决原号绑定。已核清终态且数量严格减少时，按余量继续退出。
             residual = bool(not updated and holding and pending["body"]["reduceOnly"])
             progress = residual and evidence.cumulative > 0
-            if holding and not pending["body"]["reduceOnly"]:
+            adjustment = {}
+            if (
+                holding
+                and not updated
+                and not pending["body"]["reduceOnly"]
+                and leg.get("inventoryPin")
+            ):
+                if evidence.cumulative == 0:
+                    adjustment = self._restore_increase(pending)
+                else:
+                    adjustment = {
+                        "partialEntry": evidence.cumulative
+                        < number(pending["body"]["sz"], positive=True)
+                    }
+            if holding and not updated and not pending["body"]["reduceOnly"]:
                 holding["average"] = amount(account.positions[symbol].average)
             if events:
                 self._save(
@@ -3843,6 +3873,7 @@ class DemoSession:
                     holding=holding,
                     report=evidence.state,
                     filled=amount(evidence.cumulative),
+                    **adjustment,
                     issue=None,
                     **({"protectionAlert": None} if not updated else {}),
                     **({"exitBlocked": not progress, "residualExit": progress} if residual else {}),

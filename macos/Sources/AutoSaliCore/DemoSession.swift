@@ -1214,6 +1214,7 @@ public struct PairPlan: Sendable, Equatable {
       && module?.valid != false && (1...400).contains(bps)
   }
   public var budget: String {
+    if let offer = module?.explore { return "满仓探索 · " + offer.summary }
     let cap = String(format: "%.2f", Double(bps) / 100)
     if module?.cash == true { return "满仓探索仅用模拟专户可用 USDT 分配保证金，每币名义上限为权益的 \(cap)%。" }
     return "每个仓位的目标价值不超过账户权益的 \(cap)%，总预算不超过权益的 \(seats * 5)%（\(seats) 席 × 5%）。"
@@ -1495,6 +1496,7 @@ public struct DemoSessionControls: Sendable {
     if moduleCash {
       guard moduleOption?.cash == true else { return nil }
       choice?.budget = DemoSessionStatus.cashContract
+      choice?.explore = moduleOption?.explore
     }
     guard pairSeats <= (moduleOption?.limit ?? 5) else { return nil }
     return PairPlan(version: item.version, manifest: item.manifest, strategy: moduleOption?.label ?? item.strategy,

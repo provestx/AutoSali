@@ -106,6 +106,29 @@ class Account:
             raise Rejected("委托、成交与实际净仓不符")
 
     def covered(self, holding: dict, now: int) -> bool:
+        if "parts" in holding:
+            parts = holding["parts"]
+            net = number(holding["net"], signed=True)
+            if not (
+                2 <= len(parts) <= 5
+                and len(self.stops) == len(parts)
+                and len({p["clOrdId"] for p in parts}) == len(parts)
+                and len({s.get("algoId") for s in self.stops}) == len(parts)
+                and sum(number(p["net"], signed=True) for p in parts) == net
+            ):
+                return False
+            return all(
+                net * number(p["net"], signed=True) > 0
+                and protected(
+                    [s for s in self.stops if s.get("algoClOrdId") == p["clOrdId"]],
+                    holding["instId"],
+                    p["clOrdId"],
+                    number(p["net"], signed=True),
+                    number(p["backup"], positive=True),
+                    now,
+                )
+                for p in parts
+            )
         return protected(
             self.stops,
             holding["instId"],
@@ -234,7 +257,29 @@ def reconcile(pending: dict, result: Receipt, account: Account, holding: dict | 
     if pending["state"] in ("live", "partially_filled") and result.at_ms < pending["updatedAt"]:
         raise Rejected("委托更新时间倒退，须核实最新状态")
     base = number(holding["net"], signed=True) if holding else ZERO
-    if order.reduce_only != bool(holding) or (
+    increase = pending.get("increase")
+    if increase is not None:
+        if (
+            not holding
+            or order.reduce_only
+            or holding["instId"] != order.symbol
+            or holding["clOrdId"] != increase["client"]
+            or holding["net"] != increase["net"]
+            or order.side * base <= 0
+            or order.quantity > abs(base)
+            or len(holding.get("parts", [])) >= 5
+            or order.side
+            * (number(pending["normal"], positive=True) - number(holding["normal"], positive=True))
+            < 0
+            or order.side
+            * (
+                number(pending["body"]["attachAlgoOrds"][0]["slTriggerPx"], positive=True)
+                - number(holding["backup"], positive=True)
+            )
+            < 0
+        ):
+            raise Rejected("增持前的仓位或保护不符")
+    elif order.reduce_only != bool(holding) or (
         holding
         and (
             holding["instId"] != order.symbol
@@ -319,6 +364,8 @@ def reconcile(pending: dict, result: Receipt, account: Account, holding: dict | 
         events.insert(0, order_event(updated, result.state, remote=True))
     if not result.terminal:
         return updated, holding, events
+    if increase is not None and result.cumulative:
+        holding = increased(holding, pending, net)
     if net and not holding:
         holding = {
             "instId": order.symbol,
@@ -331,3 +378,22 @@ def reconcile(pending: dict, result: Receipt, account: Account, holding: dict | 
             "backup": pending["body"]["attachAlgoOrds"][0]["slTriggerPx"],
         }
     return None, {**holding, "net": amount(net)} if net else None, events
+
+
+def increased(held, pending, net):
+    body = pending["body"]
+    parts = held.get("parts", [{k: held[k] for k in ("clOrdId", "net", "backup", "decisionId")}])
+    part = {
+        "clOrdId": body["clOrdId"],
+        "net": amount(net - number(held["net"], signed=True)),
+        "backup": body["attachAlgoOrds"][0]["slTriggerPx"],
+        "decisionId": pending["decisionId"],
+    }
+    return dict(
+        held,
+        net=amount(net),
+        parts=[*parts, part],
+        lastClient=body["clOrdId"],
+        normal=pending["normal"],
+        backup=part["backup"],
+    )

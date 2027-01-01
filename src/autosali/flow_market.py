@@ -609,6 +609,7 @@ class FlowMarket:
                 if tails[name][1] is None:
                     raise Rejected(f"{name} {error}")
             data, proof, ranks, q15 = book.packet(t, tails, fees)
+            self.inventory_tape = t, {k: tuple(data["rows"][k][-61:]) for k in ranks}
             self._rank = t, ranks, data["ready_ms"], data["uncertainty_ms"]
             self._show(status="frozen", reason="行情已齐，等待下一轮评估", ranked=len(ranks))
             current, extra, metrics = rates.finish(ranks)

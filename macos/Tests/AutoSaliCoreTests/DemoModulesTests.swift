@@ -68,3 +68,24 @@ final class DemoModulesTests: XCTestCase {
     }
   }
 }
+
+extension DemoModulesTests {
+  func testExplorationRequiresCashAndFreezesOffer() throws {
+    let offer = ExplorationOffer(pin: pin, grossBps: 9750, symbolBps: 2490, deficitBps: 60, adds: 4, maintainBps: 8000, stopBps: 60, takeBps: 120)
+    var module = choice()
+    module.explore = offer
+    XCTAssertFalse(module.valid)
+    module.budget = DemoSessionStatus.cashContract
+    let plan = PairPlan(version: "1.2.3", manifest: pin, strategy: "example 3.4.5", seats: 5, module: module)
+    XCTAssertTrue(plan.valid)
+    XCTAssertTrue(plan.budget.contains("97.50%"))
+    XCTAssertTrue(plan.budget.contains("加仓 4 次"))
+    let data = try DemoSessionRequest.pair(plan, finish: false).encode(revision: String(pin.prefix(32)))
+    let request = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+    let row = try XCTUnwrap(request["moduleChoice"] as? [String: Any])
+    let actual = try XCTUnwrap(row["explore"] as? [String: Any])
+    XCTAssertEqual(actual["pin"] as? String, pin)
+    XCTAssertEqual(actual["deficitBps"] as? Int, 60)
+    XCTAssertEqual(actual["symbolBps"] as? Int, 2490)
+  }
+}

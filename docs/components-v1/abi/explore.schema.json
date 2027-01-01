@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "官方模拟探索独立授权候选，仅限离线验证",
+  "title": "官方模拟探索独立授权",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -98,6 +98,50 @@
           "type": "integer",
           "minimum": 1,
           "maximum": 2500
+        }
+      }
+    },
+    "inventory": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "maintainBps",
+        "participationBps",
+        "stopBps",
+        "takeBps",
+        "normalSlipBps",
+        "urgentSlipBps"
+      ],
+      "properties": {
+        "maintainBps": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10000
+        },
+        "participationBps": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        },
+        "stopBps": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 60
+        },
+        "takeBps": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 120
+        },
+        "normalSlipBps": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "urgentSlipBps": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100
         }
       }
     }

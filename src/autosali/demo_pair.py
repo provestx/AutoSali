@@ -91,6 +91,7 @@ class PairRun:
             if historical is True:
                 self.pair["historical"] = True
             self.module = None
+            self.exploration = None
             if choice is not None:
                 from .flow_directional import Directional
 
@@ -102,7 +103,12 @@ class PairRun:
                     and (self.module.engine == "directional.v1" or seats >= 2),
                     INVALID,
                 )
-                self.pair["moduleChoice"] = self.module.frozen(choice["budget"])
+                self.pair["moduleChoice"] = self.module.confirmed(choice)
+                if "explore" in choice:
+                    from dataclasses import replace
+
+                    self.exploration = replace(self.module.exploration, seats=seats)
+                    require(self.exploration.target == target, INVALID)
                 self.target = FULL if choice["budget"] == CASH else self.target
                 self.settings = fifteen.options(self.mode, self.target)
                 self.orders = {"directional.v1": Directional, "relative.v1": flow_orders.Orders}[
@@ -117,8 +123,13 @@ class PairRun:
             raise
 
     def valid(self, t):
-        return self.binding.valid(t) and (
-            self.module is None or self.module.first <= t < self.module.until
+        return (
+            self.binding.valid(t)
+            and (
+                not getattr(self, "exploration", None)
+                or self.exploration.target <= t < self.exploration.until
+            )
+            and (self.module is None or self.module.first <= t < self.module.until)
         )
 
     def authorized(self, api, target_percent):
@@ -130,8 +141,7 @@ class PairRun:
             and self.pair["selection"] == list(self.binding.digests)
             and (
                 self.module is None
-                or self.module.frozen(self.pair["moduleChoice"]["budget"])
-                == self.pair["moduleChoice"]
+                or self.module.confirmed(self.pair["moduleChoice"]) == self.pair["moduleChoice"]
                 and self.rule == self.module.rule
             )
             and self.valid(REVIEW.next(api.timeline_ms()))
@@ -304,6 +314,7 @@ class PairRun:
                     leg,
                     holding=dict(held, exitAt=target + REVIEW.step),
                     extensions=leg.get("extensions", 0) + 1,
+                    **getattr(self.orders, "reviews", {}).get(name, {}),
                     reviewedAt=now,
                 )
                 events.append(
@@ -332,7 +343,12 @@ class PairRun:
         if not self._ready(session) or not (self._progress or self.orders.plan):
             return
         target = self.orders.plan["target"] if self.orders.plan else self._progress.get("issuedMs")
-        if not target or not self.valid(target) or not target <= session._now() < target + 60_000:
+        if (
+            not target
+            or not self.valid(target)
+            or (getattr(self, "exploration", None) and not self.valid(target + REVIEW.step))
+            or not target <= session._now() < target + 60_000
+        ):
             return
         exits = self.orders.step(session, account, additional_bps=self.market.additional_bps)
         if exits:

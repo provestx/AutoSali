@@ -40,7 +40,16 @@ def pending_risk(account, leg, now):
     if pos is None:
         return None
     held = leg.get("holding")
-    if held:
+    if held and p.get("increase"):
+        from .demo_session_orders import increased
+
+        base = number(held["net"], signed=True)
+        if body["reduceOnly"] or not 0 <= (pos.net - base) * (1 if base > 0 else -1) <= number(
+            body["sz"], positive=True
+        ):
+            return "未决增持与实仓不符，请核对。"
+        expected = increased(held, p, pos.net) if pos.net != base else held
+    elif held:
         base = number(held["net"], signed=True)
         if not body["reduceOnly"] or pos.net * base <= 0 or abs(pos.net) > abs(base):
             return "未决减仓与实仓不符，请立即人工核对。"
@@ -189,7 +198,9 @@ def _inventory(account, book, now, *, limit, reconciling):
         raise PortfolioCheck("position_set")
     if account.orders:
         raise PortfolioCheck("open_orders")
-    if len(account.stops) != len(book):
+    if len(account.stops) != sum(
+        len((leg.get("holding") or {}).get("parts", [None])) for leg in book.values()
+    ):
         raise PortfolioCheck("protection_count")
     if type(limit) is not int or not 1 <= limit <= MAX_SIGNED or len(book) > limit:
         raise PortfolioCheck("seat_cap")
@@ -453,7 +464,12 @@ def summary(account, book, now, *, limit=MAX_COINS, proofs=None, cash=False):
         bool(pending)
         and set(account.positions) <= set(book)
         and not account.orders
-        and len(account.stops) == sum(i["covered"] or i["receiptReserved"] for i in items)
+        and len(account.stops)
+        == sum(
+            len((book[i["instId"]].get("holding") or {}).get("parts", [None]))
+            for i in items
+            if i["covered"] or i["receiptReserved"]
+        )
         and all(
             row["state"] == "accepted"
             and type(row.get("submittedAt")) is int

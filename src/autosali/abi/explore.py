@@ -1,4 +1,4 @@
-"""探索协议离线候选。只读两个独立来源的固定摘要，不提供下单接口。"""
+"""官方模拟探索授权。只读两个独立来源的固定摘要，不提供下单接口。"""
 
 from dataclasses import dataclass
 from decimal import Decimal as D
@@ -9,6 +9,7 @@ from autosali.okx.products import intersection
 from autosali.okx.reviews import quarantined
 from autosali.strategies.contract import encode
 from autosali.strategies.explore_review import Review
+from autosali.strategies.inventory import InventoryRule
 from autosali.strategies.modules import CASH, SCOPE, resolve
 from autosali.updates.payload import decode, fields, require, sha, trusted
 
@@ -30,6 +31,8 @@ class Window:
     adds: int
     pin: str
     review: Review | None = None
+    until: int = 0
+    inventory: InventoryRule | None = None
 
 
 def bind(material, registry, grants, target, choice, *, confirmation, model, strategy, revoked):
@@ -75,6 +78,7 @@ def bind(material, registry, grants, target, choice, *, confirmation, model, str
             "maxGrossBps",
             "maxDeficitBps",
             "maxAdds",
+            *(["inventory"] if "inventory" in item else []),
             *(["review"] if role == "strategy" and "review" in item else []),
         )
         require(
@@ -102,6 +106,17 @@ def bind(material, registry, grants, target, choice, *, confirmation, model, str
         return min(c[key] for c in caps)
 
     model_adds, strategy_adds = (item["maxAdds"] for item in caps)
+    inventory = None
+    if any("inventory" in c for c in caps):
+        a, b = (InventoryRule.parse(c["inventory"]) for c in caps)
+        require(
+            a == b
+            and "review" in caps[1]
+            and model_adds == strategy_adds
+            and a.maintainBps <= limit("maxGrossBps"),
+            ERROR,
+        )
+        inventory = a
     return Window(
         module,
         material.digest,
@@ -113,6 +128,8 @@ def bind(material, registry, grants, target, choice, *, confirmation, model, str
         limit("maxAdds") if model_adds == strategy_adds else 0,
         sha(encode([choice, {k: v for k, v in confirmation.items() if k != "target"}])),
         Review.parse(caps[1]["review"]) if "review" in caps[1] else None,
+        min(limit("until"), module.until, material.binding.until),
+        inventory,
     )
 
 
@@ -165,3 +182,45 @@ def margin_ceiling(seats, leverage, gross_bps=10000):
         and 1 <= gross_bps <= 10000
     )
     return min(D(gross_bps) / 10000, ENTRY_FACTOR * min(1, GROSS * seats)) / leverage
+
+
+def negotiate(material, registry, grants, module, target, strategies, models):
+    """只从独立验签目录选取当前有效的唯一一对。摘要与实际席位分别在确认记录中冻结。"""
+    try:
+        revoked = set(strategies["revoked"] + models["revoked"])
+
+        def select(doc, parent):
+            rows = [
+                encode(item)
+                for item in doc["entries"]
+                if item["parent"] == parent
+                and item["first"] <= target < item["until"]
+                and sha(encode(item)) not in revoked
+            ]
+            require(len(rows) == 1, ERROR)
+            return rows[0], sha(rows[0])
+
+        strategy = select(strategies, module.key)
+        model = select(models, module.grant)
+        confirmation = {
+            "scope": SCOPE,
+            "budget": SCHEMA,
+            "fullBudget": True,
+            "seats": 1,
+            "target": target,
+            "modelPin": model[1],
+            "strategyPin": strategy[1],
+        }
+        return bind(
+            material,
+            registry,
+            grants,
+            target,
+            module.frozen(CASH),
+            confirmation=confirmation,
+            strategy=strategy,
+            model=model,
+            revoked=revoked,
+        )
+    except (ValueError, TypeError, KeyError, ArithmeticError):
+        return None
