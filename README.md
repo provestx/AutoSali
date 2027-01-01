@@ -1,12 +1,12 @@
-# AutoSali 0.6.23 · 构建 59
+# AutoSali 0.6.24 · 构建 60
 
 进入「模拟盘会话」后会自动载入已安装的模型。需要更换策略时再点「检查策略目录」。目录刷新或读取失败不影响已选策略的预算设置和启动确认。实际启动时，后台会重新核对授权、账户和未决记录。详见[独立模拟模块](docs/独立模拟模块.md)。
 
 「行情与评估」分别列出已收盘分钟行情、结算、历史行情、96 个周期的风险基准、连续估值和最新一分钟。尚未收到数据时显示等待。预测与决策按轮次核对，委托是否成交请查看回执。
 
-AutoSali 在 Apple 芯片 Mac 上使用 ProvMO 0.2.2 评估 OKX 永续合约。仅支持官方模拟盘。请从[正式发行页](https://github.com/provestx/AutoSali/releases/tag/v0.6.23)下载，或使用更新中心升级。请参阅[报价核验](docs/报价核验.md)。
+AutoSali 在 Apple 芯片 Mac 上使用 ProvMO 0.2.2 评估 OKX 永续合约。仅支持官方模拟盘。请从[正式发行页](https://github.com/provestx/AutoSali/releases/tag/v0.6.24)下载，或使用更新中心升级。请参阅[报价核验](docs/报价核验.md)。
 
-请在更新中心核对安装目标为 0.6.23。手动安装时，核对完整包 `AutoSali-0.6.23.zip` 与[正式发行页](https://github.com/provestx/AutoSali/releases/tag/v0.6.23)提供的校验值。
+请在更新中心核对安装目标为 0.6.24。手动安装时，核对完整包 `AutoSali-0.6.24.zip` 与[正式发行页](https://github.com/provestx/AutoSali/releases/tag/v0.6.24)提供的校验值。
 
 ## 开始模拟
 
