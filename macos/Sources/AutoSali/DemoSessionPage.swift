@@ -199,7 +199,7 @@
           Text(pair.sessionLabel + " · 最多 \(pair.seats) 席")
           Text(pair.budget).font(.callout)
         } else {
-          Text("请先结束当前会话，再验证账户并选择模型。").foregroundStyle(Style.amber)
+          Text("请先结束当前会话，再验证账户。").foregroundStyle(Style.amber)
         }
       } else {
         if let item = desk.flow, item.operators {
@@ -218,7 +218,7 @@
           }
         } else if let progress = desk.flowProgress {
           HStack { ProgressView().controlSize(.small); Text(progress) }
-        } else {
+        } else if !desk.loadingInstalled {
           if let issue = desk.flowIssue { Text(issue).foregroundStyle(Style.amber) }
           Button("检查更新或安装") { model.page = .provmo }
         }
@@ -508,12 +508,13 @@
       }
       if status.state == .blocked { return "会话受限，请先核对未决委托、实际仓位、保护及风险记录。" }
       if status.configured == nil { return "后台尚未报告凭据状态。请核对本机版本并刷新。" }
-      if !configured { return "先设置模拟盘 API。验证通过后自动监测专户，模型需单独确认。" }
+      if !configured { return "先设置模拟盘 API。验证通过后自动监测专户。确认启动后才会提交模拟委托。" }
       if !status.verified { return "已保存凭据。请先验证模拟专户身份、权限及连接。" }
       if action == .monitor { return "启动后记录专户变化。不提交委托。" }
       if model.demo.mode == .pair {
         guard let pair = model.demo.selectedPair else {
-          return desk.flow == nil ? "请等待已安装模型载入，或前往 ProvMO 安装模型。" : "正在核对上次选择，请查看下方策略状态。"
+          if desk.loadingInstalled { return "已安装的模型会自动载入。" }
+          return desk.flow == nil ? "请前往 ProvMO 查看安装状态。" : "请查看下方策略状态。"
         }
         return "已选" + pair.sessionLabel + "。确认启动后才会提交模拟委托。"
       }
