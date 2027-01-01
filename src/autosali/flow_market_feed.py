@@ -208,6 +208,8 @@ class Public:
             with self.locks[route]:
                 self.next[route] = max(self.next[route], ticks() + 2200)
             raise Rejected("公开行情限频 " + route)
+        if deadline and route != TIME:
+            require(at + u < deadline, "行情采集截止")
         require(
             resp.status_code == 200
             and code == "0"
@@ -616,7 +618,7 @@ class Book:
         expected = calendar(t, int(self.specs[name]["listTime"]), dates, edges)
         cal = FundingCalendar(name, start, end, expected, at, self.feed.clock()[0], u)
         if self.store:
-            reads = self.store.settled(self.specs[name], expected, verify, at - u)
+            reads = self.store.settled(self.specs[name], start, end, expected, verify, at - u)
             if reads:
                 self.fee_hits.add(name)
                 return reads, cal

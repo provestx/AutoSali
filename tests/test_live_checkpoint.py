@@ -270,3 +270,26 @@ def test_calendar_rollover_requires_new_detail(market):
     reads, cal = b.funding(NAME)
     assert cal.expected_ms[-1] == T and reads[0].value.funding_ms == T
     assert calls[FEES] == 2 and not b.fee_hits
+
+
+def test_late_reply_does_not_qualify_and_calendar_cannot_drop_known_date(market):
+    create, now, _, _ = market
+    b = create()
+    reads, cal = collect(b)
+    expected = cal.expected_ms[1:]
+    verify = {
+        item.value.funding_ms: item.value.realized_rate
+        for item in reads
+        if item.value.funding_ms in expected
+    }
+    with pytest.raises(Rejected, match="时点发生更正"):
+        b.store.settled(SPEC, T - 25 * HOUR, T - HOUR, expected, verify, now[0])
+
+    def late(*args, **kwargs):
+        now[0] += 500
+        return httpx.Response(200, json={"code": "0", "data": [{}]})
+
+    b.feed.client.get = late
+    b.feed.budget.deadline = now[0] + 500
+    with pytest.raises(Rejected, match="截止"):
+        b.feed._get(RECENT, {"instId": NAME})

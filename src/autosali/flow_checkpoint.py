@@ -131,13 +131,14 @@ class Cache:
                         book.conflicts[name] = max(book.conflicts.get(name, 0), ts)
                         book.dirty.add(name)
 
-    def settled(self, spec, expected, verify, available):
+    def settled(self, spec, start, end, expected, verify, available):
         old = self.read(["live-settled", spec], tuple[FeeRead, ...])
         if not old:
             return None
         rows = {x.value.funding_ms: x for x in old}
         if len(rows) != len(old) or set(verify) != set(expected):
             return None
+        require(all(ts in verify for ts in rows if start < ts <= end), "历史结算时点发生更正")
         for ts in expected:
             if ts not in rows:
                 continue
