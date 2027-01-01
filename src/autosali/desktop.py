@@ -166,18 +166,38 @@ def next_release(home, root, *, source=False):
 
 
 def align_launcher(home, root):
-    """旧更新器把新版放在源码旁。仅为已有访达入口登记同一份已确认的正式发布。"""
+    """让直接下载的正式包与已存在的访达入口使用同一份受管副本。"""
     if managed(root) or not versions().is_dir() or not (home / "updates/state.json").is_file():
         return
     with exclusive(home, "update.lock"):
         agent = Manager(home, root)
         item = agent.state.get("installed")
-        if not item or item.get("version") != VERSION or item.get("path") != str(root):
+        if not item:
             return
         name = "AutoSali-" + VERSION
-        require(root.name == name and root.resolve() == root)
+        direct = version(item["version"]) < version(VERSION)
+        if direct:
+            if not (root / "SOURCE_COMMIT.txt").is_file():
+                return
+            from autosali.updates.delivery import fetch
+
+            marker = home / "release"
+            require(not marker.is_symlink(), "版本记录异常，未切换")
+            if marker.exists():
+                require(version(marker.read_text().strip()) <= version(VERSION), "禁止旧程序自动降级")
+            print("启动阶段：核对直接下载包与签名发行目录", flush=True)
+            offer = fetch("software")
+            require(offer["version"] == VERSION, "请下载当前正式版完整包再打开，原图标未变")
+        elif item.get("version") == VERSION and item.get("managed") is True:
+            return verified_target(item)
+        elif item.get("version") == VERSION and item.get("path") == str(root):
+            offer = agent.state.get("softwareOffer")
+        else:
+            return
+        require(root.resolve() == root and (direct or root.name == name))
         digest, files = checked_files(root)
-        offer = agent.state.get("softwareOffer")
+        if direct:
+            item = {"version": VERSION, "hash": digest}
         require(digest == item["hash"] and isinstance(offer, dict) and offer["version"] == VERSION)
         require(files["SOURCE_COMMIT.txt"] == (offer["commit"] + "\n").encode())
         raw = package(name, files)
@@ -195,7 +215,19 @@ def align_launcher(home, root):
                 folder.rename(dest)
         entry = dict(item, path=str(dest), managed=True)
         verified_target(entry)
-        agent.commit("software", "已将原应用图标关联至已确认安装的 " + VERSION, installed=entry)
+        if direct:
+            from autosali.updates.runtime import prepare_release
+
+            prepare_release(dest, VERSION, lambda text: print(text, flush=True), digest)
+            verified_target(entry)
+        agent.commit(
+            "software",
+            "已将原应用图标关联至已确认安装的 " + VERSION,
+            installed=entry,
+            softwareOffer=offer,
+            softwareSummary=None,
+        )
+        return dest
 
 
 def app_hash(app):
