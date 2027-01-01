@@ -1,10 +1,10 @@
 """正式观察的匿名公开 GET。只使用官方 UTC，历史实收和预测时钟分开。"""
 
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from decimal import Decimal, localcontext
 from itertools import pairwise
 from math import fsum
-from threading import Lock
+from threading import Lock, local
 
 import httpx
 
@@ -35,7 +35,11 @@ RECENT = Endpoint.RECENT.value
 FEES = Endpoint.FUNDING.value
 CURRENT = "public/funding-rate"
 # OKX 公开上限分别为 10、20、20、40、10、10 次/2秒，使用全局间隔留余量。
-PACE = {TIME: 225, CATALOG: 140, HISTORY: 140, RECENT: 60, FEES: 220, CURRENT: 230}
+PACE = {TIME: 225, CATALOG: 140, HISTORY: 110, RECENT: 60, FEES: 35, CURRENT: 230}
+
+
+# 结算按 IP + 合约限速，另设全局间隔，实时和历史线程共享同一张表。
+FEE_INTERVAL = 220
 
 
 class ClockFault(Rejected):
@@ -52,6 +56,9 @@ def _fault(reason, **values):
 class Public:
     def __init__(self, stop, *, workers=8):
         self.requests = 0
+        self.budget = local()
+        self.width = workers
+        self.counter = Lock()
         self.clock_retries = 0
         self.clock_error = ""
         self.clock_age = None
@@ -167,9 +174,22 @@ class Public:
 
     def _get(self, route, query):
         with self.locks[route]:
-            self.wait(self.next.get(route, 0) - ticks())
-            self.next[route] = ticks() + PACE[route]
-        self.requests += 1
+            symbol_key = (route, query.get("instId")) if route == FEES else route
+            delay = max(self.next.get(route, 0), self.next.get(symbol_key, 0)) - ticks()
+            deadline = getattr(self.budget, "deadline", None)
+            if deadline and route != TIME:
+                now, u = self.clock()
+                require(now + u + max(0, delay) < deadline, "行情采集截止")
+            self.wait(delay)
+            if deadline and route != TIME:
+                now, u = self.clock()
+                require(now + u < deadline, "行情采集截止")
+            start = ticks()
+            self.next[route] = start + PACE[route]
+            if route == FEES:
+                self.next[symbol_key] = start + FEE_INTERVAL
+        with self.counter:
+            self.requests += 1
         try:
             resp = self.client.get(
                 ORIGIN + "/api/v5/" + route,
@@ -186,8 +206,10 @@ class Public:
         code = doc.get("code", "")
         if resp.status_code == 429 or code in ("50011", "50040"):
             with self.locks[route]:
-                self.next[route] = ticks() + 2200
+                self.next[route] = max(self.next[route], ticks() + 2200)
             raise Rejected("公开行情限频 " + route)
+        if deadline and route != TIME:
+            require(at + u < deadline, "行情采集截止")
         require(
             resp.status_code == 200
             and code == "0"
@@ -204,6 +226,8 @@ class Public:
             return self._get(route, query)
         except Rejected as exc:
             # 分币任务已有批次重试。全池目录与当前费率仅补一次瞬态读。
+            if route == CURRENT and getattr(self.budget, "deadline", None):
+                raise  # 当轮费率刷新有独立的次数和截止限制。
             if route not in (CATALOG, CURRENT) or not (
                 isinstance(exc, ClockFault)
                 and exc.code == "clock_expired"
@@ -214,7 +238,7 @@ class Public:
             self.sync()
             return self._get(route, query)
 
-    def batch(self, fn, items, deadline, *, attempts=3, progress=None):
+    def batch(self, fn, items, deadline, *, attempts=3, progress=None, pool=None, width=None):
         """分批提交，若干币失败时先完成其他币。保留分币错误，不默许缺失。"""
         pending = dict.fromkeys(items)
         result, errors = {}, {}
@@ -222,26 +246,49 @@ class Public:
         def task(key):
             now, u = self.sync()
             require(now + u + PACE[HISTORY] < deadline, "行情采集截止")
-            return fn(key)
+            self.budget.deadline = deadline
+            try:
+                return fn(key)
+            finally:
+                self.budget.deadline = None
 
         for i in range(attempts):
-            if not pending or self.stop.is_set() or self.sync()[0] >= deadline:
+            if not pending or self.stop.is_set():
+                break
+            now, u = self.sync()
+            if now + u + 500 * i + PACE[HISTORY] >= deadline:
                 break
             if i:
                 self.wait(500 * i)
-            jobs = {self.workers.submit(task, k): k for k in pending}
-            for future in as_completed(jobs):
-                key = jobs[future]
-                try:
-                    result[key] = future.result()
-                except (ValueError, KeyError, TypeError, ArithmeticError, IndexError) as e:
-                    errors[key] = str(e) if isinstance(e, Rejected) else "行情字段异常"
-                else:
-                    pending.pop(key)
-                    errors.pop(key, None)
-                    if progress:
-                        progress(len(result))
-        return result, {k: errors.get(k, "采集未完成") for k in pending}
+            # 只提交工作线程能立刻接手的任务。截止或停止后不再灌入整池。
+            queue = iter(tuple(pending))
+            jobs = {}
+            exhausted = False
+            while True:
+                while not exhausted and len(jobs) < (width or self.width):
+                    key = next(queue, None)
+                    if key is None or self.stop.is_set():
+                        exhausted = True
+                        break
+                    jobs[(pool or self.workers).submit(task, key)] = key
+                if not jobs:
+                    break
+                done, _ = wait(jobs, return_when=FIRST_COMPLETED)
+                for future in done:
+                    key = jobs.pop(future)
+                    try:
+                        result[key] = future.result()
+                    except (ValueError, KeyError, TypeError, ArithmeticError, IndexError) as e:
+                        errors[key] = str(e) if isinstance(e, Rejected) else "行情字段异常"
+                        if str(e) in ("行情采集截止", "预热已到补尾窗口"):
+                            exhausted = True
+                    else:
+                        pending.pop(key)
+                        errors.pop(key, None)
+                        if progress:
+                            progress(len(result))
+        reason = "采集未完成" if self.stop.is_set() else "行情采集截止"
+        return result, {k: errors.get(k, reason) for k in pending}
 
     def catalog(self, t):
         rows, at, u = self.get(CATALOG, instType="SWAP")
@@ -291,24 +338,34 @@ class Public:
         )
         return normalize_page(name, rows, spec=spec, received_ms=at, uncertainty_ms=u)
 
-    def current(self):
+    def current(self, report=None):
         rows, at, u = self.get(CURRENT, instId="ANY")
-        fees = {}
+        fees, rejected, ages = {}, {}, {}
         seen = set()
         for r in rows:
-            name = r["instId"]
-            require(name not in seen, "当前费率合约重复")
+            name = r.get("instId") if type(r) is dict else None
+            if not isinstance(name, str) or not name.endswith("-USDT-SWAP"):
+                continue
+            if name in seen:
+                fees.pop(name, None)
+                rejected[name] = "重复"
+                continue
             seen.add(name)
-            if name.endswith("-USDT-SWAP"):
-                try:
-                    f = current_funding(r, name, received_ms=at, uncertainty_ms=u)
-                    if at + u - f.exchange_ms <= MINUTE:
-                        fees[name] = f
-                except Rejected:
-                    continue  # 时钟不明、字段未知的币不提供当前成本。
+            try:
+                f = current_funding(r, name, received_ms=at, uncertainty_ms=u)
+            except (ValueError, KeyError, TypeError, ArithmeticError):
+                rejected[name] = "字段或时点无效"
+                continue
+            ages[name] = at + u - f.exchange_ms
+            if ages[name] > MINUTE:
+                rejected[name] = "收件时过期"
+                continue
+            fees[name] = f
+        if report is not None:
+            report.update(rejected=rejected, ages=ages, received=at, uncertainty=u, rows=len(rows))
         return fees
 
-    def schedule(self, name, start, end):
+    def schedule(self, name, start, end, *, verify=None):
         """用固定起止边界独取结算时间索引，不从待核费率明细推算。两次查询同属 OKX。"""
         before = start - 9 * HOUR
         rows, at, u = self.get(
@@ -324,6 +381,12 @@ class Public:
             and all(b - a in (HOUR, 2 * HOUR, 4 * HOUR, 8 * HOUR) for a, b in pairwise(dates)),
             "独立结算时点查询边界或顺序异常",
         )
+        if verify is not None:
+            # 只比对旧明细。不能从本次日历生成第二份独立证据。
+            for row in rows:
+                if start < int(row["fundingTime"]) <= end:
+                    item = history_funding(row, name, received_ms=at, uncertainty_ms=u)
+                    verify[item.funding_ms] = item.realized_rate
         return dates, (at, u)
 
     def history(self, name, after, limit):
@@ -369,6 +432,9 @@ class Book:
 
     def __init__(self, feed):
         self.feed = feed
+        self.store = None
+        self.dirty = set()
+        self.write_errors = set()
         self.cache = {}
         self.specs = {}
         self.edges = {}
@@ -378,6 +444,10 @@ class Book:
 
     def prepare(self, t, catalog):
         self.recent_fallbacks = set()
+        self.hits = {}
+        self.fee_hits = set()
+        self.write_errors = set()
+        self.dirty.clear()
         self.first = t - (LENGTH + 1) * MINUTE
         self.end = t - MINUTE
         self.names = tuple(catalog)
@@ -389,7 +459,7 @@ class Book:
                 self.conflicts.pop(name, None)
                 history = {}
             else:
-                history = {k: v for k, v in old[name].items() if k >= self.first}
+                history = {k: v for k, v in old[name].items() if self.first <= k < self.end}
             self.cache[name] = history
             listed = int(spec["listTime"])
             self.prefix[name] = max(0, (listed - self.first + MINUTE - 1) // MINUTE)
@@ -397,28 +467,84 @@ class Book:
 
     def _insert(self, k, bars):
         history = self.cache[k]
+        self.dirty.add(k)
         for bar in bars:
             previous = history.setdefault(bar.open_ms, bar)
             if not previous._same_trade(bar):
                 self.conflicts[k] = max(self.conflicts.get(k, 0), bar.open_ms)
                 raise Rejected("已确认分钟线发生修正")
 
+    def _save(self, name):
+        if self.store and name in self.dirty:
+            if self.store.save(
+                ["live-minutes", self.specs[name]], (self.cache[name], self.conflicts.get(name, 0))
+            ):
+                self.dirty.discard(name)
+            else:
+                self.write_errors.add(name)
+
+    def flush(self):
+        # 不占用补尾与签发之间的关键时间。
+        for name in tuple(self.dirty):
+            self._save(name)
+
+    def collect(self, progress, funding_progress):
+        until = self.end - 20_000
+
+        def read_fees(pool):
+            return self.feed.batch(
+                self.funding,
+                self.names,
+                until + 10_000,
+                attempts=2,
+                progress=funding_progress,
+                pool=pool,
+                width=3,
+            )
+
+        with ThreadPoolExecutor(max_workers=4, thread_name_prefix="flow-fees") as pool:
+            task = pool.submit(read_fees, pool)
+            if self.store:
+                now, u = self.feed.sync()
+                for name in self.names:
+                    if self.feed.stop.is_set() or now + u >= until:
+                        break
+                    if not self.cache[name]:
+                        self.store.restore_minutes(self, name, now - u)
+                    self.hits[name] = len(self.cache[name])
+                    now, u = self.feed.sync()
+            # 暖缓存和只差少数页的合约先完成。同缺口时维持目录原顺序。
+            order = sorted(self.names, key=lambda k: -self.prefix[k] - len(self.cache[k]))
+            _, gaps = self.feed.batch(self.warm, order, until, progress=progress)
+            fees, errors = task.result()
+        return fees, errors, gaps
+
     def warm(self, name):
+        try:
+            require(self.conflicts.get(name, 0) < self.first, "已确认分钟线冲突")
+            return self._warm(name)
+        finally:
+            self._save(name)
+
+    def _warm(self, name):
         # 全池按同一个时间边界预热，最后一页在 T−60s 后单独收取。
         history = self.cache[name]
         start = self.first + self.prefix[name] * MINUTE
         end = self.warm_end
-        for right in range(end, start, -PAGE * MINUTE):
-            left = max(start, right - PAGE * MINUTE)
-            missing = [k for k in range(left, right, MINUTE) if k not in history]
-            if not missing:
+        right = end
+        while right > start:
+            if right - MINUTE in history:
+                right -= MINUTE
                 continue
+            left = right - MINUTE
+            while left > start and right - left < PAGE * MINUTE and left - MINUTE not in history:
+                left -= MINUTE
             now, u = self.feed.sync()
             require(now + u < self.end - 20_000, "预热已到补尾窗口")
             # 近期页与远期页分用已有两条限速队列。仍按原时间范围和规格逐行核验。
-            after = missing[-1] + MINUTE
-            count = 1 + (missing[-1] - missing[0]) // MINUTE
-            recent = now + u - missing[0] <= 1300 * MINUTE and name not in self.recent_fallbacks
+            after = right
+            count = (right - left) // MINUTE
+            recent = now + u - left <= 1300 * MINUTE and name not in self.recent_fallbacks
             if recent:
                 try:
                     bars = self.feed.bars(self.specs[name], after, count, recent=True)
@@ -437,6 +563,7 @@ class Book:
             else:
                 bars = self.feed.bars(self.specs[name], after, count)
             self._insert(name, bars)
+            right = left
             at, u = self.feed.clock()
             require(at + u < self.end - 20_000, "预热已到补尾窗口")
 
@@ -495,9 +622,18 @@ class Book:
         t = self.end + MINUTE
         start, end = t - 25 * HOUR, t - HOUR
         edges = dict(self.edges.get(name, {}))
-        dates, (at, u) = self.feed.schedule(name, start, end)
+        verify = {}
+        if self.store:
+            dates, (at, u) = self.feed.schedule(name, start, end, verify=verify)
+        else:
+            dates, (at, u) = self.feed.schedule(name, start, end)
         expected = calendar(t, int(self.specs[name]["listTime"]), dates, edges)
         cal = FundingCalendar(name, start, end, expected, at, self.feed.clock()[0], u)
+        if self.store:
+            reads = self.store.settled(self.specs[name], start, end, expected, verify, at - u)
+            if reads:
+                self.fee_hits.add(name)
+                return reads, cal
         actual = self.feed.history(name, end + 1, 32)
         reads = tuple(
             FeeRead(f, self.feed.clock()[0]) for f in actual if start < f.funding_ms <= end
@@ -506,6 +642,13 @@ class Book:
             tuple(sorted(x.value.funding_ms for x in reads)) == cal.expected_ms,
             "资金费结算缺失或日历不符",
         )
+        if self.store:
+            require(
+                all(verify[x.value.funding_ms] == x.value.realized_rate for x in reads),
+                "独立结算明细冲突",
+            )
+            if not self.store.save(["live-settled", self.specs[name]], reads):
+                self.write_errors.add(name)
         return reads, cal
 
     def packet(self, t, tails, fees):
@@ -545,14 +688,28 @@ class Book:
         return data, proof, ranks, {k: tails[k][2] for k in ranks}
 
 
-def costs(current, ranked, t):
+def costs(current, ranked, t, *, gaps=None):
     out = {}
     for name in ranked:
         f = current.get(name)
-        if not f or f.funding_ms < t or t - f.exchange_ms > MINUTE or f.available_ms > t:
-            continue
-        if f.funding_ms > t + STEP:
+        if not f:
+            reason = "未收到"
+        elif f.funding_ms < t:
+            reason = "结算已过"
+        elif t - f.exchange_ms > MINUTE:
+            reason = "目标时过期"
+        elif f.available_ms > t:
+            reason = "迟到"
+        elif f.funding_ms > t + STEP:
             out[name] = Decimal(0)
-        elif f.min_funding_rate is not None and f.next_funding_ms > t + STEP:
+            continue
+        elif f.next_funding_ms <= t + STEP:
+            reason = "结算边界不明"
+        elif f.min_funding_rate is None or f.max_funding_rate is None:
+            reason = "缺费率上界"
+        else:
             out[name] = max(abs(f.min_funding_rate), abs(f.max_funding_rate)) * 10000
+            continue
+        if gaps is not None:
+            gaps.setdefault(name, reason)
     return out
