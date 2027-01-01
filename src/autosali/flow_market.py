@@ -12,8 +12,9 @@ from .abi.flow_session import PairSession
 from .abi.forecast_group import REVIEW
 from .abi.market_input import FREEZE, ISSUE
 from .abi.pair_review import Journal
-from .flow_market_feed import MINUTE, PLAN, STEP, Book, Public, costs
+from .flow_market_feed import MINUTE, PLAN, STEP, Book, Public
 from .flow_market_tape import Tape, evaluate
+from .flow_rates import RateWindow
 from .okx.demo_clock import ticks
 from .settings import Rejected
 from .strategies.pair_net import screening
@@ -447,6 +448,12 @@ class FlowMarket:
         try:
             self._collect_slot(t)
         finally:
+            # 预告仅保存一次，不能因辅助写入失败改写已完成的预测或签发。
+            if self._book.edges:
+                try:
+                    self._tape.schedules(self._book.edges)
+                except (OSError, sqlite3.Error, ValueError, TypeError):
+                    self._show(scheduleWriteFailed=True)
             self._book.flush()
             self._show(cacheWriteErrors=len(self._book.write_errors))
 
@@ -473,6 +480,12 @@ class FlowMarket:
             readRetryReason="",
             readRecovered=False,
             missingCosts=None,
+            validCosts=None,
+            costReads=[],
+            costGaps={},
+            scheduleWriteFailed=False,
+            noticeIssue="",
+            diagnosticWriteFailed=False,
             gapCount=0,
             gapKinds={},
             recentFallbacks=0,
@@ -484,8 +497,17 @@ class FlowMarket:
         catalog = self._before_record(lambda: feed.catalog(t), t - MINUTE - 20_000)
         book.prepare(t, catalog)
         self._show(status="labels", reason="正在核对到期的预测结果", pool=len(catalog))
-        book.notice(self._before_record(feed.current, book.end - 20_000), t)
-        tape.schedules(book.edges)
+        # 已有跨越当轮的相邻结算预告时，历史日历无需重复预读当前价格。
+        # 没有覆盖的合约并行补预告。真实日历和结算明细仍各自核对。
+        notice = None
+        if not all(
+            any(
+                a <= t < edge[0] and edge[1] + edge[2] <= t - FREEZE
+                for a, edge in book.edges.get(name, {}).items()
+            )
+            for name in book.names
+        ):
+            notice = feed.workers.submit(feed.current)
         expected = self._ingest(t)
         try:
             prior = tape.prior(t, pair)
@@ -493,6 +515,14 @@ class FlowMarket:
             # 估值状态损坏不得授权，但不能中断独立观察的采集。
             prior = None
             self._show(labelReason="估值状态未核清，保留观察")
+        if notice:
+            try:
+                book.notice(notice.result(timeout=0.25), t)
+            except TimeoutError:
+                notice.cancel()
+                self._show(noticeIssue="预告未及时返回")
+            except (ValueError, KeyError, TypeError, ArithmeticError, IndexError) as exc:
+                self._show(noticeIssue=_reason(exc))
         now, u = self._before_record(feed.sync, book.end - 20_000)
         book.warm_end = min(book.end - MINUTE, ((now - u - 5000) // MINUTE) * MINUTE)
         self._show(
@@ -546,32 +576,28 @@ class FlowMarket:
             raise Rejected("校时完成时已过行情截止时间")
         feed.until(book.end + 1200)
         self._show(tailReady=0, status="collecting", reason="正在读取最新收盘数据")
-        tails, gaps = feed.batch(
-            book.tail,
-            book.names,
-            t - FREEZE - 1000,
-            attempts=4,
-            progress=lambda n: self._show(tailReady=n),
-        )
-        if gaps:
-            self._gap_report(gaps)
-            first = next(iter(gaps))
-            raise Rejected(f"冻结前缺 {len(gaps)} 币，{first} {gaps[first]}")
-        for name, error in errors.items():
-            if tails[name][1] is None:
-                raise Rejected(f"{name} {error}")
-        data, proof, ranks, q15 = book.packet(t, tails, fees)
-        self._rank = t, ranks, data["ready_ms"], data["uncertainty_ms"]
-        self._show(status="frozen", reason="行情已齐，等待下一轮评估", ranked=len(ranks))
-        # 当前费率不混入历史模型特征。缺少上界的币在策略端没有额外成本授权。
-        try:
-            current = feed.current()
-            extra = costs(current, ranks, t)
+        with RateWindow(feed, t) as rates:
+            tails, gaps = feed.batch(
+                book.tail,
+                book.names,
+                t - FREEZE - 1000,
+                attempts=4,
+                progress=lambda n: self._show(tailReady=n),
+            )
+            if gaps:
+                self._gap_report(gaps)
+                first = next(iter(gaps))
+                raise Rejected(f"冻结前缺 {len(gaps)} 币，{first} {gaps[first]}")
+            for name, error in errors.items():
+                if tails[name][1] is None:
+                    raise Rejected(f"{name} {error}")
+            data, proof, ranks, q15 = book.packet(t, tails, fees)
+            self._rank = t, ranks, data["ready_ms"], data["uncertainty_ms"]
+            self._show(status="frozen", reason="行情已齐，等待下一轮评估", ranked=len(ranks))
+            current, extra, metrics = rates.finish(ranks)
+        self._show(**metrics)
+        if current:
             book.notice(current, t)
-            tape.schedules(book.edges)
-        except (ValueError, KeyError, TypeError, ArithmeticError):
-            extra = {}
-        self._show(missingCosts=len(set(ranks) - extra.keys()))
         feed.until(t - ISSUE + data["uncertainty_ms"])
         now, u = feed.clock()
         data["issued_ms"] = now
@@ -669,7 +695,10 @@ class FlowMarket:
                         if self._status.get("targetMs") == t and completed == t:
                             metrics = self._finish_round(t)
                             metrics["notRecorded"] = metrics.get("recorded") != t
-                            self._tape.diagnostic(t, metrics)
+                            try:
+                                self._tape.diagnostic(t, metrics)
+                            except (OSError, sqlite3.Error, ValueError, TypeError):
+                                self._show(diagnosticWriteFailed=True)
                         feed.until(t + 1000)
                     else:
                         self._stop.wait(5)

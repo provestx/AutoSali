@@ -226,6 +226,8 @@ class Public:
             return self._get(route, query)
         except Rejected as exc:
             # 分币任务已有批次重试。全池目录与当前费率仅补一次瞬态读。
+            if route == CURRENT and getattr(self.budget, "deadline", None):
+                raise  # 当轮费率刷新有独立的次数和截止限制。
             if route not in (CATALOG, CURRENT) or not (
                 isinstance(exc, ClockFault)
                 and exc.code == "clock_expired"
@@ -336,21 +338,31 @@ class Public:
         )
         return normalize_page(name, rows, spec=spec, received_ms=at, uncertainty_ms=u)
 
-    def current(self):
+    def current(self, report=None):
         rows, at, u = self.get(CURRENT, instId="ANY")
-        fees = {}
+        fees, rejected, ages = {}, {}, {}
         seen = set()
         for r in rows:
-            name = r["instId"]
-            require(name not in seen, "当前费率合约重复")
+            name = r.get("instId") if type(r) is dict else None
+            if not isinstance(name, str) or not name.endswith("-USDT-SWAP"):
+                continue
+            if name in seen:
+                fees.pop(name, None)
+                rejected[name] = "重复"
+                continue
             seen.add(name)
-            if name.endswith("-USDT-SWAP"):
-                try:
-                    f = current_funding(r, name, received_ms=at, uncertainty_ms=u)
-                    if at + u - f.exchange_ms <= MINUTE:
-                        fees[name] = f
-                except Rejected:
-                    continue  # 时钟不明、字段未知的币不提供当前成本。
+            try:
+                f = current_funding(r, name, received_ms=at, uncertainty_ms=u)
+            except (ValueError, KeyError, TypeError, ArithmeticError):
+                rejected[name] = "字段或时点无效"
+                continue
+            ages[name] = at + u - f.exchange_ms
+            if ages[name] > MINUTE:
+                rejected[name] = "收件时过期"
+                continue
+            fees[name] = f
+        if report is not None:
+            report.update(rejected=rejected, ages=ages, received=at, uncertainty=u, rows=len(rows))
         return fees
 
     def schedule(self, name, start, end, *, verify=None):
@@ -676,14 +688,28 @@ class Book:
         return data, proof, ranks, {k: tails[k][2] for k in ranks}
 
 
-def costs(current, ranked, t):
+def costs(current, ranked, t, *, gaps=None):
     out = {}
     for name in ranked:
         f = current.get(name)
-        if not f or f.funding_ms < t or t - f.exchange_ms > MINUTE or f.available_ms > t:
-            continue
-        if f.funding_ms > t + STEP:
+        if not f:
+            reason = "未收到"
+        elif f.funding_ms < t:
+            reason = "结算已过"
+        elif t - f.exchange_ms > MINUTE:
+            reason = "目标时过期"
+        elif f.available_ms > t:
+            reason = "迟到"
+        elif f.funding_ms > t + STEP:
             out[name] = Decimal(0)
-        elif f.min_funding_rate is not None and f.next_funding_ms > t + STEP:
+            continue
+        elif f.next_funding_ms <= t + STEP:
+            reason = "结算边界不明"
+        elif f.min_funding_rate is None or f.max_funding_rate is None:
+            reason = "缺费率上界"
+        else:
             out[name] = max(abs(f.min_funding_rate), abs(f.max_funding_rate)) * 10000
+            continue
+        if gaps is not None:
+            gaps.setdefault(name, reason)
     return out

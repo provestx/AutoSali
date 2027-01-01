@@ -15,7 +15,7 @@ from autosali.updates.payload import decode
 
 
 @pytest.mark.parametrize("anchor", ["fresh", "missing", "expired"])
-@pytest.mark.parametrize("fail_issue", [False, True])
+@pytest.mark.parametrize("fail_issue", [False, True, None])
 def test_clock(tmp_path, monkeypatch, anchor, fail_issue):
     m = FlowMarket.__new__(FlowMarket)
     m._tape = Tape(tmp_path, PIN)
@@ -126,6 +126,9 @@ def test_clock(tmp_path, monkeypatch, anchor, fail_issue):
         catalog=catalog,
         wait=public.wait,
         current=dict,
+        workers=public.workers,
+        budget=public.budget,
+        stop=public.stop,
         batch=lambda *a, **kw: ({}, {}),
         close=public.close,
         locks={},
@@ -150,7 +153,7 @@ def test_clock(tmp_path, monkeypatch, anchor, fail_issue):
         packet=lambda t, *a: (
             {"target_ms": t, "ready_ms": now, "uncertainty_ms": 0},
             {},
-            ["a"],
+            ["BTC-USDT-SWAP"],
             {},
         ),
     )
@@ -171,10 +174,31 @@ def test_clock(tmp_path, monkeypatch, anchor, fail_issue):
     )
     m._history = NS(baseline=lambda pair, s, slot, compute: s)
     monkeypatch.setattr(
-        fm, "Public", lambda *a, **kw: NS(requests=0, sync=feed.sync, close=feed.close)
+        fm, "Public", lambda *a, **kw: NS(requests=0, sync=feed.sync, close=lambda: None)
     )
     monkeypatch.setattr(flow_history_feed, "History", History)
-    monkeypatch.setattr(fm, "costs", lambda *a: {"a": 1})
+    from test_flow_rates import row
+
+    def wait_for_sample(self, stamp):
+        until(stamp)
+        return True
+
+    def read_current(report=None):
+        if report is None:
+            raise Rejected("匿名行情网络错误 public/funding-rate")
+        target = ((now + STEP - 1) // STEP) * STEP
+        stamp = now - (61000 if fail_issue is None else 40000)
+        data = row(
+            "BTC-USDT-SWAP",
+            stamp,
+            fundingTime=str(target),
+            nextFundingTime=str(target + 8 * market.HOUR),
+        )
+        public.get = lambda *a, **kw: ([data], now, 0)
+        return public.current(report)
+
+    feed.current = read_current
+    monkeypatch.setattr(fm.RateWindow, "_wait", wait_for_sample)
     m._loop()
     m._worker.join(3)
     with m._tape.connect() as db:
@@ -185,6 +209,12 @@ def test_clock(tmp_path, monkeypatch, anchor, fail_issue):
     assert public.time.valid and public.time.anchor.midpoint >= T + STEP - MINUTE - 10000
     assert len(samples) == 4 and rows[1]["clockRetries"] == 1 and rows[1]["clockError"] == "network"
     assert records == [T, T + STEP]
+    assert rows[1]["noticeIssue"] and rows[1]["costReads"]
+    if fail_issue is None:
+        assert not issues and rows[1]["missingCosts"] == 1 and rows[1]["recorded"] == T + STEP
+        assert not rows[1]["issueTarget"] and rows[1]["phaseFailed"] == "observed"
+        return
+    assert rows[1]["missingCosts"] == 0 and rows[1]["validCosts"] == 1
     assert issues == [(T + STEP, set(range(T - 103 * STEP, T - 7 * STEP, STEP)))]
     assert rows[0]["historyUsed"] == 0 and rows[0]["issueTarget"] == 0
     assert rows[1]["historyUsed"] == 96 and rows[1]["issueTarget"] == (
