@@ -156,7 +156,17 @@ class FlowMarket:
         t = self._price[0]
         return (t, t + STEP) if t else None
 
-    def decide(self, *, journal, inventory, quotes, limits, additional_bps, force_exit=frozenset()):
+    def decide(
+        self,
+        *,
+        journal,
+        inventory,
+        quotes,
+        limits,
+        additional_bps,
+        force_exit=frozenset(),
+        quote_counts=None,
+    ):
         forecast = self.published
         require(
             forecast
@@ -181,7 +191,10 @@ class FlowMarket:
                 )
             finally:
                 if counts:
-                    self._show(screenTarget=forecast.target_ms, screenCounts=dict(counts))
+                    self._show(
+                        screenTarget=forecast.target_ms,
+                        screenCounts=dict(counts) | (quote_counts or {}),
+                    )
         self._show(
             decisionTarget=forecast.target_ms, decision=result.action, decisionReason=result.reason
         )

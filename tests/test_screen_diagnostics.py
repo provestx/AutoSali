@@ -129,6 +129,7 @@ def test_late_decision_keeps_its_time_and_cannot_issue(monkeypatch):
         quotes=frame.quotes,
         limits=frame.limits,
         additional_bps={"A": 1},
+        quote_counts={"预测·有效报价": 2},
     )
     market._price = (0, {}, None)
     run = NS(closed=Event(), orders=NS(plan=None), market=market)
@@ -137,6 +138,7 @@ def test_late_decision_keeps_its_time_and_cannot_issue(monkeypatch):
     view = session._view
     assert view["pairDecisionTarget"] == view["pairScreenTarget"] == T
     assert view["pairScreenCounts"]["合约·方向概率或预期收益未达标"] == 2
+    assert view["pairScreenCounts"]["预测·有效报价"] == 2
     assert view["nextTargetAt"] == T + STEP and not view["pairWarmKnown"]
     assert view["pairLastRound"]["valuation"] and not view["pairValuation"]
     assert not market.published and run._progress["issuedMs"] == 0 and not market.additional_bps

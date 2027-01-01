@@ -71,7 +71,7 @@ def unambiguous(rows):
     return [row for row in unique.values() if row is not None]
 
 
-def discover(reader, *, features=None, isolate=False):
+def discover(reader, *, features=None, isolate=False, issues=None):
     public = reader.get(Endpoint.PUBLIC, instType="SWAP")
     if features is not None:
         features.demo_catalog = {
@@ -81,13 +81,38 @@ def discover(reader, *, features=None, isolate=False):
         }
     private = reader.get(Endpoint.PRODUCTS, instType="SWAP")
     at = reader.server_ms()
+    if isolate and issues is not None:
+        from collections import Counter
+
+        for label, rows in (("公开", public), ("专户", private)):
+            counts = Counter(
+                row["instId"]
+                for row in rows
+                if isinstance(row, dict) and isinstance(row.get("instId"), str)
+            )
+            for name in issues:
+                if not issues[name] and counts[name] != 1:
+                    issues[name] = label + ("清单重复" if counts[name] else "清单缺失")
     if isolate:
         public, private = unambiguous(public), unambiguous(private)
     left, a = _catalog(public, at)
     right, b = _catalog(private, at)
     if not (left.products or left.excluded) or not (right.products or right.excluded):
         raise Rejected("无法核实公开及专户市场清单")
-    products = intersection(left, right, set(banned_at(at) | quarantined(at))).products
+    blocked = set(banned_at(at) | quarantined(at))
+    products = intersection(left, right, blocked).products
+    if issues is not None:
+        for name in issues:
+            if name in products or issues[name]:
+                continue
+            if name in blocked:
+                issues[name] = "公告隔离"
+            elif name not in left.products:
+                issues[name] = "公开规格不符"
+            elif name not in right.products:
+                issues[name] = "专户规格不符"
+            else:
+                issues[name] = "公开与专户规格不一致"
     universe = set(left.products) | set(right.products) | set(left.excluded) | set(right.excluded)
     return products, universe, len(a | b)
 
