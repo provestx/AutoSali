@@ -18,10 +18,10 @@
           Text("本次会话 · " + plan.strategy).fontWeight(.medium)
           Text(plan.budget)
         } else if let flow = desk.flow {
-          Label(flow.strategy, systemImage: "checkmark.seal")
-          Text(flow.operators ? "已随模型安装。启动前可设置持仓上限。" : "安装模型时将一并安装此策略。")
+          Label(console.demo.moduleOption?.label ?? flow.strategy, systemImage: "checkmark.seal")
+          Text(flow.operators ? "启动前可设置持仓上限。" : "安装模型时将一并安装此策略。")
         } else {
-          Text("检查模型后可查看对应的策略。").foregroundStyle(.secondary)
+          Text("模型载入后可查看对应的策略。").foregroundStyle(.secondary)
           Button("查看模型") { console.page = .provmo }
         }
         Text("从符合条件的合约中选择多仓和空仓。预计收益不足以覆盖费用时不开仓。")

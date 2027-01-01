@@ -157,6 +157,59 @@ final class DemoSessionTests: XCTestCase {
     XCTAssertEqual(ShanghaiClock.event(1_798_732_800_001), "2027-01-01 00:00:00.001")
   }
 
+  func testInstalledStrategyStartsDespiteDirectoryState() throws {
+    let revision = String(repeating: "b", count: 32)
+    let account: [String: Any] = ["source": "okx_demo", "equity": "1000", "available": "1000",
+      "upl": "0", "openOrders": 0, "stops": 0, "positions": []]
+    let fields: [String: Any] = ["account": account, "canObserve": true, "canFifteen": true,
+      "model": NSNull(), "sessionId": "monitor", "pending": false, "hasPosition": false,
+      "orderAccess": false, "environment": "demo", "revision": revision, "lastAccountAt": time,
+      "threeContract": DemoSessionStatus.exploreContract]
+    let monitor = try status(fields)
+    let pin = String(repeating: "a", count: 64)
+    let choice = ModuleChoice(module: pin, policy: pin, engine: "directional.v1", grant: pin,
+      protocol: "1.0.0", budget: "strategy.default")
+    let option = DemoModules.Option(label: "example 0.1.1", choice: choice, limit: 5, bps: 400, cash: true)
+    let installed = DemoModules(selectionIssue: nil, generation: 1, active: pin, prior: "", canRollback: true,
+      options: [option])
+    var form = DemoSessionControls()
+    form.receive(monitor, at: time)
+    form.mode = .pair
+    form.pairSelection = FlowCheck(version: "0.2.2", commit: String(pin.prefix(40)),
+      strategy: "pair-net 0.1.0", manifest: pin, operators: true)
+    let install = form.moduleCatalog.begin(revision: revision, changingSelection: true)
+    XCTAssertFalse(form.allows(.three, at: time, modelReady: false))
+    form.moduleCatalog.finish(install, result: .success(installed))
+    form.moduleOption = option
+    form.pairSeats = 1
+    let current = try status(fields.merging(["revision": String(repeating: "c", count: 32)]) { _, new in new })
+    form.receive(current, at: time)
+    XCTAssertNotNil(form.moduleCatalog.issue(at: current.revision))
+    XCTAssertTrue(form.allows(.three, at: time, modelReady: false))
+    let refresh = form.moduleCatalog.begin(revision: current.revision)
+    XCTAssertTrue(form.canChooseModuleCash)
+    XCTAssertTrue(form.allows(.three, at: time, modelReady: false))
+    form.moduleCatalog.finish(refresh, result: .failure(ClientError.timeout))
+    XCTAssertTrue(form.canChooseModuleCash)
+    for cash in [false, true] {
+      var controls = form
+      controls.moduleCash = cash
+      controls.prepare(.three, at: time, modelReady: false)
+      let proposal = try XCTUnwrap(controls.confirming)
+      let request = try XCTUnwrap(controls.confirm(proposal, at: time, modelReady: false))
+      let data = try request.encode(revision: current.revision)
+      let body = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+      let picked = try XCTUnwrap(body["moduleChoice"] as? [String: String])
+      XCTAssertEqual(body["op"] as? String, "demoPair")
+      XCTAssertEqual(picked["module"], pin)
+      XCTAssertEqual(picked["budget"], cash ? DemoSessionStatus.cashContract : choice.budget)
+      XCTAssertFalse(controls.allows(.three, at: time, modelReady: false))
+    }
+    XCTAssertFalse(form.allows(.three, at: time + 20_000, modelReady: false))
+    form.receive(try status(fields.merging(["pending": true]) { _, new in new }), at: time)
+    XCTAssertFalse(form.allows(.three, at: time, modelReady: false))
+  }
+
   private func status(_ changes: [String: Any] = [:]) throws -> DemoSessionStatus {
     let values: [String: Any] = [
       "source": "okx_demo", "state": "paused", "configured": true, "verified": true,

@@ -56,7 +56,7 @@
       guard model.demo.mode == .monitor || model.demo.mode == sessionMode else { return false }
       if model.demo.mode == .pair {
         if status?.startedAt == nil {
-          guard desk.flowProgress == nil, let item = desk.flow, item.operators, model.demo.pairSelection == item else { return false }
+          guard let item = desk.flow, item.operators, model.demo.pairSelection == item else { return false }
         }
         return model.demo.allows(action, at: model.now, modelReady: false)
       }
@@ -109,8 +109,11 @@
       .onChange(of: status?.resident?.digest) { _, value in
         if value != desk.info?.deployment?.installed?.digest { desk.refresh() }
       }
+      .onChange(of: model.connected && !model.replacedWindow && !hasSession, initial: true) { _, ready in
+        if ready { desk.loadInstalledIfNeeded() }
+      }
       .onChange(of: desk.flow, initial: true) { _, item in
-        if item != model.demo.pairSelection { model.demo.pairSelection = nil }
+        if item != model.demo.pairSelection { model.demo.pairSelection = item }
       }
       .onChange(of: selectedDeployment, initial: true) { _, package in
         model.demo.deployment = package
@@ -200,18 +203,8 @@
         }
       } else {
         if let item = desk.flow, item.operators {
-          HStack {
-            Text(item.name).fontWeight(.medium)
-            Spacer()
-            if model.demo.pairSelection == item {
-              Label("已选择", systemImage: "checkmark.circle").foregroundStyle(Style.teal)
-              Button("取消选择") { model.demo.pairSelection = nil }
-            } else {
-              Button("使用此模型") { model.demo.pairSelection = item }
-                .disabled(model.disabled || status?.processing == true)
-                .accessibilityIdentifier("demo.pair.select")
-            }
-          }
+          Label(item.name + " · 已安装", systemImage: "checkmark.circle")
+            .foregroundStyle(Style.teal)
           if model.demo.pairSelection == item {
             ModulePicker(item: item).id(item.manifest)
           }
@@ -227,12 +220,6 @@
           HStack { ProgressView().controlSize(.small); Text(progress) }
         } else {
           if let issue = desk.flowIssue { Text(issue).foregroundStyle(Style.amber) }
-          if desk.flow == nil {
-            Button("验证已安装模型") { desk.requestFlow() }
-              .disabled(!model.connected || model.replacedWindow)
-          } else {
-            Text("请先在更新中心安装模型。").foregroundStyle(Style.amber)
-          }
           Button("检查更新或安装") { model.page = .provmo }
         }
         Text("每 15 分钟评估一次，确认启动后才会提交模拟委托。")
@@ -525,7 +512,7 @@
       if !status.verified { return "已保存凭据。请先验证模拟专户身份、权限及连接。" }
       if action == .monitor { return "启动后记录专户变化。不提交委托。" }
       if model.demo.mode == .pair {
-        guard let pair = model.demo.selectedPair else { return "请在下方检查并选择模型。" }
+        guard let pair = model.demo.selectedPair else { return "请等待已安装模型载入，或前往 ProvMO 安装模型。" }
         return "已选" + pair.sessionLabel + "。确认启动后才会提交模拟委托。"
       }
       if action == .three && model.demo.mode == .fifteen {
@@ -600,7 +587,7 @@
           Text(status?.pairName ?? "沿用原会话设置")
         } else {
           Text(desk.name(for: status)).fontWeight(.medium)
-          Text(desk.flow == nil ? "待检查" : "已安装并验证")
+          Text(desk.flow == nil ? (desk.flowProgress ?? desk.flowIssue ?? "等待载入") : "已安装")
             .foregroundStyle(.secondary)
         }
         Button("查看 ProvMO") { model.page = .provmo }

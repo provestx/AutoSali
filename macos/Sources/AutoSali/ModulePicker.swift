@@ -22,7 +22,8 @@
           Text("模拟策略").font(.headline)
           Spacer()
           if catalog.requestID != nil { ProgressView().controlSize(.small) }
-          Button("检查策略目录") { request() }.accessibilityIdentifier("modules.check")
+          Button("检查策略目录") { request() }
+            .disabled(catalog.requestID != nil).accessibilityIdentifier("modules.check")
         }
         row(item.strategy + " · 双腿", option: nil)
         if let library = catalog.library {
@@ -36,7 +37,7 @@
           }
         }
         if let issue {
-          Text(issue).font(.callout).foregroundStyle(Style.amber).fixedSize(horizontal: false, vertical: true)
+          Text("策略目录 · " + issue).font(.callout).foregroundStyle(Style.amber).fixedSize(horizontal: false, vertical: true)
         } else if let library = catalog.library {
           Text(library.options.isEmpty ? "当前模型没有其他兼容策略。" : "已核对发行来源和兼容范围。").font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
@@ -45,14 +46,14 @@
             .font(.callout).foregroundStyle(.secondary)
         }
         Toggle("满仓探索 · 仅限模拟专户", isOn: $model.demo.moduleCash)
-          .disabled(locked || model.demo.moduleOption?.cash != true)
+          .disabled(!model.demo.canChooseModuleCash || model.demoStatus?.processing == true)
           .accessibilityIdentifier("modules.cash")
         Text(model.demo.moduleOption?.cash == true
           ? "按可用 USDT 分配保证金，仍受每币上限、深度和风险约束。"
           : "当前策略或模型授权未开放这项预算。")
           .font(.caption).foregroundStyle(.secondary)
       }
-      .disabled(catalog.requestID != nil || model.disabled)
+      .disabled(model.disabled)
       .confirmationDialog("确认更换模拟策略？", isPresented: Binding(
         get: { panel.proposed != nil }, set: { if !$0 { panel.proposed = nil } }), presenting: panel.proposed
       ) { key in
@@ -87,14 +88,15 @@
     private func request(_ key: String? = nil, undo: Bool = false) {
       guard catalog.requestID == nil, key == nil || !locked else { return }
       let confirmed = key == nil ? nil : catalog.library
-      let id = model.demo.moduleCatalog.begin(revision: model.demoStatus?.revision)
-      model.demo.cancel()
+      let revision = model.demoStatus?.revision
+      let id = model.demo.moduleCatalog.begin(revision: revision, changingSelection: key != nil)
+      if key != nil { model.demo.cancel() }
       Task {
         do {
           let result = try await Client().demoModules(item, confirmed: confirmed, key: key, rollback: undo)
           guard model.demo.pairSelection == item, catalog.requestID == id else { return }
           model.demo.moduleCatalog.finish(id, result: .success(result))
-          guard issue == nil, let key else { return }
+          guard let key else { return }
           model.demo.moduleOption = result.options.first { $0.id == key }
           model.demo.moduleCash = false
         } catch {

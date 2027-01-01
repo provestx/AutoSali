@@ -1464,6 +1464,9 @@ public struct DemoSessionControls: Sendable {
       }
     }
   }
+  public var canChooseModuleCash: Bool {
+    moduleOption?.cash == true && !moduleCatalog.changingSelection
+  }
   public var moduleCash = false {
     didSet { if oldValue != moduleCash { cancel() } }
   }
@@ -1572,9 +1575,8 @@ public struct DemoSessionControls: Sendable {
     switch action {
     case .three:
       if mode == .pair {
-        if status.startedAt == nil && moduleOption != nil && moduleCatalog.issue(at: status.revision) != nil {
-          return false
-        }
+        // 目录用于换件。新场以已选模块发起确认，后台按冻结摘要重新验签。
+        if status.startedAt == nil && moduleCatalog.changingSelection { return false }
         guard let plan = selectedPair, plan.valid, status.permitsThree(at: now, fifteen: true),
           status.startedAt == nil || plan == status.frozenPair,
           status.resumeExits != true || plan == status.frozenPair,
