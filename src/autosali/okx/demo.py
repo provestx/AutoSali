@@ -1479,7 +1479,7 @@ class DemoAPI:
         return stamp, format(number(row.get("markPx"), positive=True), "f")
 
     @_operation
-    def pair_quotes(self):
+    def pair_quotes(self, names, required, deadline, report):
         from ..demo_pair import PairRun
         from ..flow_orders import quotes
 
@@ -1492,7 +1492,20 @@ class DemoAPI:
             or self._unknown
         ):
             raise Rejected("配对模拟场次或对账状态未核实")
-        return quotes(self._reader, self._scan_products) if self._scan_products else {}
+        issues = dict.fromkeys(names, "")
+        products, _, _, eligible = self._scan_catalog(issues)
+        selected = {s: eligible[s] for s in sorted(names) if s in eligible}
+        for s in names - selected.keys():
+            if not issues[s]:
+                issues[s] = {
+                    "public_missing": "行情市场缺失",
+                    "public_face": "面值不符",
+                    "public_history": "上市时间不足",
+                }.get(self.features.excluded.get(s), "行情规格不符")
+        report["issues"] = {s: reason for s, reason in issues.items() if reason}
+        result = quotes(self._reader, selected, required=required, deadline=deadline, report=report)
+        self._scan_products = {q.symbol: products[q.symbol] for q in result}
+        return result
 
     @_operation
     def fifteen_quotes(self):
@@ -1505,23 +1518,29 @@ class DemoAPI:
 
     @_operation
     def three_market(self):
-        from ..demo_scan import discover, quotes
+        from ..demo_scan import quotes
 
         self._ready()
+        products, universe, unsupported, eligible = self._scan_catalog()
+        prices = quotes(self._reader, eligible) if eligible else {}
+        self._scan_products = {s: products[s] for s in prices}
+        return products, universe, unsupported, prices
+
+    def _scan_catalog(self, issues=None):
+        from ..demo_scan import discover
+
         self._scan_products = {}
         if not self._running or self._exits_only:
             raise Rejected("未核实扫描时钟或会话")
         products, universe, unsupported = discover(
-            self._reader, features=self.features, isolate=self._fifteen is not None
+            self._reader, features=self.features, isolate=self._fifteen is not None, issues=issues
         )
         if self.features:
             self.features.match(products, self.account_clock(), isolate=self._fifteen is not None)
         eligible = {
             s: p for s, p in products.items() if not self.features or s in self.features.specs
         }
-        prices = quotes(self._reader, eligible) if eligible else {}
-        self._scan_products = {s: products[s] for s in prices}
-        return products, universe, unsupported, prices
+        return products, universe, unsupported, eligible
 
     def public_minutes(self):
         """仅在已对账空仓后使用。与会话完全分离，不携带身份、权限或私有连接。"""

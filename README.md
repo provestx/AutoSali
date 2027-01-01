@@ -1,10 +1,10 @@
-# AutoSali 0.6.20 · 构建 56
+# AutoSali 0.6.21 · 构建 57
 
 「行情与评估」分别列出已收盘分钟行情、结算、历史行情、96 个周期的风险基准、连续估值和最新一分钟。尚未收到数据时显示等待。预测与决策按轮次核对，委托是否成交请查看回执。
 
-AutoSali 在 Apple 芯片 Mac 上使用 ProvMO 0.2.2 评估 OKX 永续合约。仅支持官方模拟盘。请从[正式发行页](https://github.com/provestx/AutoSali/releases/tag/v0.6.20)下载完整源码包，或通过更新中心升级。请勿在运行中的模拟会话上安装。
+AutoSali 在 Apple 芯片 Mac 上使用 ProvMO 0.2.2 评估 OKX 永续合约。仅支持官方模拟盘。请从[正式发行页](https://github.com/provestx/AutoSali/releases/tag/v0.6.21)下载，或使用更新中心升级。请参阅[报价核验](docs/报价核验.md)。
 
-使用更新中心时，请核对安装目标为 0.6.20。手动安装请核对完整包 `AutoSali-0.6.20.zip` 与发行页的 SHA-256。
+使用更新中心时，请核对安装目标为 0.6.21。手动安装请核对完整包 `AutoSali-0.6.21.zip` 与发行页的 SHA-256。
 
 ## 开始模拟
 

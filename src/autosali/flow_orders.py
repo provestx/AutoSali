@@ -1,5 +1,6 @@
 """正式模拟配对适配。只以原会话账本和最新已核实专户为准，预演的票据不入账。"""
 
+from collections import Counter
 from copy import deepcopy
 from dataclasses import replace
 from decimal import ROUND_CEILING, Context, localcontext
@@ -12,7 +13,6 @@ from .abi.forecast_group import REVIEW
 from .abi.pair_cycle import Frame, priced
 from .abi.pair_review import Inventory, Journal, Leg, Limits, PairIntent, Quote, review
 from .demo_experiment_risk import IOC
-from .demo_scan import unambiguous
 from .demo_session_orders import QUOTE_MS, amount, intent
 from .demo_three import BAR
 from .okx.wire import Endpoint, Rejected, number, objects, timestamp
@@ -24,49 +24,121 @@ EXPIRED = "交易时间、持仓或报价已失效"
 UNSAFE = "两腿当前可执行量或扣费后优势不足"
 
 
-def quotes(reader, products):
-    """使用原专户扫描交集和实时首档。确认单腿时仍须通过完整盘口、限价与费率检查。"""
-    rows = objects(reader.get(Endpoint.TICKERS, instType="SWAP"))
-    at = reader.server_ms()
-    result = []
-    for row in unambiguous(rows):
-        name = row["instId"]
-        if name not in products or row.get("instType") != "SWAP":
-            continue
-        p = products[name]
-        try:
-            stamp = timestamp(row.get("ts"))
-            bid, ask, buys, sells = (
-                number(row.get(k), positive=True) for k in ("bidPx", "askPx", "bidSz", "askSz")
-            )
-            mid = (bid + ask) / 2
-            if (
-                not 0 <= at - stamp < QUOTE_MS
-                or not 0 < (ask - bid) * 10000 <= 10 * mid
-                or buys % p.lot
-                or sells % p.lot
-            ):
-                continue
-            result.append(
-                Quote(
-                    name,
-                    p.contract_value,
-                    p.lot,
-                    p.minimum,
-                    p.tick,
-                    mid,
-                    bid,
-                    ask,
-                    buys,
-                    sells,
-                    D(5),
-                    IOC * 10000,
-                    stamp,
-                )
-            )
-        except (Rejected, ArithmeticError):
-            continue
-    return tuple(result)
+def _quote(row, product, at):
+    if row.get("instType") != "SWAP":
+        raise Rejected("合约类型不符")
+    stamp = timestamp(row.get("ts"))
+    require(at >= stamp, "报价时间超前")
+    require(at - stamp < QUOTE_MS, "报价过期")
+    try:
+        bid, ask = (number(row.get(k), positive=True) for k in ("bidPx", "askPx"))
+    except Rejected:
+        raise Rejected("买卖价无效") from None
+    try:
+        buys, sells = (number(row.get(k), positive=True) for k in ("bidSz", "askSz"))
+    except Rejected:
+        raise Rejected("首档深度无效") from None
+    mid = (bid + ask) / 2
+    require(bid < ask, "盘口倒挂或锁定")
+    require((ask - bid) * 10000 <= 10 * mid, "价差超过10基点")
+    require(not (bid % product.tick or ask % product.tick), "价格档位不符")
+    require(not (buys % product.lot or sells % product.lot), "数量步长不符")
+    return Quote(
+        row["instId"],
+        product.contract_value,
+        product.lot,
+        product.minimum,
+        product.tick,
+        mid,
+        bid,
+        ask,
+        buys,
+        sells,
+        D(5),
+        IOC * 10000,
+        stamp,
+    )
+
+
+def quotes(reader, products, *, required=frozenset(), deadline=None, report=None):
+    """每次只使用一份实际报价。仅在持仓、计划或不足两份报价遇到缺行、过期时补读一次。"""
+    if not products:
+        return ()
+    if report is None:
+        report = {}
+    previous = set()
+    for attempt in range(2):
+        report["reads"] = attempt + 1
+        rows = objects(reader.get(Endpoint.TICKERS, instType="SWAP"))
+        at = reader.server_ms()
+        unique = {}
+        for row in rows:
+            name = row.get("instId")
+            if isinstance(name, str) and name in products:
+                unique[name] = row if name not in unique else None
+        market, missing = {}, {}
+        for name, product in products.items():
+            if name not in unique:
+                missing[name] = "缺少报价"
+            elif unique[name] is None:
+                missing[name] = "报价重复"
+            else:
+                try:
+                    market[name] = _quote(unique[name], product, at)
+                except Rejected as exc:
+                    missing[name] = str(exc)
+                except ArithmeticError:
+                    missing[name] = "报价精度异常"
+        retry = {name for name, why in missing.items() if why in ("报价过期", "缺少报价")}
+        if (
+            attempt
+            or not retry
+            or deadline is None
+            or at + 1000 >= deadline
+            or (not required.intersection(retry) and len(market) >= 2)
+        ):
+            report.setdefault("issues", {}).update(missing)
+            if attempt:
+                report["recovered"] = previous & market.keys()
+            return tuple(market.values())
+        previous = retry
+
+
+def _quote_counts(report, forecast, held, extra, planned):
+    # 仅解释报价覆盖，不改变策略传入的名单或附加成本。
+    names = {g.receipt.symbol for g in forecast.groups}
+    signals = set()
+    for row in forecast.auxiliary:
+        cost = extra.get(row["symbol"])
+        if (
+            row["exit_risk"] is not None
+            and type(cost) is D
+            and cost.is_finite()
+            and 0 <= cost < 10000
+            and cost.as_tuple().exponent >= -24
+        ):
+            signals.add(row["symbol"])
+    hedge = {row["symbol"] for row in forecast.auxiliary if row.get("hedge") is True}
+    counts = {
+        "报价读取次数": report.get("reads", 0),
+        "对冲标记·预测总数": len(hedge),
+        "对冲标记·风险及成本已知": len(hedge & signals),
+        "对冲标记·风险成本及报价齐全": len((hedge & signals) - report["issues"].keys()),
+    }
+    if "recovered" in report:
+        counts["补读恢复"] = len(report["recovered"] - report["issues"].keys())
+    for label, scope in (
+        ("预测", names),
+        ("持仓", set(held)),
+        ("待复核", planned),
+        ("风险及成本已知", signals),
+    ):
+        issues = report["issues"]
+        gaps = Counter(issues[k] for k in scope & issues.keys())
+        counts[label + "·总数"] = len(scope)
+        counts[label + "·有效报价"] = len(scope) - sum(gaps.values())
+        counts.update({label + "·" + k: v for k, v in gaps.items()})
+    return counts
 
 
 def _leg(name, row):
@@ -227,15 +299,22 @@ class Orders:
             True,
         )
 
-    def _market(self, account):
-        self.run.api.three_market()
+    def _market(self, session, account, forecast, extra):
+        planned = {leg["instId"] for leg in self.plan["legs"]} if self.plan else set()
+        required = set(account.positions) | planned
+        names = required | {g.receipt.symbol for g in forecast.groups}
+        deadline = min(account.read_at_ms + QUOTE_MS, forecast.target_ms + BAR)
+        report = {"issues": {}}
         market = {}
-        for q in self.run.api.pair_quotes():
+        current = self.run.api.pair_quotes(names, required, deadline, report)
+        now = self._clock(forecast.target_ms)
+        for q in current:
+            if not 0 <= now - q.at_ms < QUOTE_MS:
+                report["issues"][q.symbol] = "决策时过期" if now >= q.at_ms else "决策时超前"
+                continue
             if q.symbol in account.positions:
                 q = replace(q, mark=account.positions[q.symbol].mark)
-            if q.symbol not in account.positions or (
-                self.plan and q.symbol in {leg["instId"] for leg in self.plan["legs"]}
-            ):
+            if q.symbol not in account.positions or q.symbol in planned:
                 # 复核第二腿时，首腿也按已冻结组的同一深度约束定价。
                 # 逐腿预算按不利限价计算，预留与原生组合一致的波动余量。
                 cap = account.balance.equity * self.limits.leg_bps / 10000
@@ -243,6 +322,8 @@ class Orders:
                 depth = (depth // q.lot) * q.lot
                 q = replace(q, bid_units=min(q.bid_units, depth), ask_units=min(q.ask_units, depth))
             market[q.symbol] = q
+        self.quote_counts = _quote_counts(report, forecast, account.positions, extra, planned)
+        session._view.update(pairQuoteTarget=forecast.target_ms, pairQuoteCounts=self.quote_counts)
         require(market, EXPIRED)
         return market
 
@@ -272,6 +353,7 @@ class Orders:
             quotes=tuple(market.values()),
             limits=self.limits,
             additional_bps=extra,
+            quote_counts=self.quote_counts,
         )
         self._clock(t)
         exits = getattr(result, "exit_symbols", ())
@@ -306,7 +388,9 @@ class Orders:
             return None
         try:
             self._clock(forecast.target_ms)
-            market = self._market(account)
+            market = self._market(
+                session, account, forecast, self.extra if self.plan else additional_bps
+            )
             if not self.plan:
                 result = self._decide(session, account, book, forecast, market, additional_bps)
                 if not result or not isinstance(result[0], dict):
