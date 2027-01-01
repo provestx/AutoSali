@@ -6,7 +6,7 @@
 
 AutoSali 在 Apple 芯片 Mac 上使用 ProvMO 0.2.2 评估 OKX 永续合约。仅支持官方模拟盘。请从[正式发行页](https://github.com/provestx/AutoSali/releases/tag/v0.6.21)下载，或使用更新中心升级。请参阅[报价核验](docs/报价核验.md)。
 
-使用更新中心时，请核对安装目标为 0.6.21。手动安装请核对完整包 `AutoSali-0.6.21.zip` 与发行页的 SHA-256。
+正式发布后，请在更新中心核对安装目标为 0.6.22。手动安装时，核对完整包 `AutoSali-0.6.22.zip` 与[对应发行页](https://github.com/provestx/AutoSali/releases/tag/v0.6.22)列出的 SHA-256，发行页尚未上线时请继续使用上一正式版。
 
 ## 开始模拟
 
