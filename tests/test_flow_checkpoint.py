@@ -81,3 +81,19 @@ def test_diagnostic_not_receipt(tmp_path):
     with tape.connect() as db:
         assert decode(db.execute("select data from progress where t=?", (T,)).fetchone()[0]) == data
     assert not tape.pins(T + 9 * STEP)
+
+
+def test_independent_rechecks(tmp_path):
+    spec = {"instId": "BTC-USDT-SWAP", "listTime": "1"}
+    cache = Cache(tmp_path)
+    legacy = {"bars": {}, "fees": {}, "prior": (), "anchor": None, "until": 0, "conflict": 0}
+    assert cache.save(["bars", spec], legacy)
+    asset = _Asset(spec)
+    asset.rechecked[T] = (T, 1)
+    cache.restore(asset)
+    assert asset.rechecked == {}
+    asset.rechecked[T] = (T + 1, 0)
+    assert cache.checkpoint(asset)
+    other = _Asset(spec)
+    Cache(tmp_path).restore(other)
+    assert other.rechecked == asset.rechecked

@@ -20,6 +20,7 @@ class AssetData(msgspec.Struct):
     anchor: tuple[int, int] | None
     until: int
     conflict: int
+    rechecked: dict[int, tuple[int, int]] = msgspec.field(default_factory=dict)
 
 
 class Cache:
@@ -69,6 +70,7 @@ class Cache:
             return 0
         asset.bars, asset.fees, asset.prior = data.bars, data.fees, data.prior
         asset.anchor, asset.until, asset.conflict = data.anchor, data.until, data.conflict
+        asset.rechecked = data.rechecked
         return len(asset.bars)
 
     def checkpoint(self, asset):
@@ -81,6 +83,7 @@ class Cache:
                 getattr(asset, "anchor", None),
                 asset.until,
                 asset.conflict,
+                asset.rechecked,
             ),
         )
 
