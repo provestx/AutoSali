@@ -38,4 +38,22 @@ final class ModelDisplayTests: XCTestCase {
     XCTAssertTrue(try signals("0.2.2", "long", target).isEmpty)
     XCTAssertTrue(try signals("0.2.2", "short", target + 900_000).isEmpty)
   }
+
+  func testRoundHistoryIsNotNewReadiness() throws {
+    let snapshot: [String: Any] = [
+      "source": "okx_demo", "state": "running", "verified": true,
+      "pairVersion": "0.2.2", "pairHistorical": true, "pairMature": 0,
+      "pairHistory": 0, "pairWarmKnown": false, "pairValuation": false,
+      "pairLastRound": ["targetMs": 1800000000000, "mature": 0, "history": 96,
+                        "historyUsed": 96, "valuation": true, "issued": true] as [String: Any],
+      "pairScreenTarget": 1800000000000, "pairScreenCounts": ["合约总数": 44],
+    ]
+    let data = try JSONSerialization.data(withJSONObject: snapshot)
+    let status = try JSONDecoder().decode(DemoSessionStatus.self, from: data)
+    XCTAssertNil(status.pairWarmCount)
+    XCTAssertEqual(status.pairLastRound?.historyUsed, 96)
+    XCTAssertEqual(status.pairLastRound?.valuation, true)
+    XCTAssertEqual(status.pairValuation, false)
+    XCTAssertEqual(status.pairScreenCounts?["合约总数"], 44)
+  }
 }

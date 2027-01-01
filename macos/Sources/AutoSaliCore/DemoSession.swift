@@ -427,7 +427,15 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
   public let pairHistorical: Bool?
   public let pairPool, pairReady: Int?
   public let pairHistoryPool, pairHistoryReady, pairFeesReady, pairCachedMinutes, pairTailReady: Int?
-  public let pairValuation: Bool?
+  public let pairValuation, pairWarmKnown: Bool?
+  public struct RoundSummary: Decodable, Equatable, Sendable {
+    public let targetMs, mature, history, historyUsed: Int
+    public let valuation, issued: Bool
+  }
+  public let pairLastRound: RoundSummary?
+  public let pairScreenTarget, pairDecisionTarget, pairHistoryTarget: Int?
+  public let pairScreenCounts: [String: Int]?
+  public let pairDecisionReason: String?
   public struct RegisteredSignal: Decodable, Equatable, Sendable, Identifiable {
     public let instId, side, decisionId: String
     public let targetStart: Int
@@ -450,7 +458,7 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
 
   /// 旧场只计实际收到的成熟观测。已授权的历史模式缺少计数时不推断进度。
   public var pairWarmCount: Int? {
-    guard let live = pairMature, (0...96).contains(live) else { return nil }
+    guard pairWarmKnown != false, let live = pairMature, (0...96).contains(live) else { return nil }
     guard pairHistorical == true else { return live }
     guard let history = pairHistory, (0...(96 - live)).contains(history) else { return nil }
     return live + history

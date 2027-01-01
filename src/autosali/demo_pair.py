@@ -171,7 +171,16 @@ class PairRun:
             experimentStatus=message,
         )
         if progress.get("targetMs"):
-            session._view["nextTargetAt"] = progress["targetMs"]
+            session._view.update(
+                nextTargetAt=progress["targetMs"],
+                pairHistoryTarget=progress.get("historyTarget"),
+                pairWarmKnown=progress.get("warmKnown"),
+                pairLastRound=progress.get("lastRound"),
+                pairScreenTarget=progress.get("screenTarget"),
+                pairScreenCounts=progress.get("screenCounts"),
+                pairDecisionTarget=progress.get("decisionTarget"),
+                pairDecisionReason=progress.get("decisionReason"),
+            )
 
     @staticmethod
     def _exit(session, account, symbols, reason):

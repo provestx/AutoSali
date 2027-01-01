@@ -21,7 +21,7 @@ def test_clock(tmp_path, monkeypatch):
     m._baseline, m._status, m._prefix = {}, {}, {}
     m._journal = object(), time.monotonic()
     entered, release = Event(), Event()
-    issues, records = [], []
+    issues, records, rounds = [], [], []
     now = T - STEP + 1000
 
     def until(t):
@@ -43,6 +43,10 @@ def test_clock(tmp_path, monkeypatch):
             raise AssertionError("回放未终止")
 
     def prepare(t, catalog):
+        if t > T:
+            assert not m._status["warmKnown"] and not m._status["valuation"]
+            assert m._status["issueTarget"] == 0 and not m._status["historyUsed"]
+            rounds.append(m._last_round.copy())
         book.end = t - MINUTE
         feed.history_catalog = (t, (), catalog)
 
@@ -124,3 +128,14 @@ def test_clock(tmp_path, monkeypatch):
     assert rows[0]["historyUsed"] == 0 and rows[0]["issueTarget"] == 0
     assert rows[1]["historyUsed"] == 96 and rows[1]["issueTarget"] == T + STEP
     assert rows[2]["notRecorded"] and rows[2]["missedDeadline"]
+    assert rounds[0]["targetMs"] == T and not rounds[0]["valuation"]
+    assert rounds[0]["historyUsed"] == 0 and not rounds[0]["issued"]
+    assert rounds[1] == {
+        "targetMs": T + STEP,
+        "mature": 0,
+        "history": 96,
+        "historyUsed": 96,
+        "issued": True,
+        "valuation": True,
+    }
+    assert m._last_round == rounds[1] and m.published is None

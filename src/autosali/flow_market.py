@@ -15,6 +15,7 @@ from .abi.pair_review import Journal
 from .flow_market_feed import MINUTE, PLAN, STEP, Book, Public, costs
 from .flow_market_tape import Tape, evaluate
 from .settings import Rejected
+from .strategies.pair_net import screening
 from .updates.payload import require
 
 
@@ -60,6 +61,7 @@ class FlowMarket:
         self._thread = None
         self._journal = None
         self._feed = Public(self._stop)
+        self._last_round = None
         self._status = {
             "targetMs": 0,
             "issuedMs": 0,
@@ -150,15 +152,19 @@ class FlowMarket:
             ),
             "本格预测或可见资金费无效",
         )
-        result = self._pair.decide(
-            journal=journal,
-            inventory=inventory,
-            quotes=quotes,
-            limits=limits,
-            additional_bps=additional_bps,
-            force_exit=force_exit,
-        )
-
+        with screening() as counts:
+            try:
+                result = self._pair.decide(
+                    journal=journal,
+                    inventory=inventory,
+                    quotes=quotes,
+                    limits=limits,
+                    additional_bps=additional_bps,
+                    force_exit=force_exit,
+                )
+            finally:
+                if counts:
+                    self._show(screenTarget=forecast.target_ms, screenCounts=dict(counts))
         self._show(
             decisionTarget=forecast.target_ms, decision=result.action, decisionReason=result.reason
         )
@@ -181,6 +187,8 @@ class FlowMarket:
                 self._thread = Thread(target=self._loop, name="flow-observation", daemon=True)
                 self._thread.start()
             state = self._status.copy()
+            if self._last_round:
+                state["lastRound"] = self._last_round.copy()
         result = self.published
         state["issuedMs"] = result.target_ms if result else 0
         return state
@@ -194,6 +202,21 @@ class FlowMarket:
     def _show(self, **values):
         with self._lock:
             self._status.update(values)
+
+    def _finish_round(self, t):
+        # 仅复制本格截止时的事实。旧结果不能回填 _price、授权、当前进度或估值。
+        with self._lock:
+            metrics = self._status.copy()
+            if metrics.get("recorded") == t == metrics.get("targetMs"):
+                self._last_round = {
+                    "targetMs": t,
+                    "mature": metrics["mature"],
+                    "history": metrics["history"],
+                    "historyUsed": metrics["historyUsed"],
+                    "valuation": metrics["valuation"],
+                    "issued": metrics.get("issueTarget") == t,
+                }
+            return metrics
 
     def _ingest(self, t):
         tape = self._tape
@@ -279,7 +302,7 @@ class FlowMarket:
                         self._baseline[stamp] = row
                         self._status.update(
                             checkpoint=stamp,
-                            history=len(self._baseline),
+                            history=len(self._baseline) if self._status.get("warmKnown") else 0,
                             replayMs=int(1000 * (time.monotonic() - collected)),
                         )
                 except (ValueError, KeyError, IndexError, ArithmeticError) as exc:
@@ -314,7 +337,7 @@ class FlowMarket:
             with self._lock:
                 self._eligible = set()
                 self._baseline.clear()
-            self._show(history=0)
+            self._show(history=0, warmKnown=True)
             return {}, prior
         tape, pair = self._tape, self._pair
         stamps = range(t - 104 * STEP, t - 8 * STEP, STEP)
@@ -332,7 +355,7 @@ class FlowMarket:
             self._baseline = {s: b for s, b in self._baseline.items() if s in missing}
             baseline = self._baseline.copy()
             prefix = self._prefix
-        self._show(history=len(baseline))
+            self._status.update(history=len(baseline), warmKnown=True)
         if schedule and (missing - baseline.keys() or prior is None):
             self._schedule(t, missing - baseline.keys())
         if schedule:
@@ -357,6 +380,9 @@ class FlowMarket:
         self._show(
             targetMs=t,
             status="catalog",
+            warmKnown=False,
+            history=0,
+            mature=0,
             reason="正在获取合约列表",
             pool=0,
             ready=0,
@@ -507,8 +533,7 @@ class FlowMarket:
                     if t:
                         feed.until(t + 1000)
                         if self._status.get("targetMs") == t:
-                            with self._lock:
-                                metrics = self._status.copy()
+                            metrics = self._finish_round(t)
                             metrics["notRecorded"] = metrics.get("recorded") != t
                             self._tape.diagnostic(t, metrics)
                     else:

@@ -339,6 +339,9 @@
           HStack { title; Spacer(); countdown.fixedSize() }
           VStack(alignment: .leading, spacing: 8) { title; countdown }
         }
+        if let target = status.nextTargetAt {
+          Text("当前准备 · " + DemoSessionStatus.eventTime(target)).font(.callout)
+        }
         if let count = status.pairWarmCount {
           ProgressView(value: Double(count), total: 96).tint(Style.teal)
             .accessibilityLabel("行情准备 \(count) / 96")
@@ -355,6 +358,9 @@
         }
         if status.pairHistorical == true, let total = status.pairHistoryPool, total > 0 {
           VStack(alignment: .leading, spacing: 5) {
+            if let target = status.pairHistoryTarget {
+              Text("后台预热 · " + DemoSessionStatus.eventTime(target))
+            }
             if let bars = status.pairHistoryReady, let fees = status.pairFeesReady {
               Text("历史行情 \(bars) / \(total) 个合约   ·   结算记录 \(fees) / \(total)")
             }
@@ -377,7 +383,29 @@
           Label("已有持仓或待确认的委托，请查看「持仓与收尾」。", systemImage: "shield")
             .foregroundStyle(status.urgentSymbols.isEmpty ? Style.amber : Style.loss)
         }
+        previousResult
       }.accessibilityIdentifier("demo.fifteen.scan")
+    }
+
+    @ViewBuilder private var previousResult: some View {
+      if let last = status.pairLastRound {
+        Divider()
+        Text("最近一次评估 · " + DemoSessionStatus.eventTime(last.targetMs)).fontWeight(.medium)
+        Text("实收 \(last.mature) 格 · 历史已备 \(last.history) 格 · 其中取用 \(last.historyUsed) 格")
+        Text((last.valuation ? "估值已就绪" : "估值未就绪") +
+          (last.issued ? " · 预测已签发" : " · 预测未签发") + "。仅为该轮记录。")
+          .font(.callout).foregroundStyle(.secondary)
+      }
+      if let target = status.pairDecisionTarget, let reason = status.pairDecisionReason {
+        Text("最近决策 · " + DemoSessionStatus.eventTime(target) + " · " + reason)
+      }
+      if let target = status.pairScreenTarget, let counts = status.pairScreenCounts {
+        DisclosureGroup("筛选统计 · " + DemoSessionStatus.eventTime(target)) {
+          ForEach(counts.keys.sorted(), id: \.self) { key in
+            Text(key + "  " + String(counts[key] ?? 0)).monospacedDigit()
+          }
+        }
+      }
     }
 
     private var title: some View {
