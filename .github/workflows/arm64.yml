@@ -1,0 +1,95 @@
+name: AutoSali 0.6.20 · Apple 芯片、采集与决策与打包验收
+on:
+  push:
+    branches: ["publish/arm64-0620"]
+permissions:
+  contents: read
+jobs:
+  mac:
+    if: github.repository == 'provestx/AutoSali' && github.actor == 'provestx'
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - name: 核对候选提交和完整源码树
+        run: |
+          set -euo pipefail
+          git init -q
+          git fetch -q --no-tags --depth=1 https://github.com/provestx/AutoSali.git c0f019bcb54c7cd69d0ef066b64a5ae963dac083
+          test "$(git rev-parse 'FETCH_HEAD^{tree}')" = c8424197b8722fa3cd8eed335edf72a949798bca
+          git archive FETCH_HEAD | tar -xf -
+          test "$(uname -m)" = arm64
+      - name: 行情进度、会话和导出测试
+        run: swift test --package-path macos -j 3 --filter 'ModelDisplayTests|DemoSessionTests|DemoDayTests'
+      - name: 正式应用编译、签名及版本核对
+        working-directory: macos
+        run: |
+          set -euo pipefail
+          bash Scripts/build-mac.sh --prepare
+          app=(.build/pack.*/AutoSali.app)
+          test "${#app[@]}" = 1
+          codesign --verify --strict "${app[0]}"
+          test "$(lipo -archs "${app[0]}/Contents/MacOS/AutoSali")" = arm64
+          test "$(plutil -extract CFBundleVersion raw "${app[0]}/Contents/Info.plist")" = 56
+          test "$(plutil -extract CFBundleShortVersionString raw "${app[0]}/Contents/Info.plist")" = 0.6.20
+
+  release:
+    if: github.repository == 'provestx/AutoSali' && github.actor == 'provestx'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: 核对相同候选与源码树
+        run: |
+          set -euo pipefail
+          git init -q
+          git fetch -q --no-tags --depth=2 https://github.com/provestx/AutoSali.git c0f019bcb54c7cd69d0ef066b64a5ae963dac083
+          test "$(git rev-parse 'FETCH_HEAD^{tree}')" = c8424197b8722fa3cd8eed335edf72a949798bca
+          git checkout -q --detach FETCH_HEAD
+      - name: 隔离数据库回归，验证缓存、费率刷新、模拟意图和升级
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/uv"
+          "$RUNNER_TEMP/uv/bin/pip" install -q uv==0.10.12
+          "$RUNNER_TEMP/uv/bin/uv" sync --locked --python 3.12 --extra research --extra local
+          .venv/bin/python - <<'PY'
+          import pgserver, tempfile, os, psycopg, sys, subprocess
+          pg = pgserver.get_server(tempfile.mkdtemp(prefix="autosali_pg_"))
+          with psycopg.connect(pg.get_uri(), autocommit=True) as c:
+              c.execute("CREATE DATABASE autosali_test")
+          os.environ["AUTOSALI_TEST_DSN"] = pg.get_uri("autosali_test")
+          subprocess.run([sys.executable, "-m", "pytest", "-q", *["tests/test_" + n + ".py" for n in "live_checkpoint,flow_rates,warm_routes,warm_upgrade,flow_sync,flow_clock,flow_checkpoint,flow_chain,flow_bootstrap,flow_intent_chain,flow_selection,screen_diagnostics,model_display,observer,universe,local_risk,pair_lifecycle,demo_api,demo_clock,demo_session,demo_session_journal,demo_session_receipts,demo_exit_safety,demo_cost,demo_control,control,guard,update,update_restart,update_runtime,release,desktop,mac_package,mac_appearance_script,reconcile,protection_history,demo_portfolio,desktop_reconnect".split(",")]], check=True)
+          PY
+      - name: 构建完整候选并核对内部发行清单
+        run: |
+          set -euo pipefail
+          .venv/bin/python scripts/package_release.py
+          .venv/bin/python - <<'PY'
+          from autosali.updates.payload import software, sha
+          from pathlib import Path
+          raw = Path("dist/AutoSali-0.6.20.zip").read_bytes()
+          version, items = software(raw, sha(raw), "0.6.19")
+          assert sha(raw) == "afe8425ff16b2218627f6502692e30e8abdd99615bd8912e1ec54b4def75adc7"
+          assert version == "0.6.20"
+          assert items["SOURCE_COMMIT.txt"].strip() == b"c0f019bcb54c7cd69d0ef066b64a5ae963dac083"
+          PY
+
+  migration:
+    if: github.repository == 'provestx/AutoSali' && github.actor == 'provestx'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: 核对相同候选与源码树
+        run: |
+          set -euo pipefail
+          git init -q
+          git fetch -q --no-tags --depth=2 https://github.com/provestx/AutoSali.git c0f019bcb54c7cd69d0ef066b64a5ae963dac083
+          test "$(git rev-parse 'FETCH_HEAD^{tree}')" = c8424197b8722fa3cd8eed335edf72a949798bca
+          git checkout -q --detach FETCH_HEAD
+      - name: 279 合约旧缓存迁移与双缓存重启
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/uv"
+          "$RUNNER_TEMP/uv/bin/pip" install -q uv==0.10.12
+          "$RUNNER_TEMP/uv/bin/uv" sync --locked --python 3.12 --extra research --extra local
+          PYTHONPATH=src:tests .venv/bin/python scripts/check_live_warm.py --legacy | tee "$RUNNER_TEMP/check.log"
+          grep -F '复用分钟 791244' "$RUNNER_TEMP/check.log"
+          grep -F '复用分钟 795150' "$RUNNER_TEMP/check.log"
