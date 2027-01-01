@@ -49,6 +49,9 @@ class ExchangeTime:
         a = self.anchor
         return a.at(ticks()) if a else self.wall()
 
+    def age_ms(self):
+        return ticks() - self.anchor.midpoint if self.anchor else None
+
     def now(self):
         a = self.anchor
         tick = ticks()

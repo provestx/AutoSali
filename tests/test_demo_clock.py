@@ -109,3 +109,55 @@ def test_cached_server_time_never_signs(exchange, source):
         api.verify()
     assert error.value.diagnostic == "clock_consensus"
     assert exchange.paths == ["public/time"] * 3
+
+
+def test_actual_anchor_age_before_positions(exchange, source):
+    ticks, _ = source
+    exchange.data["public/time"] = lambda _: response([{"ts": str(BASE + ticks[0])}])
+    with exchange.api() as api:
+        api.verify()
+        ticks[0] = 39000
+        api._sync_clock()
+        assert api._reader.clock.anchor.midpoint == 0
+        ticks[0] = 59990
+
+        def reply(_):
+            ticks[0] = 60094
+            return response([])
+
+        exchange.data["account/positions"] = reply
+        assert api.positions() == []
+        assert api._reader.clock.anchor.midpoint == 59990
+        assert exchange.paths[-5:] == ["public/time"] * 3 + ["account/config", "account/positions"]
+        assert not exchange.posts
+
+
+@pytest.mark.parametrize("mode", ["success", "repeated", "identity"])
+def test_discard_expired_position_response_and_read_once(exchange, source, mode):
+    ticks, _ = source
+    exchange.data["public/time"] = lambda _: response([{"ts": str(BASE + ticks[0])}])
+    calls = []
+
+    def reply(_):
+        calls.append(ticks[0])
+        if len(calls) == 1 or mode == "repeated":
+            ticks[0] += 60094
+        if mode == "identity":
+            exchange.data["account/config"] = [dict(fixtures.CONFIG, uid="345")]
+        return response([] if len(calls) == 1 else [fixtures.POSITION])
+
+    with exchange.api() as api:
+        api.verify()
+        exchange.data["account/positions"] = reply
+        if mode == "success":
+            assert len(api.positions()) == 1
+        else:
+            with pytest.raises(demo.DemoError) as failure:
+                api.positions()
+            if mode == "identity":
+                assert failure.value.kind == "account"
+            else:
+                assert failure.value.diagnostic == "clock_expired"
+                assert failure.value.clock_values["faultSampleAgeMs"] == 60094
+        assert len(calls) == (1 if mode == "identity" else 2)
+        assert not exchange.posts
