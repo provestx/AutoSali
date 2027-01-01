@@ -1,14 +1,35 @@
 import Foundation
 
+public struct ExplorationOffer: Codable, Equatable, Sendable {
+  public let pin: String
+  public let grossBps, symbolBps, deficitBps, adds, maintainBps, stopBps, takeBps: Int
+  var valid: Bool {
+    validHex(pin, count: 64) && (1...10000).contains(grossBps)
+      && [0, 1, 2, 4].contains(adds) && maintainBps > 0 && maintainBps <= grossBps
+      && (1...60).contains(stopBps) && (1...120).contains(takeBps)
+      && (1...2500).contains(symbolBps) && (0...10000).contains(deficitBps)
+  }
+  public var summary: String {
+    let gross = String(format: "%.2f", Double(grossBps) / 100)
+    let symbol = String(format: "%.2f", Double(symbolBps) / 100)
+    let target = String(format: "%.2f", Double(maintainBps) / 100)
+    let stop = String(format: "%.2f", Double(stopBps) / 100)
+    let take = String(format: "%.2f", Double(takeBps) / 100)
+    return "仅限官方模拟盘。优先保留原仓，同向最多加仓 \(adds) 次。每轮开始时保证金占用达到 \(target)% 就不再补仓。止损 \(stop)%，止盈 \(take)%。组合名义上限 \(gross)%，每币最高 \(symbol)%。扣除预计成本后最多允许负 \(deficitBps) 个基点，实际亏损可能更大。"
+  }
+}
+
 public struct ModuleChoice: Codable, Sendable, Equatable {
   public let module, policy, engine, grant: String
   public let `protocol`: String
   public var budget: String
+  public var explore: ExplorationOffer? = nil
   public var directional: Bool { engine == "directional.v1" }
   public var cash: Bool { budget == DemoSessionStatus.cashContract }
   var valid: Bool {
     self.protocol == "1.0.0" && (directional || engine == "relative.v1")
       && (budget == "strategy.default" || (directional && cash))
+      && (explore == nil || (cash && explore?.valid == true))
       && [module, policy, grant].allSatisfy { validHex($0, count: 64) }
   }
 }
@@ -19,6 +40,7 @@ public struct DemoModules: Decodable, Sendable {
     public let choice: ModuleChoice
     public let limit, bps: Int
     public let cash: Bool
+    public var explore: ExplorationOffer? = nil
     public var id: String { choice.module }
     public var minimum: Int { choice.directional ? 1 : 2 }
   }
@@ -83,6 +105,7 @@ public struct DemoModules: Decodable, Sendable {
         [p.active,p.prior].allSatisfy({ $0.isEmpty || validHex($0, count: 64) }),
         Set(p.options.map(\.id)).count == p.options.count,
         p.options.allSatisfy({ $0.choice.valid && !$0.choice.cash && (!$0.cash || $0.choice.directional)
+          && ($0.explore == nil || ($0.cash && $0.explore?.valid == true))
           && ($0.minimum...5).contains($0.limit) && (1...400).contains($0.bps)
           && $0.label.range(of: #"\A[a-z][a-z0-9-]{0,39} [0-9]+\.[0-9]+\.[0-9]+\z"#, options: .regularExpression) != nil }),
         request.confirmed == nil || (p.active == request.key && p.generation == (request.generation ?? -1) + 1)

@@ -568,6 +568,29 @@ class DemoAPI:
             "at_ms": self._reader.server_ms(),
         }
 
+    def isolated_pair(self, run):
+        from ..demo_pair import PairRun
+
+        return (
+            type(run) is PairRun
+            and run.api is self
+            and getattr(run, "exploration", None) is not None
+            and self._source == "fixture"
+            and type(self._mock_transport) is httpx.MockTransport
+            and self._client._transport is self._mock_transport
+        )
+
+    def _fixture_run(self, run):
+        if self._source != "fixture" or type(self._mock_transport) is not httpx.MockTransport:
+            return False
+        from ..explore_fixture import FixtureRun
+
+        return (
+            type(run) is FixtureRun
+            and run.api is self
+            and self._client._transport is self._mock_transport
+        )
+
     @_operation
     def start(self, *, strategy=None, target_percent=0, public_input=False, fifteen=None) -> dict:
         from .features import Features
@@ -577,10 +600,13 @@ class DemoAPI:
             from ..demo_pair import PairRun
 
             if (
-                type(fifteen) not in (Run, PairRun)
+                (type(fifteen) not in (Run, PairRun) and not self._fixture_run(fifteen))
                 or (
                     type(fifteen) is PairRun
-                    and (self._source != "okx_demo" or not fifteen.authorized(self, target_percent))
+                    and (
+                        (self._source != "okx_demo" and not self.isolated_pair(fifteen))
+                        or not fifteen.authorized(self, target_percent)
+                    )
                 )
                 or not public_input
                 or strategy is not None
@@ -1024,6 +1050,50 @@ class DemoAPI:
             return self._strategy.risk_slots
         return self._fifteen.seats if self._fifteen else 1
 
+    def _inventory_window(self):
+        from ..demo_pair import PairRun
+
+        return (
+            getattr(self._fifteen, "exploration", None) if type(self._fifteen) is PairRun else None
+        )
+
+    def _increase(self, symbol, book):
+        w = self._inventory_window()
+        if not w or not w.adds or symbol not in book:
+            return False
+        orders = self._fifteen.orders
+        leg = book[symbol]
+        return (
+            leg.get("inventoryPin") == w.pin
+            and leg.get("adds", 0) < w.adds
+            and not leg.get("partialEntry")
+            and leg.get("lastIncrease", orders._last) < orders._last
+            and leg.get("lastTarget") == orders._last
+            and symbol in orders.caps
+            and orders.round.decisions[symbol].intent.action == "add"
+        )
+
+    def _entry_cap(self, symbol, account, book, other):
+        w = self._inventory_window()
+        if not w:
+            return self._fifteen.rule.targetBps
+        from .. import demo_portfolio as portfolio
+
+        equity = account.balance.equity
+        prior = (
+            portfolio.exposure(book[symbol], account.positions[symbol]).notional
+            if symbol in book
+            else Decimal(0)
+        )
+        limit = min(
+            self._fifteen.orders.caps[symbol],
+            int(w.gross_bps - other.notional * 10000 / equity),
+            int(w.review.perSymbolBps - prior * 10000 / equity),
+        )
+        if limit <= 0:
+            raise EntryCheck("entry_target")
+        return limit
+
     def _check_entry(self, body: dict, *, deadline=None):
         """发出新增委托前复核当前合约和账户，不改动任何交易所设置。"""
         if self._unknown:
@@ -1113,14 +1183,21 @@ class DemoAPI:
                     raise
                 except Rejected:
                     raise EntryCheck("held_inventory") from None
-                if symbol in held or len(held) >= limit:
+                if (symbol in held or len(held) >= limit) and not self._increase(symbol, held):
                     raise EntryCheck("held_seat_cap")
                 cash = self._target_percent == FULL
                 if (
                     self._fifteen
-                    and extra.notional * 10000 > fresh.balance.equity * self._fifteen.rule.targetBps
+                    and extra.notional * 10000
+                    > fresh.balance.equity * self._entry_cap(symbol, fresh, held, other)
                 ):
                     raise EntryCheck("entry_target")
+                if self._increase(symbol, held):
+                    own = portfolio.exposure(held[symbol], fresh.positions[symbol]) + extra
+                    if not portfolio.fits(
+                        portfolio.LIMITS, fresh.balance.equity, own, other + extra
+                    ):
+                        raise EntryCheck("entry_target")
                 if not cash and self._target_percent:
                     target = fresh.balance.equity * self._target_percent / 100
                     if extra.notional * limit > target or other.notional + extra.notional > target:
@@ -1485,7 +1562,7 @@ class DemoAPI:
 
         self._ready()
         if (
-            type(self._fifteen) is not PairRun
+            (type(self._fifteen) is not PairRun and not self._fixture_run(self._fifteen))
             or not self._running
             or self._exits_only
             or self._write_hold
@@ -1672,8 +1749,10 @@ class DemoAPI:
                 or self._exits_only
                 or self._write_hold
                 or self._unknown
-                or symbol in book
-                or len(book) >= self._fifteen.seats
+                or (
+                    (symbol in book or len(book) >= self._fifteen.seats)
+                    and not self._increase(symbol, book)
+                )
                 or not self.features
                 or symbol not in self._scan_products
                 or symbol not in self.features.specs
@@ -1792,8 +1871,12 @@ class DemoAPI:
             slots=limit,
             sizing=self.sizing,
             settled=settled,
-            target_bps=self._fifteen.rule.targetBps if self._fifteen else None,
-            **({"exact_units": self._fifteen.orders.units(forecast)} if pair and self._fifteen.orders.exact else {}),
+            target_bps=self._entry_cap(symbol, account, book, other) if self._fifteen else None,
+            **(
+                {"exact_units": self._fifteen.orders.units(forecast)}
+                if pair and self._fifteen.orders.exact
+                else {}
+            ),
         )
         portfolio.budget(
             funds,
@@ -1803,7 +1886,9 @@ class DemoAPI:
             cash=cash,
             settled=settled,
         )
-        if pair:
+        if self._fixture_run(self._fifteen):
+            self._fifteen.recheck(forecast, order, self.sizing)
+        elif pair:
             self._fifteen.orders.recheck(forecast, order, self.sizing)
         elif self._fifteen and self._fifteen.rule.coverCosts:
             fresh_cost = sum(
@@ -1812,9 +1897,8 @@ class DemoAPI:
             signal = self._fifteen.round.decisions[symbol]
             if not self._fifteen.rule.recheck(signal.prediction, max(signal.cost, fresh_cost * 2)):
                 raise Rejected(portfolio.NO_CAPACITY)
-        if (
-            self._fifteen
-            and order.reservation.notional * 10000 > funds.equity * self._fifteen.rule.targetBps
+        if self._fifteen and order.reservation.notional * 10000 > funds.equity * self._entry_cap(
+            symbol, account, book, other
         ):
             raise Rejected(portfolio.NO_CAPACITY)
         if order.signal.instrument != self._scan_products[symbol]:

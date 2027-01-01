@@ -38,10 +38,10 @@ def test_only_expected_payload_and_no_overwrite(source):
     (source / "Scripts" / ".env").write_bytes(b"local")
     (source / "Sources" / "report.json").write_bytes(b"local")
     assert build(source).returncode == 0
-    path = source.parent / "dist" / "AutoSali-Mac-0.6.24.zip"
+    path = source.parent / "dist" / "AutoSali-Mac-0.6.25.zip"
     original = path.read_bytes()
     with ZipFile(path) as files:
-        prefix = "AutoSali-Mac-0.6.24/"
+        prefix = "AutoSali-Mac-0.6.25/"
         assert files.testzip() is None
         logo = files.read(prefix + "Sources/AutoSaliCore/Resources/AutoSali.png")
         assert logo.startswith(b"\x89PNG") and logo[16:24] == (1600).to_bytes(4, "big") * 2
@@ -67,7 +67,7 @@ def test_no_account_in_review(source, change):
     review = source / "Sources" / "AutoSaliCore" / "Resources" / "review.json"
     review.write_text(json.dumps(json.loads(review.read_text()) | change))
     assert build(source).returncode != 0
-    assert not (source.parent / "dist" / "AutoSali-Mac-0.6.24.zip").exists()
+    assert not (source.parent / "dist" / "AutoSali-Mac-0.6.25.zip").exists()
 
 
 def test_no_links_to_external_swift_files(source):
@@ -75,7 +75,7 @@ def test_no_links_to_external_swift_files(source):
     example.write_text("outside")
     (source / "Scripts" / "link.swift").symlink_to(example)
     assert build(source).returncode != 0
-    assert not (source.parent / "dist" / "AutoSali-Mac-0.6.24.zip").exists()
+    assert not (source.parent / "dist" / "AutoSali-Mac-0.6.25.zip").exists()
 
 
 def test_model_selection_works_without_swiftui_state_macro(source):
@@ -167,7 +167,13 @@ def test_strategy_center_and_brand_are_accessible_before_configuration(source):
     assert "flow = result" in updates and "candidate = result" in updates
     assert "配对模型" not in updates + page
     assert "checkComponents" not in updates and "modelPanel" not in updates
-    assert "验证已安装模型" not in updates + page
+    for prompt in ("验证已安装模型", "模型需单独确认", "正在检查模型", "将重新验证此版本", "验证详情"):
+        assert prompt not in updates + page
+    restore = updates.split("func loadInstalledIfNeeded()", 1)[1].split("func requestFlow(", 1)[0]
+    assert "requestFlow()" not in restore and "flowProgress = " not in restore
+    assert "select(try await Client().checkFlow(lookup: lookup))" in restore
+    assert "!loadingInstalled" in restore and "defer { loadingInstalled = false }" in restore
+    assert "guard !modelBusy" in updates and "else if !desk.loadingInstalled" in page
     assert "desk.loadInstalledIfNeeded()" in updates
     assert "flow == nil, candidate == nil, flowProgress == nil" in updates
     assert "saved.map { .selected($0) } ?? .installed" in updates

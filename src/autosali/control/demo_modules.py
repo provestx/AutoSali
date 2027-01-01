@@ -129,6 +129,7 @@ async def dispatch(control, req, window, peer):
                     {
                         "label": x.rule.id + " " + x.rule.version,
                         "choice": x.frozen(DEFAULT),
+                        **({"explore":x.offer()} if x.exploration else {}),
                         "cash": CASH in x.sizing,
                         "limit": x.rule.maxPositions,
                         "bps": x.rule.targetBps,

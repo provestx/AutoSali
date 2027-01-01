@@ -84,6 +84,8 @@ def checked_catalog(kind, root, digest):
         extra = (
             {"modules.json"} if kind == "strategy" and (root / "modules.json").exists() else set()
         )
+        if extra and (root / "explore.json").exists():
+            extra.add("explore.json")
         require(
             {p.name for p in root.iterdir()}
             == {"catalog.json", *(key + ".json" for key in entries)} | extra
@@ -100,7 +102,59 @@ def checked_catalog(kind, root, digest):
 
         with stage("E_MODULE", "独立模块目录未通过预检"):
             data = file_bytes(root / "modules.json", 524288)
-            validate_registry(data, sha(data), index)
+            registry = validate_registry(data, sha(data), index)
+            if "explore.json" in extra:
+                from autosali.abi.explore import ADD, BASE, SCHEMA
+                from autosali.strategies.contract import encode
+                from autosali.strategies.explore_review import Review
+                from autosali.strategies.inventory import InventoryRule
+                from autosali.strategies.modules import _index
+                from autosali.updates.payload import fields
+
+                raw = file_bytes(root / "explore.json", 524288)
+                doc = _index(raw, sha(raw), "explore.registry.v1")
+                parents = {
+                    sha(encode(r["module"]))
+                    for r in registry["entries"]
+                    if r["module"]["engine"] == "directional.v1"
+                }
+                require(doc["entries"])
+                for item in doc["entries"]:
+                    fields(
+                        item,
+                        "issuer",
+                        "scope",
+                        "schema",
+                        "parent",
+                        "first",
+                        "until",
+                        "operations",
+                        "maxGrossBps",
+                        "maxDeficitBps",
+                        "maxAdds",
+                        "review",
+                        "inventory",
+                    )
+                    require(
+                        item["issuer"] == "strategy"
+                        and item["scope"] == "okx-demo"
+                        and item["schema"] == SCHEMA
+                        and item["parent"] in parents
+                    )
+                    Review.parse(item["review"])
+                    rule = InventoryRule.parse(item["inventory"])
+                    require(
+                        all(
+                            type(item[k]) is int
+                            for k in ("maxGrossBps", "maxDeficitBps", "maxAdds", "first", "until")
+                        )
+                        and 0 < item["first"] < item["until"]
+                        and rule.maintainBps <= item["maxGrossBps"] <= 10000
+                        and 0 <= item["maxDeficitBps"] <= 10000
+                        and item["maxAdds"] in (0, 1, 2, 4)
+                        and item["operations"]
+                        == sorted(BASE | ({ADD} if item["maxAdds"] else set()))
+                    )
     return index
 
 
@@ -132,11 +186,25 @@ def verify(args):
         else:
             require(args.previous_sha256 and args.previous is not None)
             old = checked_catalog(kind, args.previous, args.previous_sha256)
-            protocol.advance(old, index, kind)
-            require(
-                index["revision"] == old["revision"] + 1
-                and len(index["entries"]) > len(old["entries"])
-            )
+            if kind == "strategy" and args.sha256 == args.previous_sha256:
+                # 只追加独立扩展时，参数目录及模块必须逐字节不变。
+                require(args.message_file and (args.directory / "explore.json").is_file())
+                require(
+                    file_bytes(args.directory / "modules.json", 524288)
+                    == file_bytes(args.previous / "modules.json", 524288)
+                )
+                prior = args.previous / "explore.json"
+                require(
+                    not prior.exists()
+                    or file_bytes(args.directory / "explore.json", 524288)
+                    != file_bytes(prior, 524288)
+                )
+            else:
+                protocol.advance(old, index, kind)
+                require(
+                    index["revision"] == old["revision"] + 1
+                    and len(index["entries"]) > len(old["entries"])
+                )
     if args.message_file is not None:
         with stage("E_PIN", "提交正文必须唯一绑定当前目录摘要"):
             message = read(args.message_file, 131072).decode("utf-8")
@@ -150,6 +218,31 @@ def verify(args):
                 from autosali.strategies.modules import STRATEGY
                 from autosali.updates.payload import sha
 
+                ext = args.directory / "explore.json"
+                previous = args.previous / "explore.json" if args.previous else None
+                label = "AutoSali-Explore-SHA256"
+                if ext.exists():
+                    current = file_bytes(ext, 524288)
+                    require(
+                        message.count(label) == 1
+                        and f"{label}: {sha(current)}" in message.splitlines()
+                    )
+                    new = decode(current)
+                    if previous and previous.exists():
+                        before = file_bytes(previous, 524288)
+                        old = decode(before)
+                        require(
+                            current == before
+                            or (
+                                new["revision"] == old["revision"] + 1
+                                and new["entries"][: len(old["entries"])] == old["entries"]
+                                and set(old["revoked"]) <= set(new["revoked"])
+                            )
+                        )
+                    else:
+                        require(new["revision"] == 1)
+                else:
+                    require(label not in message and not (previous and previous.exists()))
                 path = args.directory / "modules.json"
                 prior = args.previous / "modules.json" if args.previous else None
                 if path.exists():

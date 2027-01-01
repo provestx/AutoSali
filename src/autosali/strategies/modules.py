@@ -3,7 +3,7 @@
 import re
 import sqlite3
 from contextlib import closing
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from autosali.abi import flow_install, flow_source
 from autosali.abi.compatibility import group_policy
@@ -161,6 +161,28 @@ def discover():
     entry = client._tree(tree)["grants.json"]
     require(entry["type"] == "blob" and entry["mode"] == "100644" and 0 < entry["size"] <= 524288)
     grants = _index(client._blob(entry), grant, "forecast.grants.v1")
+    extra = ()
+    _, strategy_pin = _signed(head["commit"], "AutoSali-Explore-SHA256")
+    _, model_pin = _signed(record, "ProvMO-Explore-SHA256")
+    if strategy_pin and model_pin:
+        try:
+            entry = client._tree(tree)["explore.json"]
+            require(
+                entry["type"] == "blob"
+                and entry["mode"] == "100644"
+                and 0 < entry["size"] <= 524288
+            )
+            extra = (
+                _index(
+                    source._get(root.replace("/modules.json", "/explore.json"), 524288),
+                    strategy_pin,
+                    "explore.registry.v1",
+                ),
+                _index(client._blob(entry), model_pin, "explore.registry.v1"),
+            )
+        except (ValueError, KeyError, TypeError, OSError, RuntimeError):
+            # 独立扩展不可用时保留原策略。已确认的扩展请求仍须精确匹配，不降级执行。
+            extra = ()
     # 不允许签发方在两个目录的下载间隙换头后继续安装。
     current = decode(source._get(source.HEAD, 131072))
     require(
@@ -169,7 +191,7 @@ def discover():
         and _signed(client.main(), MODEL) == (origin, grant),
         "发行来源变化，请重新检查",
     )
-    return strategies, grants, (commit, origin)
+    return strategies, grants, (commit, origin), *extra
 
 
 @dataclass(frozen=True)
@@ -184,6 +206,31 @@ class Module:
     until: int
     operations: tuple
     data: bytes
+    exploration: object = None
+
+    def offer(self):
+        w = self.exploration
+        if not w:
+            return None
+        return {
+            "pin": w.pin,
+            "grossBps": w.gross_bps,
+            "deficitBps": w.loss_bps,
+            "symbolBps": w.review.perSymbolBps,
+            "adds": w.adds,
+            "maintainBps": w.inventory.maintainBps,
+            "stopBps": w.inventory.stopBps,
+            "takeBps": w.inventory.takeBps,
+        }
+
+    def confirmed(self, choice):
+        result = self.frozen(choice["budget"])
+        if "explore" in choice:
+            require(
+                choice["budget"] == CASH and self.exploration, "探索授权已变化，请重新检查策略目录"
+            )
+            result["explore"] = self.offer()
+        return result
 
     def frozen(self, budget):
         require(budget in self.sizing, "预算未获授权")
@@ -294,10 +341,10 @@ class Library:
             return db.execute("SELECT g,active,prior FROM selection WHERE id=1").fetchone()
 
     def check(self, material, target):
-        strategies, grants, origins = discover()
+        strategies, grants, origins, *extra = discover()
         with closing(sqlite3.connect(self.path)) as db, db:
             db.execute("BEGIN IMMEDIATE")
-            for i, doc in enumerate((strategies, grants)):
+            for i, doc in enumerate((strategies, grants, *extra)):
                 prior = db.execute(
                     "SELECT revision,digest,revoked FROM heads WHERE id=?", (i,)
                 ).fetchone()
@@ -313,6 +360,14 @@ class Library:
                     (i, version, digest, encode(doc["revoked"])),
                 )
         options = resolve(material, strategies, grants, target)
+        if extra:
+            from ..abi.explore import negotiate
+
+            for key, module in options.items():
+                if CASH in module.sizing:
+                    window = negotiate(material, strategies, grants, module, target, *extra)
+                    if window and window.inventory:
+                        options[key] = replace(module, exploration=window)
         with closing(sqlite3.connect(self.path)) as db, db:
             db.execute("BEGIN IMMEDIATE")
             for module in options.values():
@@ -361,7 +416,10 @@ class Library:
     def load(self, material, target, choice):
         options, _ = self.check(material, target)
         module = options.get(choice["module"])
-        require(module and module.frozen(choice["budget"]) == choice, "所选模块或授权已变化")
+        require(
+            module and valid_choice(choice) and module.confirmed(choice) == choice,
+            "所选模块或授权已变化",
+        )
         with closing(sqlite3.connect(self.path)) as db:
             self.verify(db, module)
             require(
@@ -374,11 +432,39 @@ class Library:
 def valid_choice(row):
     return (
         type(row) is dict
-        and set(row) == {"protocol", "engine", "module", "policy", "budget", "grant"}
-        and all(type(x) is str for x in row.values())
+        and set(row) - {"explore"} == {"protocol", "engine", "module", "policy", "budget", "grant"}
+        and all(type(x) is str for k, x in row.items() if k != "explore")
+        and ("explore" not in row or row["budget"] == CASH and _offer(row["explore"]))
         and row["protocol"] == PROTOCOL
         and row["engine"] in ENGINES
         and row["budget"] in (DEFAULT, CASH)
         and (row["budget"] == DEFAULT or row["engine"] == "directional.v1")
         and all(re.fullmatch(PIN, row[k]) for k in ("module", "policy", "grant"))
+    )
+
+
+def _offer(row):
+    return (
+        type(row) is dict
+        and set(row)
+        == {
+            "pin",
+            "grossBps",
+            "symbolBps",
+            "deficitBps",
+            "adds",
+            "maintainBps",
+            "stopBps",
+            "takeBps",
+        }
+        and type(row["pin"]) is str
+        and re.fullmatch(PIN, row["pin"])
+        and all(type(row[k]) is int for k in row if k != "pin")
+        and 0 < row["maintainBps"] <= row["grossBps"]
+        and row["adds"] in (0, 1, 2, 4)
+        and 0 < row["stopBps"] <= 60
+        and 0 < row["takeBps"] <= 120
+        and 1 <= row["grossBps"] <= 10000
+        and 1 <= row["symbolBps"] <= 2500
+        and 0 <= row["deficitBps"] <= 10000
     )

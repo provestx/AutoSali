@@ -57,7 +57,7 @@
           .disabled(!model.demo.canChooseModuleCash || model.demoStatus?.processing == true)
           .accessibilityIdentifier("modules.cash")
         Text(model.demo.moduleOption?.cash == true
-          ? "按可用 USDT 分配保证金，仍受每币上限、深度和风险约束。"
+          ? (model.demo.moduleOption?.explore?.summary ?? "按可用 USDT 分配保证金，仍受每币上限、深度和风险约束。")
           : "当前策略或模型授权未开放这项预算。")
           .font(.caption).foregroundStyle(.secondary)
       }

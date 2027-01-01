@@ -1,0 +1,186 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "官方模拟探索独立授权",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "scope",
+    "issuer",
+    "parent",
+    "first",
+    "until",
+    "operations",
+    "maxGrossBps",
+    "maxDeficitBps",
+    "maxAdds"
+  ],
+  "properties": {
+    "schema": {
+      "const": "okx-demo.explore.v1"
+    },
+    "scope": {
+      "const": "okx-demo"
+    },
+    "issuer": {
+      "enum": [
+        "model",
+        "strategy"
+      ]
+    },
+    "parent": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "first": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "until": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "operations": {
+      "type": "array"
+    },
+    "maxGrossBps": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 10000
+    },
+    "maxDeficitBps": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 10000
+    },
+    "maxAdds": {
+      "enum": [
+        0,
+        1,
+        2,
+        4
+      ]
+    },
+    "review": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "sameMeanKeepsPosition",
+        "weakSignalMayAdd",
+        "oppositeConfirmations",
+        "reverseNetBps",
+        "replacementNetBps",
+        "perSymbolBps"
+      ],
+      "properties": {
+        "sameMeanKeepsPosition": {
+          "type": "boolean"
+        },
+        "weakSignalMayAdd": {
+          "const": false
+        },
+        "oppositeConfirmations": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10
+        },
+        "reverseNetBps": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 10000
+        },
+        "replacementNetBps": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 10000
+        },
+        "perSymbolBps": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2500
+        }
+      }
+    },
+    "inventory": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "maintainBps",
+        "participationBps",
+        "stopBps",
+        "takeBps",
+        "normalSlipBps",
+        "urgentSlipBps"
+      ],
+      "properties": {
+        "maintainBps": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10000
+        },
+        "participationBps": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        },
+        "stopBps": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 60
+        },
+        "takeBps": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 120
+        },
+        "normalSlipBps": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "urgentSlipBps": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100
+        }
+      }
+    }
+  },
+  "if": {
+    "properties": {
+      "maxAdds": {
+        "const": 0
+      }
+    }
+  },
+  "then": {
+    "properties": {
+      "operations": {
+        "const": [
+          "explore.open",
+          "size.elastic"
+        ]
+      }
+    }
+  },
+  "else": {
+    "properties": {
+      "operations": {
+        "const": [
+          "explore.add",
+          "explore.open",
+          "size.elastic"
+        ]
+      }
+    }
+  },
+  "dependentSchemas": {
+    "review": {
+      "properties": {
+        "issuer": {
+          "const": "strategy"
+        }
+      }
+    }
+  }
+}

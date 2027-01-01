@@ -1,0 +1,404 @@
+"""真实宿主和模拟适配器，完全内存传输。"""
+
+import json
+from decimal import Decimal as D
+from threading import Event
+from types import SimpleNamespace as NS
+
+import httpx
+import pytest
+import test_explore_transport as venue
+from test_demo_api import response
+from test_demo_modules import STEP, fixture, t
+from test_explore import sample
+from test_explore_transport import PROFILE
+
+from autosali import demo_pair
+from autosali import demo_portfolio as portfolio
+from autosali.demo_session import DemoSession
+from autosali.demo_session_orders import Account
+from autosali.flow_directional import journal
+from autosali.strategies import modules as m
+from autosali.updates.payload import decode
+
+exchange, clock, market, venues = venue.exchange, venue.clock, venue.market, venue.venues
+PROFILE2 = {
+    "maintainBps": 8000,
+    "participationBps": 100,
+    "stopBps": 60,
+    "takeBps": 120,
+    "normalSlipBps": 5,
+    "urgentSlipBps": 10,
+}
+
+
+@pytest.fixture
+def host(venues, clock, tmp_path, monkeypatch, pg_db, request):
+    import test_demo_modules
+    import test_explore
+
+    start = t - getattr(request, "param", 0) * STEP
+    monkeypatch.setattr(test_demo_modules, "t", start)
+    monkeypatch.setattr(test_explore, "t", start)
+    clock[0] = start - 100
+    args = sample(adds=4)[0]
+    mat, s, g = (args[k] for k in ("material", "registry", "grants"))
+    mat.entries[3]["spec"] = s["entries"][1]["policy"]
+
+    def doc(role):
+        item = decode(args[role][0]) | {"inventory": PROFILE2.copy(), "maxGrossBps": 9750}
+        if role == "strategy":
+            item["review"] = PROFILE
+        return {"entries": [item], "revoked": [], "revision": 1}
+
+    docs = [doc("strategy"), doc("model")]
+    monkeypatch.setattr(m, "discover", lambda: (s, g, ("a", "b"), *docs))
+    lib = m.Library(tmp_path / "modules.db")
+    monkeypatch.setattr(m, "Library", lambda: lib)
+    opt = lib.check(mat, start)[0][args["choice"]["module"]]
+    assert opt.offer()
+    lib.select(lib.snapshot(), opt)
+    choice = args["choice"] | {"explore": opt.offer()}
+    names = tuple(sorted(r["instId"] for r in venues.products))
+    for row in venues.products:
+        row.update(ctVal="1", minSz="1")
+    previous = venues.transport.handler
+
+    def send(req):
+        if (
+            req.url.path.endswith("/public/instruments")
+            and "x-simulated-trading" not in req.headers
+        ):
+            return response(venues.products)
+        if req.method == "POST" and req.url.path.endswith("/trade/order"):
+            body = json.loads(req.content)
+            key = body["instId"]
+            assert req.headers["x-simulated-trading"] == "1"
+            if body["reduceOnly"]:
+                for k, row in list(venues.protection.items()):
+                    if row["instId"] == key and k != key:
+                        del venues.protection[k]
+            elif key in venues.positions:
+                if getattr(venues, "reject_add", False):
+                    return response(
+                        [
+                            {
+                                "sCode": "51008",
+                                "clOrdId": body["clOrdId"],
+                                "ordId": "",
+                                "sMsg": "fixture",
+                            }
+                        ],
+                        "1",
+                    )
+                prior = venues.positions.pop(key)
+                old = venues.protection.pop(key)
+                reply = previous(req)
+                venues.protection[old["algoClOrdId"]] = old
+                pos = venues.positions[key]
+                pos["pos"] = str(D(pos["pos"]) + D(prior["pos"]))
+                pos["margin"] = str(abs(D(pos["pos"])) * 100)
+                return reply
+        return previous(req)
+
+    venues.transport = httpx.MockTransport(send)
+    with venues.api() as api:
+        api.verify()
+        feed = NS(
+            materials=mat,
+            close=lambda: None,
+            clock=lambda: (clock[0], 0),
+            take_group=lambda f: f.target_ms - 1000,
+            _show=lambda **kw: None,
+            additional_bps=dict.fromkeys(names, D(1)),
+        )
+        monkeypatch.setattr(demo_pair, "FlowMarket", lambda **kw: feed)
+        run = demo_pair.PairRun(
+            api=api, root=tmp_path, version="example", manifest=mat.digest, seats=5, choice=choice
+        )
+        api.start(public_input=True, target_percent=run.target, fifteen=run)
+        session = DemoSession.__new__(DemoSession)
+        session._active = Event()
+        session._rechecks = None
+        session._active.set()
+        session._closing = Event()
+        session._review = session._recovery = session._fast_finish = False
+        session._fifteen = run
+        session._original_legs = set()
+        session._entry_proofs = {}
+        session._binding = NS(
+            executor=api, api=api, source="fixture", experiment=True, fixture=True
+        )
+        from autosali.demo_session_journal import Journal
+
+        session._journal = Journal(pg_db[0], "inventory-test", fixture=True)
+        assert session._journal.acquire() is None
+        session._strategy = session._research = session._results = None
+        session._stage = "account"
+        session._state = {"book": {}, "intentRecord": run.record(start), "fifteen": mat.digest}
+        session._view = {
+            "verified": True,
+            "startedAt": start,
+            "threeMinute": True,
+            "orders": [],
+            "fills": [],
+            "decisions": [],
+        }
+        session._view["state"] = "running"
+        session._now = lambda: clock[0]
+
+        def account():
+            return Account.read(api, session._now, "fixture")
+
+        def settle():
+            for name, leg in list(session._state["book"].items()):
+                if leg.get("pending"):
+                    result = session._lookup(leg["pending"])
+                    session._portfolio_leg(name, portfolio.scoped(account(), name), result, [])
+
+        def tick(index, side=1, vol=300, review_only=False):
+            now = clock[0] = start + index * STEP
+            api.verify()
+            book = session._state["book"]
+            feed.funding_window_ms = (now, now + STEP)
+            feed.published = fixture(side, 5, t=now, names=names, prior=journal(book))[3]
+            feed.inventory_tape = (
+                now,
+                dict.fromkeys(names, [(100, 100, 100, 100, vol, 10000, 1)] * 61),
+            )
+            run._progress = {"issuedMs": now}
+            if book:
+                run.review_due(session, account(), set(book), blocked=False)
+                settle()
+            if review_only:
+                return session._state["book"]
+            for _ in range(6):
+                run.step(session, account())
+                settle()
+            return session._state["book"]
+
+        yield NS(
+            tick=tick,
+            session=session,
+            account=account,
+            run=run,
+            settle=settle,
+            docs=docs,
+            lib=lib,
+            mat=mat,
+            choice=choice,
+        )
+        session._journal.release()
+        run.close()
+
+
+@pytest.mark.postgres
+def test_host(host, venues):
+    book = host.tick(0)
+    assert book, host.session._view
+    assert len(book) == len(venues.products)
+    assert all(not x.get("pending") for x in book.values())
+    book = host.tick(1, vol=10000)
+    assert book and all(x.get("adds") == 1 for x in book.values()), host.session._view
+    assert all(len(x["holding"]["parts"]) == 2 for x in book.values())
+    assert host.tick(2, -1)
+    assert not host.tick(3, -1) and not venues.positions
+
+
+@pytest.mark.postgres
+def test_changed_permission_cannot_downgrade(host):
+    from autosali.settings import Rejected
+
+    choice = host.choice
+    assert host.lib.load(host.mat, t, choice).offer() == choice["explore"]
+    with pytest.raises(Rejected):
+        host.lib.load(host.mat, t, choice | {"explore": choice["explore"] | {"adds": 1}})
+    host.docs[0]["revision"] = 2
+    host.docs[0]["entries"][0]["inventory"]["stopBps"] = 30
+    with pytest.raises(Rejected):
+        host.lib.load(host.mat, t, choice)
+    ordinary = {k: v for k, v in choice.items() if k != "explore"}
+    assert host.lib.load(host.mat, t, ordinary).offer() is None
+    host.lib.select(host.lib.snapshot(), None, rollback=True)
+    with pytest.raises(Rejected):
+        host.lib.load(host.mat, t, ordinary)
+
+
+@pytest.mark.postgres
+def test_partial_entry_never_topped_up(host, venues):
+    venues.partial = True
+    book = host.tick(0)
+    assert book and all(x["partialEntry"] for x in book.values())
+    venues.partial = False
+    count = len(venues.posts)
+    assert host.tick(1, vol=10000)
+    assert len(venues.posts) == count
+
+
+@pytest.mark.postgres
+def test_added_stops_and_persistence(host, venues, pg_db, clock):
+    from autosali.demo_session_journal import Journal
+
+    assert host.tick(0, -1)
+    book = host.tick(1, -1, vol=10000)
+    assert book and all(x["adds"] == 1 for x in book.values())
+    host.session._journal.release()
+    j = host.session._journal = Journal(pg_db[0], "inventory-test", fixture=True)
+    assert j.acquire()["book"] == book
+    name = next(iter(book))
+    acc = portfolio.scoped(host.account(), name)
+    held = book[name]["holding"]
+    assert acc.covered(held, clock[0])
+    acc.stops.pop()
+    assert not acc.covered(held, clock[0])
+    venues.protection.pop(name)
+    host.session._portfolio_leg(name, portfolio.scoped(host.account(), name), None, [])
+    host.settle()
+    assert name not in venues.positions and venues.posts[-1][1]["reduceOnly"]
+    assert len(venues.positions) == len(book) - 1
+
+
+def test_friction_and_room():
+    from autosali.strategies.inventory import Opportunity, allocate
+
+    choices = [
+        Opportunity(s, h, D(100), D(f), D(-1), D(1), D(1), D(r))
+        for s, h, f, r in [("X", False, 3, 100), ("Y", False, 2, 100), ("Z", True, 10, 5)]
+    ]
+    assert allocate(choices, D(20), 1) == {"Z": 5, "Y": 15}
+    assert allocate(choices, D(0), 3) == {}
+
+
+@pytest.mark.postgres
+def test_minimum_and_maintain(host, venues):
+    from dataclasses import replace
+
+    from autosali.flow_inventory import evaluate
+
+    book = host.tick(0, vol=100)
+    assert book and all(abs(D(leg["holding"]["net"])) == 1 for leg in book.values())
+    assert host.tick(1, vol=10000, review_only=True)
+    account = host.account()
+    orders = host.run.orders
+    current = host.session._state["book"]
+    for key, pos in account.positions.items():
+        account.positions[key] = replace(
+            pos, margin=account.balance.equity * D(".8") / len(current)
+        )
+    orders.sent = {}
+    orders.attempts = set()
+    orders.frozen_plan = None
+    from collections import Counter
+
+    market = orders._market(
+        host.session, account, host.run.market.published, host.run.market.additional_bps
+    )
+    evaluate(
+        orders,
+        account,
+        current,
+        market,
+        host.run.market.additional_bps,
+        t + STEP,
+        dict.fromkeys(book, 1),
+        Counter(),
+    )
+    assert orders.caps == {}
+    orders.frozen_plan = None
+    evaluate(
+        orders,
+        host.account(),
+        current,
+        market,
+        host.run.market.additional_bps,
+        t + STEP,
+        dict.fromkeys(book, 1),
+        Counter(),
+    )
+    assert set(orders.caps) == set(book)
+
+
+@pytest.mark.postgres
+def test_rejected_add_restores_budget(host, venues):
+    book = host.tick(0)
+    assert book
+    prior = {s: (leg["reserve"], leg["lastIncrease"]) for s, leg in book.items()}
+    venues.reject_add = True
+    result = host.tick(1, vol=10000)
+    assert set(result) == set(book)
+    assert all(
+        x["report"] == "rejected" and not x["adds"] and not x["pending"] for x in result.values()
+    )
+    assert prior == {s: (leg["reserve"], leg["lastIncrease"]) for s, leg in result.items()}
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize("host", [12], indirect=True)
+def test_inventory_renews_only_with_new_evidence(host, venues):
+    book = host.tick(0)
+    assert book
+    original = {s: leg["holding"]["clOrdId"] for s, leg in book.items()}
+    for n in range(1, 12):
+        book = host.tick(n, review_only=True)
+        assert {s: leg["holding"]["clOrdId"] for s, leg in book.items()} == original
+        assert all(
+            leg["extensions"] == n
+            and leg["lastTarget"] == t + (n - 12) * STEP
+            and leg["holding"]["exitAt"] == leg["lastTarget"] + STEP
+            for leg in book.values()
+        )
+    assert len(venues.posts) == len(book)
+    assert host.tick(12, -1, review_only=True)
+    assert not host.tick(13, -1, review_only=True)
+    assert not venues.positions and all(x[1]["reduceOnly"] for x in venues.posts[len(original) :])
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize("fault", ["stale", "blocked", "stop", "legacy"])
+def test_tenth_review_is_not_automatic(host, venues, clock, monkeypatch, fault):
+    book = host.tick(0)
+    assert book
+    for leg in book.values():
+        leg["extensions"] = 9
+    clock[0] = t + STEP
+    host.run.api.verify()
+    host.run._progress = {"issuedMs": clock[0]}
+    if fault == "legacy":
+        monkeypatch.setattr(host.run, "exploration", None)
+    if fault == "stop":
+        for pos in venues.positions.values():
+            pos["markPx"] = "99.4"
+        assert not host.tick(1, review_only=True)
+    else:
+        monkeypatch.setattr(host.run.orders, "step", lambda *args, **kw: ())
+        host.run.review_due(host.session, host.account(), set(book), blocked=fault == "blocked")
+        host.settle()
+    assert not venues.positions
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize("host", [6], indirect=True)
+def test_inventory_four_adds_only(host, venues):
+    book = host.tick(0, vol=100)
+    assert book
+    for n in range(1, 5):
+        book = host.tick(n, vol=10000)
+        assert book and all(x["adds"] == n for x in book.values())
+    count = len(venues.posts)
+    book = host.tick(5, vol=10000)
+    assert book and all(len(x["holding"]["parts"]) == 5 for x in book.values())
+    assert len(venues.posts) == count
+
+
+@pytest.mark.postgres
+def test_inventory_cost_ceiling_blocks_entries_and_adds(host, venues):
+    fees = host.run.market.additional_bps
+    host.run.market.additional_bps = dict.fromkeys(fees, D(65))
+    assert not host.tick(0) and not venues.posts
+    host.run.market.additional_bps = fees
+    assert host.tick(1, vol=100)
+    count = len(venues.posts)
+    host.run.market.additional_bps = dict.fromkeys(fees, D(65))
+    book = host.tick(2, vol=10000)
+    assert book and all(x["adds"] == 0 for x in book.values())
+    assert len(venues.posts) == count
