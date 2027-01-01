@@ -149,7 +149,7 @@ def _store(origin, material, files, write):
                 if not folder.exists():
                     raise
     _private(folder)
-    require({p.name for p in folder.iterdir()} == files.keys(), "配对模型文件不完整")
+    require({p.name for p in folder.iterdir()} == files.keys(), "ProvMO 文件不完整")
     for name, raw in files.items():
         trusted(read(folder / name, len(raw)), sha(raw))
     return True
@@ -158,9 +158,9 @@ def _store(origin, material, files, write):
 def installed(*, version, manifest):
     """会话准备时重新核实正式清单、撤销和配套策略，离线缓存本身不构成授权。"""
     origin = flow_source.source(version)
-    require(sha(origin.manifest) == manifest, "配对版本已变化")
+    require(sha(origin.manifest) == manifest, "模型版本已变化")
     materials, present = _materials(origin, False)
-    require(present, "请先安装配对模型与算子")
+    require(present, "请先安装 ProvMO 和运行组件")
     return materials
 
 

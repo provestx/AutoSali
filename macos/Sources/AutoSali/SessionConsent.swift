@@ -2,6 +2,12 @@
   import AutoSaliCore
   import SwiftUI
 
+  extension PairPlan {
+    var sessionLabel: String {
+      version == FlowCheck.displayedVersion ? FlowCheck.displayedName + " · " + strategy : "原会话策略"
+    }
+  }
+
   /// 确认内容来自同一次预览。滚动、计时和后台刷新均不重建授权。
   @MainActor struct SessionConsent: View {
     @EnvironmentObject var model: ConsoleModel
@@ -43,19 +49,19 @@
         }
         if let pair = proposal.pair {
           let observation = proposal.newPair ? PairPlan.warmup : (proposal.originalPairHistory
-            ? "沿用原场已确认的公开历史辅助预热，历史复算与实收分别记录。"
-            : "沿用原场设置，只计实际收到的成熟观测。")
+            ? "继续使用历史行情和实时数据，分别记录。"
+            : "继续只使用实时收到并验证的数据。")
           let sections = [
             ("本次授权", "仅限本人 OKX 官方模拟专户和虚拟资金。确认后允许后台连续评估并提交模拟委托。"),
-            ("版本与策略", "ProvMO " + pair.version + " · " + pair.strategy + "。本场固定配对清单和席位。清单 SHA-256 " + pair.manifest),
-            ("席位与预算", "全池动态配对，最多 \(pair.seats) 席。" + pair.budget + "逐仓净仓，不加仓，可保持空仓。"),
-            ("预热与复评", observation + "每 900 秒复评。仅当前信号和风险核验均合格时才可能提交模拟委托。"),
-            ("费用与风险", "预计收益须覆盖手续费、滑点和资金费。多腿可能不同步成交，配对无法消除风险。其他币种外推未经验证，扣费后可能亏损。"),
-            ("保护与退出", "各腿按签名策略独立止盈止损。暂停、关机或断网可中断本机保护，请核对专户余仓、挂单和有效保护。收尾只减仓，不重复提交未知委托。"),
+            ("版本与策略", pair.sessionLabel + "。本次会话使用固定的模型、策略和席位。清单 SHA-256 " + pair.manifest),
+            ("席位与预算", "从合格合约中选择多仓和空仓，最多 \(pair.seats) 席。" + pair.budget + "逐仓净仓，不加仓，可保持空仓。"),
+            ("行情与评估", observation + "每 15 分钟评估一次。只有信号和风险检查均通过时才可能提交模拟委托。"),
+            ("费用与风险", "预计收益须覆盖手续费、滑点和资金费。多空仓位可能无法同时成交。其他币种的预测效果尚未验证，扣费后可能亏损。"),
+            ("保护与退出", "每个仓位独立止盈止损。暂停、关机或断网可中断本机保护，请核对专户余仓、挂单和有效保护。收尾只减仓，不重复提交未知委托。"),
           ]
           let resume = !proposal.newPair
-          return Summary(title: resume ? "继续原场配对模拟？" : "启动 900 秒配对模拟？",
-            detail: "", button: resume ? "确认继续配对模拟" : "确认启动配对模拟", sections: sections)
+          return Summary(title: resume ? "继续原会话？" : "启动 ProvMO 模拟交易？",
+            detail: "", button: resume ? "确认继续模拟交易" : "确认启动模拟交易", sections: sections)
         }
         if let digest = proposal.fifteenDigest {
           let full = proposal.notionalPercent == DemoSessionStatus.fullBudgetChoice

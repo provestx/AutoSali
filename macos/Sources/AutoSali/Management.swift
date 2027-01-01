@@ -261,7 +261,7 @@
     }
     @StateObject private var filter = LogFilter()
     var body: some View {
-      Heading(title: "运行日志", detail: "本机审计与离线脚本分开显示，时间线不会作为模拟盘交易回报。")
+      Heading(title: "运行日志", detail: "查看本机操作和告警。成交记录请看「委托与成交」。")
       OperationsExport()
       if let s = model.snapshot {
         if !s.alerts.isEmpty { Panel("待核实告警") { MessageList(items: s.alerts) } }
@@ -276,9 +276,6 @@
                 filter.query.isEmpty || $0.detail.localizedCaseInsensitiveContains(filter.query)
               }, emptyText: filter.query.isEmpty ? "暂无记录" : "没有匹配的事件")
           }
-        }
-        Panel("离线故障回放", "构造多仓 · 时间从开仓意图开始，平仓以实仓核对为准。") {
-          MessageList(items: s.timeline, relative: true)
         }
       }
     }

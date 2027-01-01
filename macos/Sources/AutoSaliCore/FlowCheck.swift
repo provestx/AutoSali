@@ -2,6 +2,10 @@ import Foundation
 
 /// 只报告签名原件、配套策略和本机算子。没有选择、启动或交易能力。
 public struct FlowCheck: Decodable, Sendable, Equatable {
+  // 只限定新会话的展示范围，安装仍须通过签名和清单校验。
+  public static let displayedVersion = "0.2.2"
+  public static let displayedName = "ProvMO " + displayedVersion
+
   public let version, commit, strategy, manifest: String
   public let operators: Bool
 
@@ -25,13 +29,13 @@ public struct FlowCheck: Decodable, Sendable, Equatable {
     case "flowTLS": return "无法核实 GitHub 安全连接，请检查系统时间与证书。"
     case "flowNetwork": return "无法读取 GitHub，请检查网络后重新核验。"
     case "flowUnavailable": return "请从原入口打开本机管理窗口并重新核验。"
-    case "flowBusy": return "配对核验或安装正在进行，请稍后重试。"
-    case "flowTimeout": return "等待配对操作超过 120 秒，请重新核验本机状态。"
+    case "flowBusy": return "正在检查或安装模型，请稍后再试。"
+    case "flowTimeout": return "操作超时，请重新检查。"
     case "flowChanged": return "候选版本或确认状态已变化，请重新核验。"
     case "flowRevoked": return "该版本或原件已撤销，请等待新的签名版本。"
-    case "flowSource": return "未核实 ProvMO 签名主线和配对清单，请检查正式发布状态。"
-    case "flowContent": return "配对原件或本机策略核验未通过，请核对完整性和兼容性。"
-    case "flowOperators": return "本机算子校验失败，请核对安装目录与文件完整性。"
+    case "flowSource": return "无法验证 ProvMO 的签名和文件清单。"
+    case "flowContent": return "模型或策略验证失败，请检查安装文件。"
+    case "flowOperators": return "运行组件验证失败，请检查安装文件。"
     default: return "未能核实结果，请检查本机后台版本和目录权限后重新核验。"
     }
   }

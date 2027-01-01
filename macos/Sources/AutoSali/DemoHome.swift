@@ -17,7 +17,7 @@
         if account.projectionVersion == 2 || account.reconciliationIssue != nil {
           accounting
         }
-        if status.horizonSeconds == 900 {
+        if status.pairVersion == FlowCheck.displayedVersion {
           FifteenScanSummary(status: status)
         }
         DemoEquity(status: status).equatable().id(status.sessionId)
@@ -27,59 +27,6 @@
           } else {
             DemoHoldings(status: status, account: account)
           }
-          if status.horizonSeconds != 900 {
-          ViewThatFits(in: .horizontal) {
-            HStack(alignment: .top, spacing: 14) {
-              ScanSummary(status: status).frame(minWidth: 350, idealWidth: 390, maxWidth: 480)
-              CandidatePanel(status: status).frame(minWidth: 445)
-            }.frame(minWidth: 835, idealWidth: 835, maxWidth: .infinity)
-            VStack(spacing: 12) {
-              ScanSummary(status: status)
-              CandidatePanel(status: status)
-            }
-          }
-          }
-        } else if status.startedAt != nil {
-          Panel("研究信号") {
-            if status.experiment == true, status.matchesExperiment, status.state == .running {
-              Text("北京时间 · 每 3 分钟评估 · ProvMO 0.1 预测 24 小时")
-              if let point = status.assessment {
-                Text(
-                  "本轮 " + DemoSessionStatus.beijingTime(point.assessedAt)
-                    + "   ·   下次 " + DemoSessionStatus.beijingTime(point.nextAt))
-                if let price = point.markPx { Text("BTC 标记价格 " + price + " USDT") }
-                if let signal = point.signal, let stamp = point.generatedAt,
-                  let t = point.targetStart, let end = point.targetEnd
-                {
-                  Text(signal).fontWeight(.semibold).foregroundStyle(.primary)
-                  Text(
-                    (point.reused == true ? "沿用预测 " : "模型生成 ")
-                      + DemoSessionStatus.beijingTime(stamp) + " · 25 根已确认小时线")
-                  Text(
-                    "目标 " + DemoSessionStatus.beijingTime(t) + " 至 "
-                      + DemoSessionStatus.beijingTime(end))
-                }
-                Text(point.explanation).fixedSize(horizontal: false, vertical: true)
-              } else {
-                Text("正在核对标记价格和最近完整小时线…")
-              }
-              if let at = status.nextTargetAt {
-                Text("日频委托复核起点 " + DemoSessionStatus.beijingTime(at))
-              }
-            } else if let at = status.modelAt, let probability = status.probability,
-              let p = Decimal(string: probability, locale: Locale(identifier: "en_US_POSIX"))
-            {
-              let percent = NSDecimalNumber(decimal: p * 100).stringValue
-              Text(
-                (status.experiment == true ? "最近前瞻预测 " : "最近历史复算 ")
-                  + DemoSessionStatus.eventTime(at) + "   ·   24 小时上涨概率 " + percent + "%")
-              if let direction = status.signalDirection {
-                Text("本次信号 · " + direction + "   ·   实际委托和成交请核对模拟盘回执")
-              }
-            } else {
-              Text(status.experiment == true ? "本次实验尚无前瞻预测" : "模型尚未产出预测 · 仅记录专户状态")
-            }
-          }.font(.callout.monospacedDigit()).foregroundStyle(.secondary)
         }
       }.transaction { transaction in
         transaction.disablesAnimations = true
@@ -192,15 +139,6 @@
         } else if book.items.count == book.limit && status.state == .running {
           Label("本场 \(book.limit) 席已满 · 继续逐币管理，空出席位后再评估新仓", systemImage: "checkmark.circle")
         }
-        if status.horizonSeconds != 900 && status.rolling {
-          if status.reviewSha256 == DemoSessionStatus.dynamicReview {
-            Text("动态换仓 · 每 180 秒复评 · 空席可补新币 · 同币等新信号并核算成本").font(.callout)
-          } else if status.reviewSha256 == DemoSessionStatus.trialReview {
-            Text("探索试仓 · 每 180 秒复评 · 本场同币平仓冷却六分钟 · 最多十窗").font(.callout)
-          } else {
-            Text(status.reviewSha256 == DemoSessionStatus.reviewContract ? "严格成本筛选 · 每 180 秒复评 · 转弱最多缓冲两轮 · 总计最多十窗" : "每 180 秒复评 · 同向合格续持 · 最多十窗").font(.callout)
-          }
-        }
         if book.items.isEmpty && foreign.isEmpty {
           Label(account.positions == nil ? "持仓明细待核实" : "当前空仓", systemImage: "tray")
             .font(.headline)
@@ -239,7 +177,7 @@
             if legs.isEmpty && status.horizonSeconds == 900 { limits }
             if let plan = status.frozenPair {
               Text(plan.budget)
-              Text("每 900 秒按原组复评。费用、滑点和资金费须覆盖。")
+              Text("每 15 分钟重新评估，预计收益须覆盖手续费、滑点和资金费。")
               if let terms = status.intentPolicy?.rule.exitSummary { Text(terms) }
             } else {
               if status.horizonSeconds == 900, let note = status.fifteenReview?.summary { Text(note) }
@@ -395,304 +333,61 @@
   @MainActor struct FifteenScanSummary: View {
     let status: DemoSessionStatus
 
-    private var outcome: DemoSessionStatus.FifteenOutcome? { status.fifteenOutcome }
-    private var eligible: Int { status.fifteenEligible ?? 0 }
-    private var warm: Int { status.fifteenWarm ?? status.fifteenReady ?? 0 }
-    private var ready: Int { status.fifteenReady ?? 0 }
-    private var headline: String { status.fifteenHeadline }
-
-    @ViewBuilder private var coverage: some View {
-      if let target = status.fifteenTarget {
-        Text("本格目标 " + DemoSessionStatus.eventTime(target)).fontWeight(.medium)
-      }
-      if let pair = status.frozenPair {
-        Text("ProvMO " + pair.version + " · " + pair.strategy + " · 最多 \(pair.seats) 席")
-        let live = status.pairMature.map { "\($0) 格" } ?? "待核实"
-        let history = status.pairHistorical == true
-          ? status.pairHistory.map { "\($0) 格" } ?? "待核实" : "未启用"
-        Text("实收成熟观测 \(live) · 公开历史复算 \(history)")
-          .font(.callout.monospacedDigit())
-        if let n = status.pairWarmCount, status.state == .running {
-          ProgressView(value: Double(n), total: 96).tint(Style.teal)
-            .accessibilityLabel("预热合计 \(n) / 96")
-          if status.pairHistorical == true {
-            Text("历史复算仅用于预热。新增委托仍需当前信号、账户和风险核验通过。")
-              .font(.callout).foregroundStyle(.secondary)
-          }
-        }
-      } else if status.fifteenPreview != true {
-        Text("清单 \(status.fifteenScanned ?? 0) · 候选 \(eligible) · 历史已齐 \(warm) · 就绪 \(ready) · 未核实 \(status.fifteenFailed ?? 0) · 下轮续读 \(status.fifteenDeferred ?? 0)")
-        if let ms = status.fifteenBudgetMs, let pages = status.fifteenPagesRemaining {
-          Text("快照距冻结 \(ms) ms · 待补 \(pages) 页 · 缓存命中 \(status.fifteenCacheHits ?? 0) · 下载 \(status.fifteenFetched ?? 0) · 重取 \(status.fifteenRefetched ?? 0) · 失效 \(status.fifteenCacheInvalid ?? 0)")
-            .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-        }
-      }
-    }
     var body: some View {
-      Panel(status.pairVersion == nil ? "15 分钟模拟" : "900 秒配对模拟") {
-        if status.hasPosition == true || status.pending == true || !status.urgentSymbols.isEmpty {
-          Label("原仓及在途占席 · 保护与回执请在「持仓与收尾」逐币核对", systemImage: "shield")
-            .foregroundStyle(status.urgentSymbols.isEmpty ? Style.amber : Style.loss)
-        }
+      Panel("行情与评估", FlowCheck.displayedName + " · 每 15 分钟评估一次") {
         ViewThatFits(in: .horizontal) {
-          HStack(spacing: 16) { title.fixedSize(); Spacer(); countdown.fixedSize() }
+          HStack { title; Spacer(); countdown.fixedSize() }
           VStack(alignment: .leading, spacing: 8) { title; countdown }
         }
-        coverage
-        if status.warmingFifteen == true && eligible > 0 {
+        if let count = status.pairWarmCount {
+          ProgressView(value: Double(count), total: 96).tint(Style.teal)
+            .accessibilityLabel("行情准备 \(count) / 96")
           HStack {
-            Text(warm == eligible ? "等待末段收盘" : "历史预热")
-            ProgressView(value: Double(warm), total: Double(eligible)).tint(Style.teal)
-            Text("\(warm) / \(eligible)").monospacedDigit()
-          }.font(.callout)
-        }
-        if let text = status.experimentMessage,
-          text != outcome?.missingForecast, text != outcome?.registrationWarning,
-          text != "标记价格偏离预测基准超过二十基点。", text != "标记价格偏离超限，尚未提交，稍后重新核价。",
-          (eligible == 0 && status.warmingFifteen != true) || !text.hasPrefix("已扫描市场") {
-          Text(text).fixedSize(horizontal: false, vertical: true).font(.callout).foregroundStyle(.secondary)
-        }
-        if let result = outcome {
-          Divider()
-          FifteenAssessment(result: result, currentTarget: status.fifteenTarget, queue: status.fifteenQueue)
-            .id(result.target)
-        }
-        DisclosureGroup("行情、策略与预测详情") {
-          VStack(alignment: .leading, spacing: 8) {
-            if let plan = status.intentPolicy { Text(plan.allocation + " · " + plan.fingerprint) }
-            if let at = status.fifteenScannedAt {
-              Text("清单 " + DemoSessionStatus.beijingTime(at) + " · 扫描 \(status.fifteenScanned ?? 0) · 候选 \(eligible)")
-              Text("已读取 \(status.fifteenLoaded ?? 0) · 缓存 \(status.fifteenReused ?? 0) · 历史已齐 \(warm) · 下轮续读 \(status.fifteenDeferred ?? 0)")
-              Text("当前清单 · 输入就绪 \(ready) · 尚未核实 \(status.fifteenFailed ?? 0)")
+            if let live = status.pairMature { Text("实时数据 \(live) 个周期") }
+            if status.pairHistorical == true, let history = status.pairHistory {
+              Text("历史数据 \(history) 个周期")
             }
-            Text("预测基于匿名公开行情，成交以官方模拟盘回执为准。区间和方向命中不代表扣费后盈利，多币外推可能同向出错。")
-            if let count = status.fifteenDueCount { Text("待到期或补核标签 \(count) 个 · 缺失不能按零收益计") }
-            recent
-          }.font(.callout.monospacedDigit()).padding(.top, 6)
+            Spacer()
+            if let ready = status.pairReady, let total = status.pairPool, total > 0 {
+              Text("已读取 \(ready) / \(total) 个合约")
+            }
+          }.font(.callout.monospacedDigit()).foregroundStyle(.secondary)
+        }
+        if status.pairHistorical == true, let total = status.pairHistoryPool, total > 0 {
+          VStack(alignment: .leading, spacing: 5) {
+            if let bars = status.pairHistoryReady, let fees = status.pairFeesReady {
+              Text("历史行情 \(bars) / \(total) 个合约   ·   结算记录 \(fees) / \(total)")
+            }
+            if let cached = status.pairCachedMinutes, cached > 0 {
+              Label("已复用 \(cached) 条分钟线", systemImage: "checkmark.circle")
+                .foregroundStyle(Style.teal)
+            }
+          }.font(.callout.monospacedDigit())
+        }
+        if let tail = status.pairTailReady, let total = status.pairPool, total > 0 {
+          Text("最新收盘数据 \(tail) / \(total) 个合约").font(.callout.monospacedDigit())
+        }
+        if status.pairValuation == false && status.pairWarmCount == 96 {
+          Text("正在核对连续行情，暂不开仓。").foregroundStyle(Style.amber)
+        }
+        if let message = status.experimentMessage {
+          Text(message).fixedSize(horizontal: false, vertical: true)
+        }
+        if status.hasPosition == true || status.pending == true || !status.urgentSymbols.isEmpty {
+          Label("已有持仓或待确认的委托，请查看「持仓与收尾」。", systemImage: "shield")
+            .foregroundStyle(status.urgentSymbols.isEmpty ? Style.amber : Style.loss)
         }
       }.accessibilityIdentifier("demo.fifteen.scan")
     }
 
     private var title: some View {
-      Label(headline, systemImage: status.hasPosition == true ? "shield" : "waveform.path.ecg")
-        .font(.title3.weight(.semibold)).foregroundStyle(Style.ink)
+      Text(status.fifteenHeadline).font(.title3.weight(.semibold)).foregroundStyle(Style.ink)
     }
+
     @ViewBuilder private var countdown: some View {
-      if status.state == .running, let next = (status.pairVersion == nil ? status.nextFifteenAt : status.nextTargetAt) {
+      if status.state == .running, let next = status.nextTargetAt {
         ScanCountdown(next: next, offset: status.serverOffsetMs ?? 0)
       }
-    }
-
-    @ViewBuilder private var recent: some View {
-      if let point = status.fifteenPoint {
-        Divider()
-        Text("最近预测 · " + point.instId + (point.mode == "extrapolated" ? " · 实验外推，未原生训练" : " · 原生")
-          + (point.costCovered ? " · 预测绝对值覆盖策略对照成本" : " · 未覆盖策略对照成本"))
-        let timing = DemoSessionStatus.beijingTime(point.targetStart) + (point.decisionUp ? " · 判涨" : " · 非涨")
-        let forecast = "上涨概率 " + DemoNumber.probability(point.probabilityUp) + " · 预测收益 " + DemoNumber.bps(point.expectedReturnBps)
-        Text(timing + " · " + forecast).help("预测原值 " + point.expectedReturnBps + " bp")
-        let quantiles = [point.q05Bps, point.q50Bps, point.q95Bps].map { DemoNumber.formatted($0, digits: 3) }
-        Text("5% / 50% / 95% 分位  " + quantiles.joined(separator: " / ") + " bp")
-        Text("区间来源 " + point.quantileSources.joined(separator: "、")).foregroundStyle(.secondary)
-      }
-      if let label = status.fifteenLabel {
-        let symbol = label.instId ?? "BTC-USDT-SWAP"
-        let time = DemoSessionStatus.beijingTime(label.targetStart)
-        let actual = DemoNumber.formatted(label.actualBps, digits: 3, signed: true)
-        Text(verbatim: "\(symbol) · \(time) · 已到期标的收益 \(actual) bp")
-      }
-    }
-  }
-
-  /// 只显示对应目标的冻结证据。新格的清单、回读进度和倒计时留在上方。
-  private struct FifteenAssessment: View {
-    let result: DemoSessionStatus.FifteenOutcome
-    let currentTarget: Int?
-    let queue: Int?
-
-    var body: some View {
-      VStack(alignment: .leading, spacing: 8) {
-        Text(result.heading(currentTarget: currentTarget)).font(.headline.monospacedDigit())
-        if let reason = result.missingForecast {
-          Label("有效预测 0 · " + reason, systemImage: "exclamationmark.triangle")
-            .foregroundStyle(Style.amber).fontWeight(.medium)
-            .accessibilityIdentifier("demo.fifteen.missed")
-          diagnostics
-        } else {
-          Text(result.registrationSummary).font(.callout.monospacedDigit())
-          if let warning = result.registrationWarning {
-            Label(warning, systemImage: "exclamationmark.triangle").foregroundStyle(Style.amber)
-              .accessibilityIdentifier("demo.fifteen.registrationIssue")
-          }
-          if result.late == true {
-            Label("该目标已错过落账截止，禁止新增。", systemImage: "clock").foregroundStyle(Style.amber)
-          }
-          if result.registered != 0 && result.late != true { screening }
-          DisclosureGroup("展开本次采集与签发诊断") { diagnostics }
-            .accessibilityIdentifier("demo.fifteen.diagnostics")
-        }
-      }.fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
-    }
-
-    private var diagnostics: some View {
-      VStack(alignment: .leading, spacing: 4) {
-        ForEach(result.diagnostics, id: \.self) { line in Text(line) }
-        Text("预测使用冻结行情。登记意图还须有合格报价，成交以模拟盘回执为准。")
-          .foregroundStyle(.secondary)
-      }.frame(maxWidth: .infinity, alignment: .leading).font(.callout.monospacedDigit())
-    }
-
-    @ViewBuilder private var screening: some View {
-      LazyVGrid(columns: [GridItem(.adaptive(minimum: 117), spacing: 8)], spacing: 8) {
-        count("信号未达标", result.signal, Style.ink)
-        count("尾部风险筛除", result.tail, Style.amber)
-        if result.unverified > 0 { count("未核实", result.unverified, Style.amber) }
-        if result.other > 0 { count("原仓复评", result.other, Style.violet) }
-        count("开仓候选", result.entered, Style.teal)
-        count("价格超限", result.price, result.price == 0 ? Style.ink : Style.amber)
-      }
-      if let longs = result.longCount, let shorts = result.shortCount {
-        Text("意图多 / 空 \(longs) / \(shorts) · 其中外推 \(result.longTransfer ?? 0) / \(result.shortTransfer ?? 0) · 等待空席 \(result.standby ?? 0)")
-          .font(.callout.monospacedDigit())
-        if let covered = result.coveredSignals {
-          Text("按策略判向，预测均值覆盖对照成本 \(covered) 个。相同方向的外推币可能共同亏损。仅在空席核清后补位。")
-            .font(.caption).foregroundStyle(.secondary)
-        }
-      }
-      if result.price > 0 {
-        let rechecking = result.target == currentTarget && (result.rechecking ?? 0) > 0 && (queue ?? 0) > 0
-        let detail = rechecking ? "该目标仍在重新核价。" : ""
-        Label("\(result.price) 个合约标记价偏离预测基准超过 0.2%，未提交。\(detail)",
-          systemImage: "shield.lefthalf.filled").font(.callout).foregroundStyle(Style.amber)
-      }
-    }
-
-    private func count(_ name: String, _ value: Int, _ tint: Color) -> some View {
-      VStack(alignment: .leading, spacing: 5) {
-        Text(name).font(.callout).foregroundStyle(.secondary)
-        Text(String(value)).font(.title2.bold().monospacedDigit()).foregroundStyle(tint)
-      }.frame(maxWidth: .infinity, alignment: .leading)
-        .padding(12).background(Style.inset, in: RoundedRectangle(cornerRadius: 10))
-        .accessibilityElement(children: .combine)
-    }
-  }
-
-  @MainActor struct ScanSummary: View {
-    let status: DemoSessionStatus
-    var body: some View {
-      Panel("市场扫描") {
-        if let next = status.nextThreeAt, status.state == .running {
-          ScanCountdown(next: next, offset: status.serverOffsetMs ?? 0).equatable()
-        }
-        if let scan = status.threeScan {
-          scanCounts(scan)
-          scanDetails(scan)
-        } else {
-          Text(status.state == .running ? "等待当前市场清单与行情" : "尚无扫描记录")
-        }
-      }.accessibilityIdentifier("demo.scan")
-    }
-
-    private func scanCounts(_ scan: DemoSessionStatus.MarketScan) -> some View {
-      let pending = scan.scanDone == nil ? "待扫" : "未覆盖"
-      let gapColor: Color = scan.gaps > 0 ? Style.amber : .primary
-      return HStack(spacing: 22) {
-        number("覆盖", "\(scan.scanVisited)/\(scan.scanEligible)", .primary)
-        number("有效", String(scan.scanPredicted), Style.teal)
-        number("缺数", String(scan.gaps), gapColor)
-        number(pending, String(scan.scanRemaining), .primary)
-      }
-    }
-
-    @ViewBuilder private func scanDetails(_ scan: DemoSessionStatus.MarketScan) -> some View {
-      if scan.scanEligible > 0 {
-        ProgressView(value: Double(scan.scanVisited), total: Double(scan.scanEligible))
-          .accessibilityLabel("本轮扫描进度").tint(Style.teal)
-      }
-      if let n = scan.scanPublicExcluded, n > 0 {
-        DisclosureGroup("公开合约筛除 · \(n) 币") {
-          ForEach(status.publicDetails, id: \.self) { line in
-            Text(line).font(.caption).textSelection(.enabled)
-          }
-        }
-      }
-      Text(scan.gapSummary ?? "暂无缺数分类").fontWeight(.medium).monospacedDigit()
-      Text(scanPeriod(scan)).font(.callout.monospacedDigit()).foregroundStyle(.secondary)
-    }
-
-    private func scanPeriod(_ scan: DemoSessionStatus.MarketScan) -> String {
-      let start = DemoSessionStatus.beijingTime(scan.scanAt)
-      if let end = scan.scanDone {
-        let finish = DemoSessionStatus.beijingTime(end).suffix(8)
-        return "本轮 \(start) 至 \(finish)"
-      }
-      let state = status.state == .running ? "扫描中" : "已中断"
-      return "本轮 \(start) · \(state)"
-    }
-
-    private func number(_ name: String, _ value: String, _ color: Color) -> some View {
-      VStack(alignment: .leading, spacing: 3) {
-        Text(name).font(.callout).foregroundStyle(.secondary)
-        Text(value).font(.title2.bold().monospacedDigit()).foregroundStyle(color)
-      }.accessibilityElement(children: .combine)
-    }
-  }
-
-  @MainActor private struct CandidatePanel: View {
-    @EnvironmentObject var model: ConsoleModel
-    let status: DemoSessionStatus
-    var body: some View {
-      Panel("主要候选", status.strategy?.rule.thresholds ?? "多 ≥ 55%   ·   空 ≤ 45%   ·   预期收益须同向") {
-        if let points = status.threePoints, !points.isEmpty {
-          Grid(alignment: .leading, horizontalSpacing: 13, verticalSpacing: 8) {
-            GridRow {
-              Text("合约")
-              Text("上涨概率")
-              Text("预期 bp")
-              Text("目标")
-              Text("依据 / 进度")
-            }.font(.caption.weight(.medium)).foregroundStyle(.secondary)
-            ForEach(points) { point in
-              GridRow {
-                VStack(alignment: .leading, spacing: 2) {
-                  Text(String(point.instId.dropLast(10))).bold()
-                  Text(point.modelDomain == "unverified_extrapolation" ? "外推未验" : "原域")
-                    .font(.caption).foregroundStyle(.secondary)
-                }.help(point.instId)
-                Text(point.probabilityUp.flatMap { Double($0) }.map(Style.percent) ?? "—")
-                Text(
-                  point.expectedReturnBps.flatMap { Double($0) }.map { String(format: "%+.3f", $0) }
-                    ?? "—")
-                Tag(name: point.targetName, tint: point.targetTint)
-                Text(point.shortReason).font(.callout).fixedSize(horizontal: false, vertical: true)
-                  .help(point.explanation ?? point.signal)
-              }
-            }
-          }.monospacedDigit()
-        } else {
-          Text("本轮尚无可展示的候选").foregroundStyle(.secondary)
-        }
-        Button("查看本轮筛选与落选原因") { model.page = .scanner }.buttonStyle(.link)
-      }.accessibilityIdentifier("demo.candidates")
-    }
-  }
-
-  extension DemoSessionStatus.ThreePoint {
-    var targetName: String {
-      switch side {
-      case "long": return "做多"
-      case "short": return "做空"
-      case "flat": return "空仓"
-      default: return "跳过"
-      }
-    }
-    var targetTint: Color {
-      side == "long" ? Style.teal : side == "short" ? Style.loss : .secondary
-    }
-    var shortReason: String {
-      if reused == true { return "已有预测，不重发" }
-      if let reason, explanation != nil { return reason }
-      return probabilityUp == nil ? "输入待核实" : "等待复核"
     }
   }
 

@@ -48,8 +48,9 @@ def test_clt_without_swiftui_macros():
     sources = ROOT / "macos/Sources/AutoSali"
     for path in sources.glob("*.swift"):
         assert "@State " not in path.read_text()
-    assert "text: $desk.sampleID" in (sources / "ProvMOPage.swift").read_text()
-    assert '@Published var sampleID = ""' in (sources / "UpdateCenter.swift").read_text()
+    page = (sources / "ProvMOPage.swift").read_text()
+    assert "UpdateControls(desk: desk, channel: .model)" in page
+    assert "desk.current" not in page and "ReplayView" not in page
 
 
 def test_finder_starts_only_verified_installed_release(tmp_path, monkeypatch):

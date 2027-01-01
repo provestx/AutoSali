@@ -425,6 +425,28 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
   public let pairVersion, pairManifest: String?
   public let pairMature, pairHistory, pairRequired: Int?
   public let pairHistorical: Bool?
+  public let pairPool, pairReady: Int?
+  public let pairHistoryPool, pairHistoryReady, pairFeesReady, pairCachedMinutes, pairTailReady: Int?
+  public let pairValuation: Bool?
+  public struct RegisteredSignal: Decodable, Equatable, Sendable, Identifiable {
+    public let instId, side, decisionId: String
+    public let targetStart: Int
+    public var id: String { decisionId }
+  }
+  private let pairSignals: [RegisteredSignal]?
+
+  // 只展示同一轮、方向相反的两份计划，缺失时不从历史预测或持仓推算。
+  public var registeredSignals: [RegisteredSignal] {
+    guard pairVersion == FlowCheck.displayedVersion, let rows = pairSignals, rows.count == 2,
+      rows[0].targetStart > 0, rows[0].targetStart == rows[1].targetStart,
+      rows[0].instId != rows[1].instId, rows[0].id != rows[1].id,
+      Set(rows.map(\.side)) == ["long", "short"],
+      rows.allSatisfy({
+        validHex($0.id, count: 32)
+          && $0.instId.range(of: #"\A[A-Z0-9]{1,32}-USDT-SWAP\z"#, options: .regularExpression) != nil
+      }) else { return [] }
+    return rows
+  }
 
   /// 旧场只计实际收到的成熟观测。已授权的历史模式缺少计数时不推断进度。
   public var pairWarmCount: Int? {
@@ -794,7 +816,7 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
       if reviewRequired != true { return "连接暂不可用 · 等待核实" }
     }
     if recoveryChecks != nil { return finishing == true ? "收尾中 · 正在只读复核" : "正在只读复核 · 暂缓提交" }
-    if horizonSeconds == 900 && state == .running { return verified ? "运行中 · 15 分钟模拟探索" : "15 分钟状态待核实" }
+    if horizonSeconds == 900 && state == .running { return verified ? "运行中 · 15 分钟模拟交易" : "15 分钟状态待核实" }
     if threeMinute == true && state == .running { return verified ? "运行中 · 3M 模拟探索" : "3M 状态待核实" }
     if experiment == true && state == .running {
       return matchesExperiment && verified ? "运行中 · 官方模拟实验" : "实验状态待核实"
@@ -1151,10 +1173,10 @@ public enum DemoSessionFault: Error, Sendable, Equatable {
     case .intentExpired: return "部署和策略的共同有效期未覆盖下一目标，请检查更新。原仓仍可收尾。"
     case .intentPeriod: return "策略未声明当前预测时效，请选择支持相应周期的策略。"
     case .intentSeats: return "席位超过已签名的策略或模型范围，请重新核对本场上限。"
-    case .pairMissing: return "请在更新中心安装并核验配对模型、策略和算子。"
-    case .pairUnavailable: return "配对版本、签名或撤销信息未通过核验，暂停新增。请在更新中心核对。"
+    case .pairMissing: return "请在更新中心安装并验证 ProvMO。"
+    case .pairUnavailable: return "无法验证模型，已暂停开仓。请在更新中心重新检查。"
     case .intentChanged: return "模型、策略或席位与确认不符。恢复原场须核对原摘要。"
-    case .threeModel: return "双周期预测未核实。请在更新中心重新核对 ProvMO 0.1，再验证连接。"
+    case .threeModel: return "无法验证原会话的模型，请检查本机安装。"
     case .model: return "模型尚未核实。请在 ProvMO 页面检查本机版本与完整性。"
     case .conflict: return "会话状态已变化。请刷新并核对现有会话、委托和持仓。"
     case .unknown: return "结果待核实。请刷新会话并在「模拟盘观察」核对委托和持仓，勿重复提交。"
@@ -1170,9 +1192,9 @@ public struct PairPlan: Sendable, Equatable {
     componentVersion(version) != nil && validHex(manifest, count: 64) && (2...5).contains(seats)
   }
   public var budget: String {
-    "每腿目标名义不超过权益 4%，总名义预算上限为权益的 \(seats * 5)%（\(seats) 席 × 5%）。"
+    "每个仓位的目标价值不超过账户权益的 4%，总预算不超过权益的 \(seats * 5)%（\(seats) 席 × 5%）。"
   }
-  public static let warmup = "本次确认将允许使用公开历史行情复算，与实收成熟观测合计预热 96 格。历史复算仅用于预热，不补发过去的委托。"
+  public static let warmup = "启动后会用公开历史行情和实时数据补足 96 个周期。历史信号不会触发委托。"
 }
 
 public enum DemoSessionRequest: Sendable {
@@ -1389,7 +1411,7 @@ public struct DemoSessionControls: Sendable {
     case experiment = "ProvMO 0.1 · 24 小时官方模拟实验"
     case three = "ProvMO 0.1 · 180 秒模拟探索"
     case fifteen = "ProvMO · 15 分钟模拟探索"
-    case pair = "ProvMO · 900 秒配对模拟"
+    case pair = "ProvMO · 15 分钟模拟交易"
 
     public var action: Action {
       switch self {

@@ -148,7 +148,7 @@ def verify(window, folder):
             sources += [
                 MAC / "Sources/AutoSali/Elements.swift",
                 MAC / "Sources/AutoSali/OperationsLog.swift",
-                MAC / "Sources/AutoSali/StrategyLibraryView.swift",
+                MAC / "Scripts/StrategyLibraryView.swift",
             ]
         subprocess.run(
             [

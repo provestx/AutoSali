@@ -38,10 +38,10 @@ def test_only_expected_payload_and_no_overwrite(source):
     (source / "Scripts" / ".env").write_bytes(b"local")
     (source / "Sources" / "report.json").write_bytes(b"local")
     assert build(source).returncode == 0
-    path = source.parent / "dist" / "AutoSali-Mac-0.6.13.zip"
+    path = source.parent / "dist" / "AutoSali-Mac-0.6.17.zip"
     original = path.read_bytes()
     with ZipFile(path) as files:
-        prefix = "AutoSali-Mac-0.6.13/"
+        prefix = "AutoSali-Mac-0.6.17/"
         assert files.testzip() is None
         logo = files.read(prefix + "Sources/AutoSaliCore/Resources/AutoSali.png")
         assert logo.startswith(b"\x89PNG") and logo[16:24] == (1600).to_bytes(4, "big") * 2
@@ -67,7 +67,7 @@ def test_no_account_in_review(source, change):
     review = source / "Sources" / "AutoSaliCore" / "Resources" / "review.json"
     review.write_text(json.dumps(json.loads(review.read_text()) | change))
     assert build(source).returncode != 0
-    assert not (source.parent / "dist" / "AutoSali-Mac-0.6.13.zip").exists()
+    assert not (source.parent / "dist" / "AutoSali-Mac-0.6.17.zip").exists()
 
 
 def test_no_links_to_external_swift_files(source):
@@ -75,15 +75,19 @@ def test_no_links_to_external_swift_files(source):
     example.write_text("outside")
     (source / "Scripts" / "link.swift").symlink_to(example)
     assert build(source).returncode != 0
-    assert not (source.parent / "dist" / "AutoSali-Mac-0.6.13.zip").exists()
+    assert not (source.parent / "dist" / "AutoSali-Mac-0.6.17.zip").exists()
 
 
-def test_unified_install_works_without_swiftui_state_macro(source):
+def test_model_selection_works_without_swiftui_state_macro(source):
     # 仅装 CLT 的 Swift 6.4 / SDK 27 可能不包含 SwiftUIMacros.StateMacro。
     page = (source / "Sources/AutoSali/DemoSessionPage.swift").read_text()
     assert not re.search(r"@State\b", page)
     assert "@ObservedObject var desk: ReleaseDesk" in page
-    assert 'op: "installUnified"' in page
+    assert 'op: "installUnified"' not in page
+    assert 'accessibilityIdentifier("demo.pair.select")' in page
+    assert "demo.horizon" not in page and "FlowCheck.displayedName" in page
+    assert "guard hasSession, let status else { return .pair }" in page
+    assert "model.demo.mode == sessionMode" in page
     assert "NSOpenPanel" not in page and "3M 研究包" not in page
     consent = (source / "Sources/AutoSali/SessionConsent.swift").read_text()
     assert "resumeExits" in page and "exitsOnly" in consent
@@ -126,7 +130,7 @@ def test_home_dashboard_bound_to_verified_account(source):
         "status.recentOrder",
     ):
         assert home.index(item) > details
-    for name in ("portfolio", "scan", "candidates"):
+    for name in ("portfolio", "fifteen.scan"):
         assert f"demo.{name}" in home
 
 
@@ -134,18 +138,30 @@ def test_strategy_center_and_brand_are_accessible_before_configuration(source):
     app = source / "Sources" / "AutoSali"
     console = (app / "Console.swift").read_text()
     page = (app / "DemoSessionPage.swift").read_text()
-    center = (app / "StrategyLibraryView.swift").read_text()
-    assert "AutoSaliLogo(" in console and "Powered by ProvMO 0.x" in console
-    assert page.index("StrategyButton(desk: library)") < page.index("if canChooseMode")
-    assert 'accessibilityIdentifier("strategy.center")' in center
-    assert '.keyboardShortcut("s", modifiers: [.command, .shift])' in center
-    assert (
-        "accessibilityReduceMotion" in center and "state.options(version: desk.version)" in center
-    )
-    assert "ForEach(state.versions" in center and "state.unsupported" in center
+    center = (app / "ModelStrategy.swift").read_text()
+    assert "AutoSaliLogo(" in console and "FlowCheck.displayedName" in console
+    assert 'DisclosureGroup("离线研究与演练")' not in console
+    assert page.index('Button("策略详情")') < page.index("if canChooseMode")
+    assert 'accessibilityIdentifier("strategy.center")' in page
+    assert '.keyboardShortcut("s", modifiers: [.command, .shift])' in page
+    assert "flow.strategy" in center and "status.frozenPair" in center
+    assert "state.versions" not in center
     updates = (app / "UpdateCenter.swift").read_text()
-    assert "StrategyLibraryView(desk: library)" in updates
-    assert 'UpdateRequest(op: "checkComponents", channel: .model)' in updates
-    assert "catalog.request(for: row)" in updates and "desk.prepareComponent(row)" in updates
+    assert "ModelStrategy(desk: desk)" in updates and "ModelStrategy(desk: desk)" in page
+    scanner = (app / "DemoWorkspace.swift").read_text()
+    assert "status.pairVersion == FlowCheck.displayedVersion" in scanner
+    assert "resident" not in scanner and "threeScan" not in scanner
+    assert "demoObserve($0)" not in console + page
+    assert "forDisplayedModel()" in console and "forDisplayedModel()" in page
+    flow = (source / "Sources/AutoSaliCore/FlowCheck.swift").read_text()
+    assert 'displayedVersion = "0.2.2"' in flow
+    assert "Panel(FlowCheck.displayedName" in updates
+    assert updates.index("guard result.version == FlowCheck.displayedVersion") < updates.index(
+        "flow = result"
+    )
+    assert "配对模型" not in updates + page
+    assert "checkComponents" not in updates and "modelPanel" not in updates
+    for control in ("check", "install", "confirm"):
+        assert f'accessibilityIdentifier("model.flow.{control}")' in updates
     assert "if desk.approval?.request.channel == channel" in updates
-    assert "PairedColumns(" in page and "PairedColumns(" in center
+    assert "PairedColumns(" in page

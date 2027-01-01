@@ -444,6 +444,12 @@ class DemoSession:
             "hasPosition": bool(checkpoint["holding"] or checkpoint.get("hasPosition")),
             "finishing": bool(checkpoint.get("finishing")),
         }
+        # 只投影已落账的最近计划，不暴露委托参数，也不将其视为成交。
+        if view.get("pairVersion") and (plan := changes.get("flowPair")):
+            view["pairSignals"] = [
+                {key: row[key] for key in ("instId", "side", "targetStart", "decisionId")}
+                for row in plan["legs"]
+            ]
         for event in records:
             item = dict(event, at=at)
             kind = item["kind"]
@@ -469,6 +475,9 @@ class DemoSession:
         elif self._state.get("finishing"):
             state = "finishing"
         event = {"kind": "session", "state": state, "reason": reason, "model": self._view["model"]}
+        # 复盘按本场实际版本归类。预测和执行仍使用原有协议标识。
+        if self._state.get("fifteen") and self._view.get("pairVersion"):
+            event["model"] = "ProvMO " + self._view["pairVersion"]
         if self._view.get("startedAt"):
             event["startedAt"] = self._view["startedAt"]
         if self._view.get("experiment"):
@@ -948,7 +957,7 @@ class DemoSession:
                     intentPolicy={**run.rule.entry(), "limit": seats},
                     model=fifteen.MODEL,
                     verifiedAt=proof["at_ms"],
-                    experimentStatus="配对观察预热中，未核清前不新增。",
+                    experimentStatus="正在准备行情数据，暂不开仓。",
                     pairMature=0,
                     pairHistory=0,
                     pairRequired=96,
@@ -958,7 +967,7 @@ class DemoSession:
                 self._binding = replace(binding, executor=binding.api, experiment=True)
                 self._fifteen = run
                 self._active.set()
-                self._status("running", "已确认官方模拟配对模式，逐格核实完整观察、保护与预算。")
+                self._status("running", "已启动模拟交易，每轮检查行情、仓位保护和预算。")
             except BaseException:
                 run.close()
                 binding.api.pause()

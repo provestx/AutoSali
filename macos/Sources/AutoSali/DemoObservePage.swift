@@ -21,9 +21,9 @@
   @MainActor private enum DemoExportPanel {
     static func destination(start: Int) -> URL? {
       let panel = NSSavePanel()
-      panel.title = "导出本机研究记录"
-      panel.message = "从北京 " + DemoTime.stamp(start) + " 起至首次读取，导出完整会话，忽略当前筛选。含委托、成交、到期标签与虚拟金额，排除账户身份与凭据。仅供本机复盘，无 A13 独立评估资格。请选择本地非同步目录。"
-      panel.nameFieldStringValue = "AutoSali-研究-北京-\(ShanghaiClock.filename(start)).jsonl"
+      panel.title = "导出会话记录"
+      panel.message = "从北京 " + DemoTime.stamp(start) + " 起至首次读取，导出完整会话，忽略当前筛选。含委托、成交、到期标签与虚拟金额，排除账户身份与凭据。仅供本机复盘。请选择本地非同步目录。"
+      panel.nameFieldStringValue = "AutoSali-会话-北京-\(ShanghaiClock.filename(start)).jsonl"
       if let type = UTType(filenameExtension: "jsonl") { panel.allowedContentTypes = [type] }
       return panel.runModal() == .OK ? panel.url : nil
     }
@@ -33,7 +33,7 @@
       load: @Sendable (DemoObserveQuery) async throws -> DemoObservation
     ) async -> String {
       guard file.lastPathComponent.lowercased() != "redacted-simulation.jsonl" else {
-        return "该文件名由 A13 独立评估保留。请用其他文件名保存本机复盘记录。"
+        return "此文件名已保留，请换一个名称。"
       }
       do {
         let result = try await DemoResearch.save(session: session, to: file, load: load)
@@ -205,7 +205,7 @@
       let key = replay.request
       VStack(alignment: .leading, spacing: 16) {
         HStack(alignment: .top) {
-          Heading(title: focus.rawValue, detail: "只读 · 虚拟资金 · 全部为北京时间")
+          Heading(title: focus.rawValue, detail: FlowCheck.displayedName + " · 虚拟资金 · 北京时间")
           DemoDayExport(load: load)
           if replay.loaded == key.query, let session = replay.data?.session {
             Button {
@@ -263,7 +263,7 @@
               holdings(data)
             } else {
               if focus == .review, let decision = data.decision, replay.trace == nil {
-                Panel("最近一次判断", "模型研究输出不代表委托。执行结果以单独的模拟盘回执为准。") {
+                Panel("最近一次判断", "成交情况以模拟盘回执为准。") {
                   DemoEventRow(event: decision, featured: true)
                   if let id = decision.decisionId {
                     Button("追踪此决策的委托与成交") { trace(session.id, id) }
@@ -279,7 +279,7 @@
           } else {
             ContentUnavailableView(
               "暂无模拟盘会话", systemImage: "clock.arrow.circlepath",
-              description: Text("在模拟盘设置中核验专户并手动启动。这里将按会话展示决策和回执。"))
+              description: Text("启动模拟交易后，这里会显示该版本的决策和回执。"))
           }
         } else {
           ProgressView("正在读取本机记录…").controlSize(.small)

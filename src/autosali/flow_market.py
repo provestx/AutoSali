@@ -22,27 +22,27 @@ def _reason(exc):
     reason = str(exc) if isinstance(exc, Rejected) else ""
     for text, message in (
         ("校时", "交易所校时暂不可用"),
-        ("时钟", "交易所时钟未达要求"),
-        ("限频", "公开行情限频"),
-        ("预热", "分钟线预热仍有缺口"),
-        ("冻结前缺", "收盘确认未在冻结前收齐"),
-        ("资金费", "资金费实收不完整"),
-        ("结算", "独立结算日历未核清"),
-        ("同格实收冲突", "实收原件无对应锚，等待该格滑出"),
-        ("标签", "四期实际标签暂缺"),
-        ("库存", "等待库存复核"),
+        ("时钟", "交易所时间偏差过大"),
+        ("限频", "行情请求过于频繁"),
+        ("预热", "分钟行情还不完整"),
+        ("冻结前缺", "未能及时取得收盘数据"),
+        ("资金费", "资金费数据不完整"),
+        ("结算", "尚未确认结算时间"),
+        ("同格实收冲突", "部分实时数据无法验证，等待下一轮"),
+        ("标签", "部分预测结果尚无法核对"),
+        ("库存", "正在核对持仓"),
         ("漂移", "漂移超过限制"),
         ("风险", "风险复核未通过"),
         ("估值", "等待连续估值"),
-        ("迟到", "实收超过本格时限"),
-        ("超时", "计算超过本格时限"),
-        ("名单", "全池名单未核清"),
-        ("成交", "确认成交线未齐"),
+        ("迟到", "行情到达过晚，本轮已跳过"),
+        ("超时", "计算超时，本轮已跳过"),
+        ("名单", "合约列表尚未确认"),
+        ("成交", "成交数据尚不完整"),
         ("网络", "公开行情连接中断"),
     ):
         if text in reason:
             return message
-    return "公开观察未完成，保留保护和退出"
+    return "行情尚未就绪，仍可保护和退出"
 
 
 class FlowMarket:
@@ -207,7 +207,7 @@ class FlowMarket:
             try:
                 store = self._pair.store
                 if store._path(store._profile(stamp), stamp, "labels").exists():
-                    missing.append("实收原件无对应锚，等待该格滑出")
+                    missing.append("部分实时数据无法验证，等待下一轮")
                     continue
                 forecast, _, specs = tape.data(stamp)
                 self._evidence = stamp, evaluate(self._feed, stamp, specs, t - 220_000)
@@ -238,6 +238,7 @@ class FlowMarket:
             self._show(
                 historyTarget=t,
                 historyReason="",
+                cachedMinutes=0,
                 historyReady=0,
                 feeReady=0,
                 historyPool=len(book.specs),
@@ -245,7 +246,9 @@ class FlowMarket:
             history.collect(
                 t,
                 deadline=public.sync()[0] + 6 * STEP,
-                progress=lambda n: self._show(historyReady=n, historyPool=len(history.assets)),
+                progress=lambda n: self._show(
+                    historyReady=n, historyPool=len(history.assets), cachedMinutes=history.hits
+                ),
                 funding_progress=lambda n: self._show(feeReady=n),
             )
             collected = time.monotonic()
@@ -354,7 +357,7 @@ class FlowMarket:
         self._show(
             targetMs=t,
             status="catalog",
-            reason="核对本格独立公开母集",
+            reason="正在获取合约列表",
             pool=0,
             ready=0,
             ranked=0,
@@ -368,7 +371,7 @@ class FlowMarket:
         feed.until(t - STEP + 1000)
         catalog = feed.catalog(t)
         book.prepare(t, catalog)
-        self._show(status="labels", reason="独立核对到期四期标签", pool=len(catalog))
+        self._show(status="labels", reason="正在核对到期的预测结果", pool=len(catalog))
         book.notice(feed.current(), t)
         tape.schedules(book.edges)
         expected = self._ingest(t)
@@ -380,14 +383,14 @@ class FlowMarket:
             self._show(labelReason="估值状态未核清，保留观察")
         now, u = feed.sync()
         book.warm_end = min(book.end - MINUTE, ((now - u - 5000) // MINUTE) * MINUTE)
-        self._show(status="warm", reason="预热已确认分钟线，核对历史重叠")
+        self._show(status="warm", reason="正在读取已收盘的分钟行情")
         _, gaps = feed.batch(
             book.warm, book.names, book.end - 20_000, progress=lambda n: self._show(ready=n)
         )
         if gaps:
             first = next(iter(gaps))
             raise Rejected(f"预热缺 {len(gaps)} 币，{first} {gaps[first]}")
-        self._show(status="funding", reason="核对独立结算日历与实际结算")
+        self._show(status="funding", reason="正在核对结算记录")
         fees, errors = feed.batch(book.funding, book.names, book.end - 10_000, attempts=2)
         try:
             self._bootstrap(t, expected, prior)
@@ -395,7 +398,7 @@ class FlowMarket:
             self._show(historyReason=_reason(exc))
         self._show(valuation=prior is not None)
         # 任何一个进入排名的币缺费率，均由独立冻结检查拒绝本格。
-        self._show(status="tail", reason="等待末根确认，收盘后补尾")
+        self._show(status="tail", reason="等待最新一分钟收盘")
         feed.until(book.end - 10_000)
         try:
             historical, prior = self._bootstrap(t, expected, prior, schedule=False)
@@ -420,7 +423,7 @@ class FlowMarket:
                 raise Rejected(f"{name} {error}")
         data, proof, ranks, q15 = book.packet(t, tails, fees)
         self._rank = t, ranks, data["ready_ms"], data["uncertainty_ms"]
-        self._show(status="frozen", reason="完整截面已冻结，等待目标格", ranked=len(ranks))
+        self._show(status="frozen", reason="行情已齐，等待下一轮评估", ranked=len(ranks))
         # 当前费率不混入历史模型特征。缺少上界的币在策略端没有额外成本授权。
         try:
             current = feed.current()
@@ -444,10 +447,10 @@ class FlowMarket:
         self._show(
             recorded=t,
             status="observed",
-            reason=self._status.get("labelReason") or "已收预测，继续积累实际标签",
+            reason=self._status.get("labelReason") or "已有预测，等待实际行情验证",
         )
         if prior is None:
-            self._show(reason="连续估值尚未建立，保留观察")
+            self._show(reason="正在核对连续行情，暂不开仓。")
             return
         state, state_pin = prior
         advanced = pair.advance(t, pin, state, state_pin)
@@ -456,7 +459,7 @@ class FlowMarket:
             self._show(
                 reason=self._status.get("labelReason")
                 or self._status.get("historyReason")
-                or "风险窗不足 96 格"
+                or "正在准备风险检查所需的 96 个周期"
             )
             return
         require(extra, "本格缺少可核定的资金费上界")
@@ -476,7 +479,7 @@ class FlowMarket:
             history=historical,
         )
         self._price = (t, extra, pair.published)
-        self._show(status="issued", issueTarget=t, reason="当格预测与风险已核对，等待库存复核")
+        self._show(status="issued", issueTarget=t, reason="已检查预测和风险，正在核对持仓")
 
     def _loop(self):
         feed = self._feed

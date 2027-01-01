@@ -260,7 +260,13 @@ class _Asset:
         for s in stamps:
             bad = self.missing(s)
             if bad and s not in self.rechecked:
-                history.check_time()
+                try:
+                    history.check_time()
+                except Rejected:
+                    # 只在整批结算已核对后保存进度。未完成的复查不写入，也不视为已就绪。
+                    if history.cache:
+                        require(history.cache.checkpoint(self), "结算检查点未落盘")
+                    raise
                 try:
                     # 最新接口仅覆盖近 1440 根。更早的格用独立边界再取一页，不能将空响应当证明。
                     recent = feed.clock()[0] - s < 1435 * MINUTE

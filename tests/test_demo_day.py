@@ -90,3 +90,49 @@ def test_invalid_duplicate_cannot_hide_behind_first_trade(pg_db, extra):
     insert(db, FILL, FILL | extra, start=START, source="okx_demo")
     with pytest.raises(Rejected):
         observe(db, QUERY)
+
+
+def test_model_scope_covers_replay_receipts_and_day_export(pg_db):
+    from autosali import demo_fifteen
+
+    db, _, _ = pg_db
+    scope = {"modelScope": "ProvMO 0.2.2"}
+    session = SESSION | {
+        "model": scope["modelScope"],
+        "horizon_seconds": 900,
+        "modelDigest": "a" * 64,
+        "experimentSha256": demo_fifteen.CONTRACT,
+        "intentDigest": "b" * 64,
+        "intentRecordDigest": "c" * 64,
+        "intentLimit": 2,
+        "startedAt": START,
+    }
+    insert(db, session, sid="current", start=START, source="local")
+    insert(db, FILL, sid="current", start=START + 1, source="okx_demo")
+    insert(db, session | {"model": "ProvMO-15M"}, sid="unknown", start=START + 2, source="local")
+    insert(db, session | {"model": "ProvMO 0.2.1"}, sid="old", start=START + 3, source="local")
+    result = observe(db, REQ | scope)
+    assert result["sessionId"] == "current"
+    assert [s["id"] for s in result["sessions"]] == ["current"]
+    assert result["quarantinedSessions"] == 0
+    assert len(observe(db, REQ)["sessions"]) == 3
+    for sid in ("old", "unknown"):
+        with pytest.raises(Rejected):
+            observe(db, REQ | scope | {"sessionId": sid})
+    day = observe(db, QUERY | scope)["export"]
+    assert day["recordedCount"] == 2
+    assert {json.loads(line)["kind"] for line in day["lines"]} == {"session", "fill"}
+    assert observe(db, QUERY | {"modelScope": "ProvMO 0.2.3"})["export"] is None
+
+
+def test_mixed_session_is_not_assigned_to_either_version(pg_db):
+    db, _, _ = pg_db
+    latest = SESSION | {"model": "ProvMO 0.2.2", "horizon_seconds": 900, "modelDigest": "a" * 64}
+    insert(db, latest, latest | {"model": "ProvMO 0.2.1"}, source="local", start=START)
+    for version in ("0.2.1", "0.2.2"):
+        scope = {"modelScope": "ProvMO " + version}
+        assert not observe(db, REQ | scope)["sessions"]
+        assert observe(db, QUERY | scope)["export"] is None
+    for invalid in ("ProvMO-15M", "0.2.2", None, True):
+        with pytest.raises(Rejected):
+            observe(db, REQ | {"modelScope": invalid})

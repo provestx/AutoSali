@@ -674,7 +674,7 @@ _ORIGINS = {
 }
 
 
-def _sessions(conn, at, *, metadata=None, requested=None, exporting=False):
+def _sessions(conn, at, *, metadata=None, requested=None, exporting=False, scope=None):
     recent = {}
     end = 2**63 - 1
     while True:
@@ -683,7 +683,7 @@ def _sessions(conn, at, *, metadata=None, requested=None, exporting=False):
             break
         end = last_id - _CHUNK
         # 导出只需核实指定场。列表满后仍查旧段同场污染，其他旧场无需再聚合。
-        wanted = [requested] if exporting else None
+        wanted = [requested] if exporting else scope
         if len(recent) >= SESSIONS:
             wanted = list(recent)
             if requested and requested not in recent:
@@ -909,6 +909,13 @@ def _export(conn, sid, cursor, at, group):
 
 def observe(conn, req: dict, *, clock=None) -> dict:
     """只响应 demoObserve。筛选只作用于时间线，概览和资金图始终来自选中会话。"""
+    scope = req.get("modelScope")
+    if "modelScope" in req:
+        if not isinstance(scope, str) or not re.fullmatch(
+            r"ProvMO [0-9]{1,3}(?:\.[0-9]{1,3}){2}", scope
+        ):
+            raise Rejected("模型版本无效")
+        req = {k: v for k, v in req.items() if k != "modelScope"}
     timeline = req.get("timeline", False)
     sid, kind, trace = req.get("sessionId"), req.get("kind"), req.get("decisionId")
     before = req.get("before", 2**63 - 1)
@@ -942,11 +949,32 @@ def observe(conn, req: dict, *, clock=None) -> dict:
         conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         conn.execute("SET LOCAL statement_timeout='1500ms'")
         at = (clock or now_ms)()
+        # 按会话筛选，保留同一场的全部回执和来源检查。不能从 15 分钟周期推断版本。
+        ids = None
+        if scope:
+            ids = [
+                row[0]
+                for row in conn.execute(
+                    """SELECT payload->>'sessionId' FROM snapshots
+                       WHERE category='demo_events' AND payload->>'kind'='session'
+                         AND payload->>'model' IS NOT NULL
+                       GROUP BY 1
+                       HAVING bool_and(payload->>'source' IS NOT DISTINCT FROM 'local'
+                           AND payload->>'model'=%s
+                           AND payload->>'horizon_seconds' IS NOT DISTINCT FROM '900')
+                         AND count(DISTINCT payload->>'modelDigest')=1""",
+                    (scope,),
+                )
+            ]
+            if sid and sid not in ids:
+                raise Rejected("会话与所选模型不符")
         metadata = {}
         sessions = (
             []
-            if daily
-            else _sessions(conn, at, metadata=metadata, requested=sid, exporting="export" in req)
+            if daily or ids == []
+            else _sessions(
+                conn, at, metadata=metadata, requested=sid, exporting="export" in req, scope=ids
+            )
         )
         result = {
             "schema": 1,
@@ -966,7 +994,7 @@ def observe(conn, req: dict, *, clock=None) -> dict:
             from .demo_day import export_day
 
             result["export"] = export_day(
-                conn, req["dayStart"], req["export"], at, _event, SESSION_ID
+                conn, req["dayStart"], req["export"], at, _event, SESSION_ID, scope=ids
             )
             return result
         if sid is None:
