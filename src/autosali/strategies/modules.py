@@ -108,6 +108,7 @@ def check_entry(row, grant):
         and (rule.id, rule.version) == (x["id"], x["version"])
         and semver(x["minProtocol"]) <= semver(PROTOCOL) < semver(x["beforeProtocol"])
         and _strings(x["requires"]) == FEATURES
+        and x["engine"] in ENGINES
         and _strings(x["predictions"]) == ENGINES[x["engine"]]
         and {"open", "hold", "exit"} <= _strings(x["operations"]) <= OPS
         and {DEFAULT}
@@ -208,26 +209,14 @@ def _strings(values):
 
 
 def resolve(material, strategies, grants, target):
-    from autosali.abi.contracts import OPEN, symbols
+    from autosali.abi.contracts import symbols
 
     _, model, weights, _ = material.entries
     revoked = set(strategies["revoked"] + grants["revoked"])
     matches = [x for x in grants["entries"] if x["manifest"] == material.digest]
     require(len(matches) == 1, "没有此模型的唯一模拟授权")
     g = matches[0]
-    fields(
-        g,
-        "manifest",
-        "model",
-        "weights",
-        "operators",
-        "native",
-        "provides",
-        "sizing",
-        "first",
-        "until",
-        "protocol",
-    )
+    check_entry(g, True)
     grant = sha(encode(g))
     from autosali.abi.demo_flow import OPERATORS
 
@@ -249,67 +238,25 @@ def resolve(material, strategies, grants, target):
     native = symbols(g["native"])
     available = _strings(g["provides"])
     budgets = _strings(g["sizing"])
-    require(
-        {DEFAULT} <= budgets <= {DEFAULT, CASH}
-        and BASE <= available <= set.union(*ENGINES.values()),
-        "未知预算或能力",
-    )
     result = {}
     seen = set()
     for row in strategies["entries"]:
-        fields(row, "module", "policy")
-        m = row["module"]
-        fields(
-            m,
-            "schema",
-            "id",
-            "version",
-            "minProtocol",
-            "beforeProtocol",
-            "predictions",
-            "requires",
-            "operations",
-            "sizing",
-            "engine",
-            "policySha256",
-        )
-        key = sha(encode(m))
-        identity = (m["id"], semver(m["version"]))
-        require(
-            identity not in seen and sha(encode(row["policy"])) == m["policySha256"],
-            "策略身份冲突或原件变化",
-        )
+        identity = check_entry(row, False)
+        require(identity not in seen, "模块发行身份冲突")
         seen.add(identity)
-        if (
-            revoked.intersection((key, m["policySha256"]))
-            or m["engine"] not in ENGINES
-            or not (semver(m["minProtocol"]) <= semver(PROTOCOL) < semver(m["beforeProtocol"]))
-        ):
-            continue
+        m = row["module"]
+        key = sha(encode(m))
         rule = group_policy(row["policy"])
-        require(
-            m["schema"] == "strategy.module.v1"
-            and (rule.id, rule.version) == (m["id"], m["version"])
-            and rule.digest == m["policySha256"],
-            "策略原件身份不符",
-        )
-        ops = _strings(m["operations"])
-        sizing = _strings(m["sizing"])
-        if not (
-            ENGINES[m["engine"]] <= _strings(m["predictions"]) <= available
-            and _strings(m["requires"]) == FEATURES
-            and {"open", "hold", "exit"} <= ops <= OPS
-            and DEFAULT in sizing & budgets
-            and sizing <= {DEFAULT, CASH}
-            and rule.universe == OPEN
-            and rule.allowExtrapolation
-            and rule.targetBps <= 400
-            and rule.validFromMs <= target < rule.validUntilMs
+        if (
+            revoked.intersection((key, rule.digest))
+            or not rule.validFromMs <= target < rule.validUntilMs
         ):
             continue
-        if m["engine"] == "relative.v1" and (
-            rule.digest != material.entries[3]["artifactSha256"] or sizing != {DEFAULT}
-        ):
+        ops = set(m["operations"])
+        sizing = set(m["sizing"])
+        if not set(m["predictions"]) <= available:
+            continue
+        if m["engine"] == "relative.v1" and rule.digest != material.entries[3]["artifactSha256"]:
             continue
         result[key] = Module(
             key,
