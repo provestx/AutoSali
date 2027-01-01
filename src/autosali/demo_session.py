@@ -959,6 +959,7 @@ class DemoSession:
                     model=fifteen.MODEL,
                     verifiedAt=proof["at_ms"],
                     experimentStatus="正在准备行情数据，暂不开仓。",
+                    pairWarmKnown=False,
                     pairMature=0,
                     pairHistory=0,
                     pairRequired=96,
@@ -2038,7 +2039,11 @@ class DemoSession:
                             from .demo_pair import identity
 
                             restored.update(
-                                identity(record), pairMature=0, pairHistory=0, pairRequired=96
+                                identity(record),
+                                pairWarmKnown=False,
+                                pairMature=0,
+                                pairHistory=0,
+                                pairRequired=96,
                             )
                     settings = (record or {}).get("options", {})
                     if any(

@@ -342,37 +342,45 @@
         if let target = status.nextTargetAt {
           Text("当前准备 · " + DemoSessionStatus.eventTime(target)).font(.callout)
         }
-        if let count = status.pairWarmCount {
-          ProgressView(value: Double(count), total: 96).tint(Style.teal)
-            .accessibilityLabel("行情准备 \(count) / 96")
-          HStack {
-            if let live = status.pairMature { Text("实时数据 \(live) 个周期") }
-            if status.pairHistorical == true, let history = status.pairHistory {
-              Text("历史数据 \(history) 个周期")
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 195), spacing: 10)],
+                  alignment: .leading, spacing: 10) {
+          ForEach(status.marketSteps) { step in
+            VStack(alignment: .leading, spacing: 6) {
+              Text(step.id).font(.caption).foregroundStyle(.secondary)
+              Text(step.value).font(.callout.weight(.medium).monospacedDigit())
+                .fixedSize(horizontal: false, vertical: true)
+              if let fraction = step.fraction {
+                ProgressView(value: fraction).tint(Style.teal)
+              }
             }
-            Spacer()
-            if let ready = status.pairReady, let total = status.pairPool, total > 0 {
-              Text("已读取 \(ready) / \(total) 个合约")
-            }
-          }.font(.callout.monospacedDigit()).foregroundStyle(.secondary)
+            .padding(10).frame(maxWidth: .infinity, minHeight: 78, alignment: .topLeading)
+            .background(Color.secondary.opacity(0.07), in: RoundedRectangle(cornerRadius: 9))
+            .accessibilityElement(children: .combine)
+          }
         }
-        if status.pairHistorical == true, let total = status.pairHistoryPool, total > 0 {
-          VStack(alignment: .leading, spacing: 5) {
-            if let target = status.pairHistoryTarget {
-              Text("后台预热 · " + DemoSessionStatus.eventTime(target))
+        if let target = status.pairHistoryTarget, target != status.nextTargetAt {
+          Text("后台预热 · " + DemoSessionStatus.eventTime(target))
+          if let total = status.pairHistoryPool, total > 0 {
+            if let n = status.pairHistoryReady, (0...total).contains(n) {
+              Text("历史行情 \(n) / \(total)")
             }
-            if let bars = status.pairHistoryReady, let fees = status.pairFeesReady {
-              Text("历史行情 \(bars) / \(total) 个合约   ·   结算记录 \(fees) / \(total)")
+            if let n = status.pairFeesReady, (0...total).contains(n) {
+              Text("结算记录 \(n) / \(total)")
             }
-            if let cached = status.pairCachedMinutes, cached > 0 {
-              Label("已复用 \(cached) 条分钟线", systemImage: "checkmark.circle")
-                .foregroundStyle(Style.teal)
-            }
-          }.font(.callout.monospacedDigit())
+          }
         }
-        if let tail = status.pairTailReady, let total = status.pairPool, total > 0 {
-          Text("最新收盘数据 \(tail) / \(total) 个合约").font(.callout.monospacedDigit())
+        if let cached = status.pairCachedMinutes, cached > 0 {
+          Label("已复用 \(cached) 条分钟线", systemImage: "checkmark.circle")
+            .font(.callout.monospacedDigit()).foregroundStyle(Style.teal)
         }
+        if let live = status.pairMature, let total = status.pairWarmCount {
+          Text("风险基准 · 实时 \(live) 个周期 · 历史 \(total - live) 个周期")
+            .font(.callout.monospacedDigit()).foregroundStyle(.secondary)
+        }
+        Divider()
+        Text("委托与回执").fontWeight(.medium)
+        Text(status.recentOrder ?? (status.pending == true ? "等待确认委托结果" : "等待委托记录"))
+          .font(.callout.monospacedDigit()).fixedSize(horizontal: false, vertical: true)
         if status.pairValuation == false && status.pairWarmCount == 96 {
           Text("正在核对连续行情，暂不开仓。").foregroundStyle(Style.amber)
         }
@@ -388,7 +396,13 @@
     }
 
     @ViewBuilder private var previousResult: some View {
-      if let last = status.pairLastRound {
+      if let skipped = status.pairSkippedTarget, skipped != status.nextTargetAt,
+        let reason = status.pairSkippedReason {
+        Divider()
+        Text("上一轮未记录预测 · " + DemoSessionStatus.eventTime(skipped))
+        Text(reason).font(.callout).foregroundStyle(Style.amber)
+      }
+      if let last = status.pairLastRound, last.targetMs != status.nextTargetAt {
         Divider()
         Text("最近一次评估 · " + DemoSessionStatus.eventTime(last.targetMs)).fontWeight(.medium)
         Text("实收 \(last.mature) 格 · 历史已备 \(last.history) 格 · 其中取用 \(last.historyUsed) 格")
@@ -396,7 +410,7 @@
           (last.issued ? " · 预测已签发" : " · 预测未签发") + "。仅为该轮记录。")
           .font(.callout).foregroundStyle(.secondary)
       }
-      if let target = status.pairDecisionTarget, let reason = status.pairDecisionReason {
+      if let target = status.pairDecisionTarget, target != status.nextTargetAt, let reason = status.pairDecisionReason {
         Text("最近决策 · " + DemoSessionStatus.eventTime(target) + " · " + reason)
       }
       if let target = status.pairScreenTarget, let counts = status.pairScreenCounts {

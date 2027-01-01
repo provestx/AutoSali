@@ -67,7 +67,10 @@ def targets(summary):
     if type(pending) is not int or pending < 0:
         raise Rejected("公告复核状态异常")
     if pending:
-        raise PendingReview(f"有 {pending} 条公告待人工复核，暂停小时评分")
+        detail = summary.get("公告状态", "影响范围未核实")
+        raise PendingReview(f"有 {pending} 条公告待人工复核，暂停小时评分 · {detail}")
+    if set(summary.get("隔离合约", ())).intersection([BTC, *names]):
+        raise PendingReview("小时观察名单或基准仍含隔离合约，请重新核对公告")
     if len(names) != 30 or len(set(names)) != 30:
         raise Rejected(f"观察名单需 30 个不同合约，本轮仅核实 {len(set(names))} 个")
     return tuple(dict.fromkeys([BTC, *(check_symbol(x) for x in names)]))
@@ -107,15 +110,23 @@ async def observe(dsn: str):
     with database(dsn) as db, Lease(db, "offline-public-observer") as lease:
         store = MarketStore(db)
         failures = 0
+        last_review = None
         while True:
             lease.heartbeat()
             if not failures:
                 store.event("market", "更新名单", "公开巡检中，暂停实时评分")
+            summary = {}
             try:
                 summary = await asyncio.to_thread(survey, dsn, keys=None, scoring=True)
                 lease.heartbeat()
                 targets(summary)
-                store.event("market", "巡检通过", "已核实 30 个观察合约，正在订阅行情")
+                note = summary.get("公告状态", "")
+                store.event(
+                    "market",
+                    "巡检通过",
+                    "已核实 30 个小时观察合约" + (" · " + note if note else ""),
+                )
+                last_review = None
                 failures = 0
                 await cycle(dsn, summary, REFRESH // 1000)
             except (
@@ -131,5 +142,10 @@ async def observe(dsn: str):
                 detail = str(exc) if isinstance(exc, Rejected) else type(exc).__name__
                 minutes = 30 if isinstance(exc, PendingReview) else min(2**failures, 15)
                 failures = min(4, failures + 1)
-                store.event("market", "巡检暂停", f"{detail}，{minutes} 分钟后重试")
+                review = (
+                    (detail, summary.get("待核对来源")) if isinstance(exc, PendingReview) else None
+                )
+                if review is None or review != last_review:
+                    store.event("market", "巡检暂停", f"{detail}，{minutes} 分钟后重试")
+                last_review = review
                 await asyncio.sleep(60 * minutes)
