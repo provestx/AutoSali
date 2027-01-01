@@ -55,13 +55,98 @@ def _index(raw, pin, schema):
     return doc
 
 
+def check_entry(row, grant):
+    from autosali.abi.contracts import OPEN, symbols
+    from autosali.abi.demo_flow import OPERATORS
+
+    if grant:
+        fields(
+            row,
+            "manifest",
+            "model",
+            "weights",
+            "operators",
+            "native",
+            "provides",
+            "sizing",
+            "first",
+            "until",
+            "protocol",
+        )
+        require(
+            all(re.fullmatch(PIN, row[k]) for k in ("manifest", "model", "weights"))
+            and row["operators"] == sha(encode(OPERATORS))
+            and row["protocol"] == PROTOCOL
+            and type(row["first"]) is type(row["until"]) is int
+            and 0 < row["first"] < row["until"] < 253402300800000
+            and BASE <= _strings(row["provides"]) <= set.union(*ENGINES.values())
+            and {DEFAULT} <= _strings(row["sizing"]) <= {DEFAULT, CASH},
+            "授权能力不匹配",
+        )
+        symbols(row["native"])
+        return row["manifest"]
+    fields(row, "module", "policy")
+    x = row["module"]
+    fields(
+        x,
+        "schema",
+        "id",
+        "version",
+        "minProtocol",
+        "beforeProtocol",
+        "predictions",
+        "requires",
+        "operations",
+        "sizing",
+        "engine",
+        "policySha256",
+    )
+    rule = group_policy(row["policy"])
+    require(
+        x["schema"] == "strategy.module.v1"
+        and rule.digest == x["policySha256"]
+        and (rule.id, rule.version) == (x["id"], x["version"])
+        and semver(x["minProtocol"]) <= semver(PROTOCOL) < semver(x["beforeProtocol"])
+        and _strings(x["requires"]) == FEATURES
+        and _strings(x["predictions"]) == ENGINES[x["engine"]]
+        and {"open", "hold", "exit"} <= _strings(x["operations"]) <= OPS
+        and {DEFAULT}
+        <= _strings(x["sizing"])
+        <= ({DEFAULT, CASH} if x["engine"] == "directional.v1" else {DEFAULT})
+        and rule.targetBps <= 400
+        and rule.universe == OPEN
+        and rule.allowExtrapolation,
+        "策略能力不匹配",
+    )
+    return rule.id, rule.version
+
+
+def validate_registry(raw, pin, index):
+    doc = _index(raw, pin, "strategy.registry.v1")
+    policies = {
+        x["manifest"].get("intentSha256", x["digest"]): x["manifest"].get("intent", x["manifest"])
+        for x in index["entries"]
+    }
+    seen = set()
+    for row in doc["entries"]:
+        identity = check_entry(row, False)
+        require(
+            identity not in seen and policies.get(row["module"]["policySha256"]) == row["policy"],
+            "模块与签名参数目录不符",
+        )
+        seen.add(identity)
+    return doc
+
+
 def discover():
     head = decode(source._get(source.HEAD, 131072))
     require(head["name"] == source.BRANCH)
     commit, pin = _signed(head["commit"], STRATEGY)
     require(pin, "正式策略目录尚未签发独立模块")
     root = f"https://raw.githubusercontent.com/{source.REPO}/{commit}/strategies/components-v1/modules.json"
-    strategies = _index(source._get(root, 524288), pin, "strategy.registry.v1")
+    release = source.check()
+    require(release["commit"] == commit, "策略签名来源已改变")
+    strategies = validate_registry(source._get(root, 524288), pin, release["components"]["index"])
     client = flow_source._transport()
     require(client.identity() is True)
     record = client.main()
