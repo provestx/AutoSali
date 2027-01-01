@@ -422,6 +422,7 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
   public let canFifteen, warmingFifteen: Bool?
   public let horizonSeconds, nextFifteenAt: Int?
   public let fifteenDigest: String?
+  public let moduleChoice: ModuleChoice?
   public let pairVersion, pairManifest: String?
   public let pairMature, pairHistory, pairRequired: Int?
   public let pairHistorical: Bool?
@@ -474,7 +475,7 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
   public var frozenPair: PairPlan? {
     guard let version = pairVersion, let manifest = pairManifest, let policy = intentPolicy else { return nil }
     return PairPlan(version: version, manifest: manifest,
-      strategy: policy.rule.id + " " + policy.rule.version, seats: policy.capacity)
+      strategy: policy.rule.id + " " + policy.rule.version, seats: policy.capacity, module: moduleChoice, bps: policy.rule.targetBps ?? 400)
   }
   public let intentPolicy: RunStrategy?
   public struct FifteenOutcome: Decodable, Equatable, Sendable {
@@ -915,10 +916,11 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
       guard horizonSeconds == 900, intentPolicy.valid, intentPolicy.rule.intent,
         intentPolicy.rule.horizons?.contains(900) == true else { throw ClientError.mismatch }
     }
-    if pairVersion != nil || pairManifest != nil || pairMature != nil || pairRequired != nil
+    if moduleChoice != nil || pairVersion != nil || pairManifest != nil || pairMature != nil || pairRequired != nil
       || pairHistory != nil || pairHistorical == true {
       guard let plan = frozenPair, plan.valid, horizonSeconds == 900, fifteenReview == .strict,
-        pairManifest == fifteenDigest, budgetChoice == plan.seats * 5,
+        pairManifest == fifteenDigest, budgetChoice == (plan.module?.cash == true ? Self.fullBudgetChoice : plan.seats * 5),
+        moduleChoice == nil || moduleChoice?.policy == intentPolicy?.digest,
         pairRequired == nil || pairRequired == 96,
         pairMature.map({ (0...96).contains($0) }) != false,
         pairHistory.map({ (0...96).contains($0) }) != false,
@@ -1204,11 +1206,17 @@ public enum DemoSessionFault: Error, Sendable, Equatable {
 public struct PairPlan: Sendable, Equatable {
   public let version, manifest, strategy: String
   public let seats: Int
+  public var module: ModuleChoice? = nil
+  public var bps: Int = 400
+  public var minimum: Int { module?.directional == true ? 1 : 2 }
   var valid: Bool {
-    componentVersion(version) != nil && validHex(manifest, count: 64) && (2...5).contains(seats)
+    componentVersion(version) != nil && validHex(manifest, count: 64) && (minimum...5).contains(seats)
+      && module?.valid != false && (1...400).contains(bps)
   }
   public var budget: String {
-    "每个仓位的目标价值不超过账户权益的 4%，总预算不超过权益的 \(seats * 5)%（\(seats) 席 × 5%）。"
+    let cap = String(format: "%.2f", Double(bps) / 100)
+    if module?.cash == true { return "满仓探索仅用模拟专户可用 USDT 分配保证金，每币名义上限为权益的 \(cap)%。" }
+    return "每个仓位的目标价值不超过账户权益的 \(cap)%，总预算不超过权益的 \(seats * 5)%（\(seats) 席 × 5%）。"
   }
   public static let warmup = "启动后会用公开历史行情和实时数据补足 96 个周期。历史信号不会触发委托。"
 }
@@ -1236,6 +1244,7 @@ public enum DemoSessionRequest: Sendable {
       var version, manifest: String?
       var seats: Int?
       var historical: Bool?
+      var moduleChoice: ModuleChoice?
     }
     var body: Body
     var request = self
@@ -1297,7 +1306,7 @@ public enum DemoSessionRequest: Sendable {
       else { throw ClientError.mismatch }
       body = Body(op: "demoPair", confirmed: true, finishNow: finish ? true : nil,
         version: plan.version, manifest: plan.manifest, seats: plan.seats,
-        historical: historical ? true : nil)
+        historical: historical ? true : nil, moduleChoice: plan.module)
     case .fifteen(let digest, let finish):
       guard let revision, revision.range(of: #"\A[a-f0-9]{32}\z"#, options: .regularExpression) != nil,
         digest.range(of: #"\A[a-f0-9]{64}\z"#, options: .regularExpression) != nil
@@ -1443,13 +1452,32 @@ public struct DemoSessionControls: Sendable {
     didSet { if oldValue != mode { cancel() } }
   }
   public var pairSelection: FlowCheck? {
-    didSet { if oldValue != pairSelection && mode == .pair && status?.startedAt == nil { cancel() } }
+    didSet { if oldValue != pairSelection { moduleOption = nil; if mode == .pair && status?.startedAt == nil { cancel() } } }
+  }
+  public var moduleOption: DemoModules.Option? {
+    didSet {
+      if oldValue != moduleOption {
+        moduleCash = false
+        pairSeats = min(moduleOption?.limit ?? 5, max(moduleOption?.minimum ?? 2, pairSeats))
+        cancel()
+      }
+    }
+  }
+  public var moduleCash = false {
+    didSet { if oldValue != moduleCash { cancel() } }
   }
   public var pairSeats = 5 { didSet { if oldValue != pairSeats { cancel() } } }
   public var selectedPair: PairPlan? {
     if let status, status.startedAt != nil || status.resumeExits == true { return status.frozenPair }
     guard let item = pairSelection, item.operators else { return nil }
-    return PairPlan(version: item.version, manifest: item.manifest, strategy: item.strategy, seats: pairSeats)
+    var choice = moduleOption?.choice
+    if moduleCash {
+      guard moduleOption?.cash == true else { return nil }
+      choice?.budget = DemoSessionStatus.cashContract
+    }
+    guard pairSeats <= (moduleOption?.limit ?? 5) else { return nil }
+    return PairPlan(version: item.version, manifest: item.manifest, strategy: moduleOption?.label ?? item.strategy,
+      seats: pairSeats, module: choice, bps: moduleOption?.bps ?? 400)
   }
   public var deployment: DemoDeployment.Package? {
     didSet { if mode != .pair && oldValue != deployment && confirming?.exitsOnly != true { cancel() } }

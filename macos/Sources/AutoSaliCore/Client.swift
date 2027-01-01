@@ -138,6 +138,18 @@ public struct Client: Sendable {
     return try await ModeParts.load(request) { try self.exchange($0, receiveSeconds: 125) }
   }
 
+  public func demoModules(_ item: FlowCheck, confirmed: DemoModules? = nil,
+    key: String? = nil, rollback: Bool = false) async throws -> DemoModules
+  {
+    guard unambiguous, item.operators, (confirmed == nil) == (key == nil),
+      !rollback || (confirmed?.canRollback == true && key == confirmed?.prior)
+    else { throw ClientError.mismatch }
+    let request = DemoModules.Request(version: item.version, manifest: item.manifest,
+      action: confirmed == nil ? "list" : rollback ? "rollback" : "install",
+      generation: confirmed?.generation, key: key, confirmed: confirmed == nil ? nil : true)
+    return try await DemoModules.load(request) { try self.exchange($0, receiveSeconds: 125) }
+  }
+
   public func checkFlow(lookup: FlowCheck.Lookup? = nil) async throws -> FlowCheck {
     try await pairedFlow(installing: nil, lookup: lookup)
   }

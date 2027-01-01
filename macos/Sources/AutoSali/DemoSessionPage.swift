@@ -201,20 +201,21 @@
       } else {
         if let item = desk.flow, item.operators {
           HStack {
-            Text(item.name + " · " + item.strategy).fontWeight(.medium)
+            Text(item.name).fontWeight(.medium)
             Spacer()
             if model.demo.pairSelection == item {
               Label("已选择", systemImage: "checkmark.circle").foregroundStyle(Style.teal)
               Button("取消选择") { model.demo.pairSelection = nil }
             } else {
-              Button("使用模型和策略") { model.demo.pairSelection = item }
+              Button("使用此模型") { model.demo.pairSelection = item }
                 .disabled(model.disabled || status?.processing == true)
                 .accessibilityIdentifier("demo.pair.select")
             }
           }
           if let pair = model.demo.selectedPair {
+            ModulePicker(item: item).id(item.manifest)
             Picker("最多持仓数", selection: $model.demo.pairSeats) {
-              ForEach(2...5, id: \.self) { n in Text("\(n) 席").tag(n) }
+              ForEach(pair.minimum...(model.demo.moduleOption?.limit ?? 5), id: \.self) { n in Text("\(n) 席").tag(n) }
             }.pickerStyle(.segmented).frame(maxWidth: 420)
               .disabled(model.disabled || status?.processing == true)
               .accessibilityIdentifier("demo.pair.seats")
