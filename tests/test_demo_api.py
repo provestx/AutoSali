@@ -682,11 +682,13 @@ def test_pause_during_verification_or_pre_send_checks(exchange, path):
 
 
 def test_local_limits_and_server_retry_after_never_replay(exchange, monkeypatch):
-    from autosali.okx import demo
+    from autosali.okx import demo, wire
 
-    clock = Mock()
+    # 授时记录和限速判断须共用单调时钟，避免新启动的机器额外触发身份核对。
+    clock = Mock(wraps=wire.time, sleep=Mock())
     clock.monotonic.return_value = 100
     monkeypatch.setattr(demo, "time", clock)
+    monkeypatch.setattr(wire, "time", clock)
     with exchange.api() as api:
         for _ in range(6):
             api.verify()
