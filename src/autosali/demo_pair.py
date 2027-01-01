@@ -167,6 +167,8 @@ class PairRun:
             "issuedMs"
         ):
             summary += f" · {progress['decisionReason']}"
+        if progress.get("status") == "tail":
+            summary += f" · 末根 {progress.get('tailReady', 0)}/{progress['pool']}"
         session._view.update(
             pairMature=n,
             pairHistory=hist,

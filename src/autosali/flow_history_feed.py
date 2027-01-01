@@ -326,10 +326,14 @@ class History:
 
     def __init__(self, book, cache=None):
         self.cache = cache
-        self.hits = 0
+        self.loaded = {}
         self.book = book
         self.assets = {}
         self.complete = False
+
+    @property
+    def hits(self):
+        return sum(self.loaded.values())
 
     def check_time(self):
         now, u = self.book.feed.sync()
@@ -365,7 +369,8 @@ class History:
         def ingest(k):
             asset = self.assets[k]
             if self.cache and not asset.bars:
-                self.hits += self.cache.restore(asset)
+                self.cache.restore(asset)
+                self.loaded[k] = sum(self.first <= ts < self.target - STEP for ts in asset.bars)
             try:
                 return asset.update(self, k)
             finally:

@@ -108,3 +108,113 @@ def test_history_chain(tmp_path, monkeypatch):
     )
     assert decision.action == "FLAT" and decision.reason == "无合格配对"
     assert pair.published is None and not decision.changes
+
+
+def test_incremental_public_replay(tmp_path, monkeypatch):
+    from threading import Event
+    from types import SimpleNamespace
+
+    from autosali.abi.flow_history import replay
+    from autosali.abi.public_funding import Funding
+    from autosali.abi.public_minutes import PublicMinute
+    from autosali.flow_checkpoint import Cache
+    from autosali.flow_history_feed import History
+    from autosali.flow_market_feed import HOUR, MINUTE, STEP, Book
+
+    if not os.getenv("FLOW_REPLAY_INPUTS"):
+        pytest.skip("需要固定的模拟数据和算子")
+    root = Path(os.environ["FLOW_REPLAY_INPUTS"])
+    release = root / "release"
+    material = demo_flow.inspect(
+        (release / "manifest.json").read_bytes(),
+        lambda p: (release / (p + ".bin")).read_bytes(),
+        strategy_raw=encode(decode((root / "strategy.json").read_bytes())["intent"]),
+    )
+    monkeypatch.setattr(flow_install, "directory", lambda: root / "operators")
+    pair = SimpleNamespace(kernel=flow_install.kernel(), materials=material)
+    names = ("BTC-USDT-SWAP", "ETH-USDT-SWAP", "SOL-USDT-SWAP", "XRP-USDT-SWAP")
+    specs = {k: {"instId": k, "listTime": "1500000000000"} for k in names}
+
+    class PublicSample:
+        def __init__(self, t):
+            self.stop = Event()
+            self.t = t
+            self.at = t - STEP + 1000
+            self.history_catalog = (t, (PIN, self.at, self.at, 0), {})
+            self.count = 0
+            self.dates = tuple(range(T - 64 * HOUR, T, 4 * HOUR))
+
+        def sync(self):
+            return self.at, 0
+
+        clock = sync
+
+        def batch(self, func, items, *a, **kw):
+            return {k: func(k) for k in items}, {}
+
+        def bars(self, spec, right, count):
+            self.count += count
+            return [
+                PublicMinute(
+                    spec["instId"],
+                    ts,
+                    self.at,
+                    self.at,
+                    0,
+                    Decimal(100),
+                    Decimal(102),
+                    Decimal(98),
+                    Decimal(100) + Decimal((ts // MINUTE) % 7) / 100,
+                    Decimal(2000),
+                    Decimal(2000),
+                    Decimal(200000),
+                )
+                for ts in range(right - count * MINUTE, right, MINUTE)
+            ]
+
+        def schedule(self, k, start, end):
+            return tuple(x for x in self.dates if start - 9 * HOUR < x <= end), self.sync()
+
+        def history(self, k, after, limit):
+            return [
+                Funding(
+                    source="history",
+                    symbol=k,
+                    received_ms=self.at,
+                    uncertainty_ms=0,
+                    funding_ms=x,
+                    funding_rate=Decimal(".0001"),
+                    realized_rate=Decimal(".0001"),
+                    method="current_period",
+                    formula_type="withRate",
+                )
+                for x in self.dates
+                if x < after
+            ]
+
+    def load(t):
+        feed = PublicSample(t)
+        book = Book(feed)
+        book.prepare(t, specs)
+        history = History(book, Cache(tmp_path))
+        history.collect(t, deadline=t + STEP)
+        return history, feed
+
+    cold, first = load(T)
+    assert first.count > 4 * 2865
+    rows = {}
+    for stamp in cold.stamps:
+        slot = cold.slot(stamp)
+        rows[stamp] = cold.cache.baseline(
+            pair, stamp, slot, lambda s=stamp, x=slot: replay(pair, s, x, first.sync)
+        )
+    assert len(rows) == 96
+    warm, second = load(T)
+    assert second.count == 0
+    for stamp in warm.stamps:
+        assert (
+            warm.cache.baseline(pair, stamp, warm.slot(stamp), lambda: pytest.fail("重复复算"))
+            == rows[stamp]
+        )
+    rolling, third = load(T + STEP)
+    assert third.count == 4 * 15 and len(rolling.q15(T)) == 4

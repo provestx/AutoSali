@@ -248,10 +248,17 @@ class FlowMarket:
                 progress=lambda n: self._show(historyReady=n, historyPool=len(history.assets)),
                 funding_progress=lambda n: self._show(feeReady=n),
             )
+            collected = time.monotonic()
+            total = sum(len(a.bars) for a in history.assets.values())
+            self._show(
+                collectMs=int(1000 * (collected - started)),
+                historyMinutes=total,
+                cacheHitBps=min(10000, history.hits * 10000 // max(total, 1)),
+            )
             prefix = {s: history.q15(s) for s in range(t - 95 * STEP, t, STEP)}
             with self._lock:
                 self._prefix = prefix
-            self._show(cachedMinutes=history.hits)
+            self._show(cachedMinutes=history.hits, replayMs=0)
             for stamp in sorted(missing, reverse=True):
                 if self._stop.is_set():
                     break
@@ -267,7 +274,11 @@ class FlowMarket:
                         if stamp not in self._eligible:
                             continue
                         self._baseline[stamp] = row
-                        self._status.update(checkpoint=stamp, history=len(self._baseline))
+                        self._status.update(
+                            checkpoint=stamp,
+                            history=len(self._baseline),
+                            replayMs=int(1000 * (time.monotonic() - collected)),
+                        )
                 except (ValueError, KeyError, IndexError, ArithmeticError) as exc:
                     self._show(historyReason=_reason(exc))
         except Exception as exc:  # noqa: BLE001
@@ -348,6 +359,11 @@ class FlowMarket:
             ready=0,
             ranked=0,
             valuation=False,
+            tailReady=0,
+            missedDeadline=False,
+            issueTarget=0,
+            historyUsed=0,
+            recorded=0,
         )
         feed.until(t - STEP + 1000)
         catalog = feed.catalog(t)
@@ -386,7 +402,7 @@ class FlowMarket:
         except (ValueError, KeyError, TypeError, ArithmeticError, OSError, sqlite3.Error) as exc:
             historical, prior = {}, None
             self._show(labelReason=_reason(exc))
-        self._show(valuation=prior is not None)
+        self._show(valuation=prior is not None, historyUsed=len(historical))
         feed.sync(force=True)
         feed.until(book.end + 1200)
         tails, gaps = feed.batch(
@@ -394,7 +410,7 @@ class FlowMarket:
             book.names,
             t - FREEZE - 1000,
             attempts=4,
-            progress=lambda n: self._show(ready=n),
+            progress=lambda n: self._show(tailReady=n),
         )
         if gaps:
             first = next(iter(gaps))
@@ -417,6 +433,8 @@ class FlowMarket:
         now, u = feed.clock()
         data["issued_ms"] = now
         data["uncertainty_ms"] = max(u, data["uncertainty_ms"])
+        if now + u >= t:
+            self._show(missedDeadline=True)
         require(now + u < t, "本格已过签发时刻")
         # 无风险窗也先收预测。未对账、超时、风险超限均不能擦掉已登记的观察。
         pin = pair.record(data, **proof)
@@ -458,7 +476,7 @@ class FlowMarket:
             history=historical,
         )
         self._price = (t, extra, pair.published)
-        self._show(status="issued", reason="当格预测与风险已核对，等待库存复核")
+        self._show(status="issued", issueTarget=t, reason="当格预测与风险已核对，等待库存复核")
 
     def _loop(self):
         feed = self._feed
@@ -488,9 +506,7 @@ class FlowMarket:
                         if self._status.get("targetMs") == t:
                             with self._lock:
                                 metrics = self._status.copy()
-                            metrics["missedDeadline"] = (
-                                feed.clock()[0] >= t and metrics.get("recorded") != t
-                            )
+                            metrics["notRecorded"] = metrics.get("recorded") != t
                             self._tape.diagnostic(t, metrics)
                     else:
                         self._stop.wait(5)

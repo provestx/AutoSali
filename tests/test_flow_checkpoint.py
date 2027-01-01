@@ -62,3 +62,22 @@ def test_background_snapshot_and_orphan(tmp_path):
     assert m._bootstrap(T, {}, None, schedule=False)[0] == {stamp: "ok"}
     (tmp_path / f"{stamp}.forecast").touch()
     assert m._bootstrap(T, {}, None, schedule=False) == ({}, None)
+
+
+def test_diagnostic_not_receipt(tmp_path):
+    from autosali.updates.payload import decode
+
+    tape = Tape(tmp_path, "b" * 64)
+    data = {
+        "targetMs": T,
+        "ready": 279,
+        "historyReady": 41,
+        "feeReady": 0,
+        "mature": 0,
+        "history": 0,
+    }
+    tape.diagnostic(T, data)
+    tape.diagnostic(T, {"targetMs": T})
+    with tape.connect() as db:
+        assert decode(db.execute("select data from progress where t=?", (T,)).fetchone()[0]) == data
+    assert not tape.pins(T + 9 * STEP)
