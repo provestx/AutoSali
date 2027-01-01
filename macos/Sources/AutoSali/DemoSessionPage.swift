@@ -212,8 +212,10 @@
                 .accessibilityIdentifier("demo.pair.select")
             }
           }
-          if let pair = model.demo.selectedPair {
+          if model.demo.pairSelection == item {
             ModulePicker(item: item).id(item.manifest)
+          }
+          if let pair = model.demo.selectedPair {
             Picker("最多持仓数", selection: $model.demo.pairSeats) {
               ForEach(pair.minimum...(model.demo.moduleOption?.limit ?? 5), id: \.self) { n in Text("\(n) 席").tag(n) }
             }.pickerStyle(.segmented).frame(maxWidth: 420)

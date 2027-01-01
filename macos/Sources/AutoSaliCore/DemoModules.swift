@@ -22,6 +22,7 @@ public struct DemoModules: Decodable, Sendable {
     public var id: String { choice.module }
     public var minimum: Int { choice.directional ? 1 : 2 }
   }
+  public let selectionIssue: String?
   public let generation: Int
   public let active, prior: String
   public let canRollback: Bool
@@ -45,11 +46,40 @@ public struct DemoModules: Decodable, Sendable {
       var bytes = try JSONEncoder().encode(request)
       bytes.append(10)
       let reply = try JSONDecoder().decode(Reply.self, from: exchange(bytes))
+      let known = [
+        "正在核验其他组件，请稍后重新检查",
+        "后台正在处理请求或已关闭，请稍后再试",
+        "场次正在收尾或等待复核，请先完成核对",
+        "当前场次已启动或尚未结束，请结束后再切换策略",
+        "专户状态未核实或已过期，请重新验证模拟账户",
+        "尚未确认空仓，请核对专户持仓",
+        "尚未确认无挂单和保护单，请核对专户委托",
+        "有未决回执或未清记录，请先核对",
+        "未确认仅在监测专户，请核对模拟会话状态",
+        "来源、窗口或场次已变化，请刷新",
+        "策略已撤销或不兼容",
+        "选择已改变或无法回退",
+        "本机策略原件不符",
+        "目录倒退或撤销记录变化",
+        "禁止同版本更换模块原件",
+        "模拟授权不匹配或已撤销",
+        "请先安装 ProvMO 和运行组件",
+        "模型版本已变化",
+        "请重新确认策略选择",
+        "仅限本机官方模拟管理窗口",
+        "窗口与当前后台不匹配，请从原入口重新打开",
+        "策略检查超时，请检查网络后重试",
+        "无法读写本机策略库，请检查磁盘和目录权限",
+        "策略目录或模型原件核验失败，请重新检查",
+        "正式策略目录尚未签发独立模块",
+        "模型发行方尚未授权独立策略",
+        "没有此模型的唯一模拟授权",
+      ]
       guard reply.ok, let p = reply.modules else {
-        let known = ["正式策略目录尚未签发独立模块","模型发行方尚未授权独立策略","没有此模型的唯一模拟授权"]
-        throw ClientError.rejected(known.first(where: { $0 == reply.message }) ?? "策略目录或空场状态未核实，请重新检查。")
+        throw ClientError.rejected(known.first(where: { $0 == reply.message }) ?? "策略请求失败，请重新检查。")
       }
-      guard p.generation >= 0, p.options.count <= 128,
+      guard p.selectionIssue.map({ known.contains($0) }) ?? true,
+        p.generation >= 0, p.options.count <= 128,
         [p.active,p.prior].allSatisfy({ $0.isEmpty || validHex($0, count: 64) }),
         Set(p.options.map(\.id)).count == p.options.count,
         p.options.allSatisfy({ $0.choice.valid && !$0.choice.cash && (!$0.cash || $0.choice.directional)
@@ -59,5 +89,44 @@ public struct DemoModules: Decodable, Sendable {
       else { throw ClientError.mismatch }
       return p
     }.value
+  }
+}
+
+
+/// 仅在同一模型下展示上次结果。失败或场次变化后必须重新核验。
+public struct ModuleCatalog: Sendable {
+  public private(set) var library: DemoModules?
+  public private(set) var requestID: UUID?
+  public private(set) var failure: String?
+  private var revision: String?
+
+  public init() {}
+  public mutating func begin(revision: String?) -> UUID {
+    let id = UUID()
+    requestID = id
+    self.revision = revision
+    return id
+  }
+  public mutating func finish(_ id: UUID, result: Result<DemoModules, Error>) {
+    guard id == requestID else { return }
+    requestID = nil
+    switch result {
+    case .success(let value):
+      library = value
+      failure = nil
+    case .failure(let error):
+      failure = error.localizedDescription
+    }
+  }
+  public func issue(at current: String?) -> String? {
+    if requestID != nil { return "正在检查策略目录…" }
+    if let failure {
+      return library == nil ? failure : failure + " 当前显示上次结果，仅供查看，请重新检查。"
+    }
+    guard let library else { return nil }
+    if current == nil || revision != current {
+      return "场次状态已变化，当前显示上次结果，请重新检查策略目录。"
+    }
+    return library.selectionIssue
   }
 }

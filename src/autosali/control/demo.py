@@ -171,6 +171,65 @@ class DemoController:
             and _pending(self.conn) is None
         )
 
+    def require_strategy_selection(self):
+        """仅允许切换下一场的策略。监测专户仍禁止重启或更新后台。"""
+        if self.closed or self.busy or self.pending or self.task.done():
+            raise Rejected("后台正在处理请求或已关闭，请稍后再试")
+        if self.view.get("state") in ("idle", "ended"):
+            if not self.can_restart():
+                raise Rejected("有未决回执或未清记录，请先核对")
+            return
+        view = self.snapshot()
+        if view.get("finishing") or view.get("resumeExits") or view.get("reviewRequired"):
+            raise Rejected("场次正在收尾或等待复核，请先完成核对")
+        if (
+            view.get("state") != "paused"
+            or view.get("startedAt", False) is not None
+            or any(
+                view.get(k)
+                for k in (
+                    "model",
+                    "experiment",
+                    "threeMinute",
+                    "pairVersion",
+                    "decisions",
+                    "orders",
+                    "fills",
+                )
+            )
+        ):
+            raise Rejected("当前场次已启动或尚未结束，请结束后再切换策略")
+        account = view.get("account")
+        if not (
+            self.connected
+            and self._official(view)
+            and view.get("sessionId")
+            and view.get("verified") is True
+            and view.get("lastAccountAt")
+            and view.get("orderAccess") is False
+            and isinstance(account, dict)
+            and not view.get("canRecover")
+            and view.get("recoveryChecks") is None
+        ):
+            raise Rejected("专户状态未核实或已过期，请重新验证模拟账户")
+        if view.get("hasPosition") is not False or account.get("positions") != []:
+            raise Rejected("尚未确认空仓，请核对专户持仓")
+        if account.get("openOrders") != 0 or account.get("stops") != 0:
+            raise Rejected("尚未确认无挂单和保护单，请核对专户委托")
+        if (
+            view.get("pending") is not False
+            or view.get("inFlightCount") != 0
+            or view.get("unknownCount") != 0
+            or _pending(self.conn) is not None
+        ):
+            raise Rejected("有未决回执或未清记录，请先核对")
+        if (
+            not view.get("canObserve")
+            or not view.get("canFifteen")
+            or view.get("finishing") is not False
+        ):
+            raise Rejected("未确认仅在监测专户，请核对模拟会话状态")
+
     def snapshot(self):
         view = dict(self.view, revision=self.revision, environment="demo", orderAccess=False)
         if getattr(self, "resident", None) and self.resident.status:
