@@ -862,6 +862,7 @@ class DemoSession:
         confirmed=False,
         fast_finish=False,
         historical=False,
+        choice=None,
     ):
         """仅显式确认的本机模拟专户。恢复有仓场次只允许查原单、保护和退出。"""
         from .demo_pair import INVALID, PairRun, identity
@@ -877,7 +878,7 @@ class DemoSession:
                 or (historical and (status["startedAt"] or fast_finish))
                 or not status["canFifteen"]
                 or type(seats) is not int
-                or not 2 <= seats <= 5
+                or not (1 if choice else 2) <= seats <= 5
                 or self._strategy
                 or cancelled.is_set()
                 or not binding
@@ -896,6 +897,7 @@ class DemoSession:
                     "pairVersion": version,
                     "pairManifest": manifest,
                     "pairHistorical": status.get("pairHistorical", False),
+                    **({"moduleChoice":choice} if choice else {}),
                 }
                 or prior["limit"] != seats
                 or self._state.get("fifteen") != manifest
@@ -924,6 +926,7 @@ class DemoSession:
                 manifest=manifest,
                 seats=seats,
                 root=(self._home or data_home()) / "pair-monitor",
+                **({"choice":choice} if choice else {}),
             )
             try:
                 if status["startedAt"] and prior != run.record(status["startedAt"]):

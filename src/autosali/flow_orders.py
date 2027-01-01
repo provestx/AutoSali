@@ -183,6 +183,10 @@ def _row(leg, quote, t):
 class Orders:
     """每次最多尝试一腿。续接须同时持有本进程原预测、已登记计划与精确首腿终态。"""
 
+    exact=True
+    group_size=2
+    journal=staticmethod(journal)
+
     def __init__(self, run):
         self.run = run
         # 签名上限之内再给双腿分时波动和账户权益变动预留 2 bp。
@@ -278,7 +282,7 @@ class Orders:
         return tuple(sorted(exits))
 
     def _inventory(self, account, book, original, market, now):
-        _, exits = portfolio.maintenance(account, book, now, limit=self.run.seats, cash=False)
+        _, exits = portfolio.maintenance(account, book, now, limit=self.run.seats, cash=self.run.settings.get("fullBudget",False))
         require(
             not exits
             and type(account.read_at_ms) is type(account.read_span_ms) is int
@@ -314,7 +318,7 @@ class Orders:
                 continue
             if q.symbol in account.positions:
                 q = replace(q, mark=account.positions[q.symbol].mark)
-            if q.symbol not in account.positions or q.symbol in planned:
+            if self.exact and (q.symbol not in account.positions or q.symbol in planned):
                 # 复核第二腿时，首腿也按已冻结组的同一深度约束定价。
                 # 逐腿预算按不利限价计算，预留与原生组合一致的波动余量。
                 cap = account.balance.equity * self.limits.leg_bps / 10000

@@ -1,0 +1,366 @@
+"""独立方向引擎。只消费当场已登记的整组预测，成交状态只来自原模拟账本。"""
+
+from collections import Counter
+from copy import deepcopy
+from decimal import ROUND_CEILING
+from decimal import Decimal as D
+
+from . import demo_portfolio as portfolio
+from .abi.contracts import OPEN, Capability, Prediction
+from .abi.forecast_group import REVIEW, ForecastGroup
+from .abi.pair_inputs import CONTRACT, valid
+from .abi.pair_review import Journal, Leg
+from .abi.runtime import Round, Snapshot
+from .demo_session_orders import QUOTE_MS, amount, intent
+from .flow_orders import INVALID, UNSAFE, Orders, _row, number
+from .strategies.contract import encode
+from .strategies.intent import BUFFER, IMPACT
+from .updates.payload import require, sha
+
+
+def journal(book):
+    legs = []
+    for symbol, row in sorted(book.items()):
+        held = row.get("holding")
+        require(
+            held
+            and held["instId"] == symbol
+            and not any(
+                row.get(k)
+                for k in ("pending", "issue", "residualExit", "exitBlocked", "provisional")
+            ),
+            INVALID,
+        )
+        legs.append(Leg(symbol, symbol, number(held["net"], signed=True)))
+    return Journal(tuple(legs))
+
+
+def inputs(material, module, forecast, prior, now, committed):
+    t = forecast.target_ms
+    _, model, weights, _ = material.entries
+    binding = material.binding
+    synthetic = all(x.receipt.synthetic for x in forecast.groups)
+    cap = Capability(
+        model["artifactSha256"],
+        model["version"],
+        REVIEW,
+        module.native,
+        (),
+        max(binding.first, module.first),
+        min(binding.until, module.until),
+        "offline" if synthetic else binding.scope,
+        OPEN,
+    )
+    context = [material.digest, binding.digests, t, forecast.input_sha256]
+    require(
+        forecast.groups
+        and forecast.selection == binding.digests
+        and forecast.manifest_sha256 == material.digest
+        and forecast.journal_pin == sha(prior.checkpoint())
+        and binding.scope == "okx-demo"
+        and forecast.risk.anchors.input_sha256 == sha(encode(context))
+        and committed < t
+        and cap.first <= t
+        and t + REVIEW.step < cap.until,
+        INVALID,
+    )
+    units = {k: v for fields in CONTRACT.values() for k, v in fields.items()}
+    aux = [forecast.selection, forecast.input_sha256, t, forecast.journal_pin]
+    require(
+        sha(encode([aux, units, [sorted(row.items()) for row in forecast.auxiliary]]))
+        == forecast.auxiliary_sha256,
+        INVALID,
+    )
+    result = {}
+    last = ""
+    for group, row in zip(forecast.groups, forecast.auxiliary, strict=True):
+        r = group.receipt
+        symbol = r.symbol
+        require(
+            type(group) is ForecastGroup
+            and group.spec == forecast.groups[0].spec
+            and group.spec.model_sha256 == cap.digest
+            and group.spec.model_version == cap.version
+            and group.spec.weight_sha256 == weights["artifactSha256"]
+            and group.spec.source_scope == binding.scope
+            and r.synthetic == synthetic
+            and r.input_sha256 == forecast.input_sha256
+            and r.received_ms <= committed
+            and last < symbol == row["symbol"]
+            and row.keys() == units.keys() | {"symbol"}
+            and all(valid(row[k], unit) for k, unit in units.items()),
+            INVALID,
+        )
+        last = symbol
+        head = group.require_current(target_ms=t, now_ms=now, uncertainty_ms=r.uncertainty_ms)[0]
+        mode = cap.route(symbol, t)
+        p = Prediction(
+            cap.digest,
+            cap.version,
+            symbol,
+            head.horizon_seconds,
+            t,
+            r.cutoff_ms,
+            r.issued_ms,
+            group.expires_ms,
+            mode,
+            "native-demo" if mode == "native" else "unvalidated-transfer",
+            cap.scope,
+            head.probability,
+            head.up,
+            D(head.decision_score),
+            head.mean_bps,
+            head.q05_bps,
+            head.q50_bps,
+            head.q95_bps,
+            head.direction_source,
+            head.mean_source,
+            head.quantile_sources,
+        )
+        result[symbol] = (p.check(cap, symbol, t), row)
+    return cap, result
+
+
+def costs(p, row, q, extra, now, notional):
+    require(
+        q.symbol == p.symbol
+        and 0 <= now - q.at_ms < QUOTE_MS
+        and row["exit_risk"] is not None
+        and type(extra) is D
+        and extra.is_finite()
+        and 0 <= extra < 10000
+        and extra.as_tuple().exponent >= -24,
+        UNSAFE,
+    )
+    capacity = min(
+        D(str(row[k])) for k in ("c31_usdt", "capacity_q10_usdt_0", "capacity_q10_usdt_5", "q15")
+    )
+    tail = max(D(0), -p.q05 if p.mean > 0 else p.q95)
+    ongoing = tail * D(str(max(row["exit_risk"], row["tail_any"]))) + extra
+    unit = q.face * q.mark
+    size = (notional / unit // q.lot) * q.lot
+    require(q.minimum <= size <= min(q.bid_units, q.ask_units) and size * unit <= capacity, UNSAFE)
+    floor = max(10, 2 * q.fee_bps) + (q.ask - q.bid) * 10000 / q.mark + 2 * IMPACT
+    gross = max(floor, (q.side(1)[3] + q.side(-1)[3]) * 10000 / unit)
+    return ongoing, ongoing + BUFFER + gross, capacity
+
+
+class Directional(Orders):
+    group_size = 1
+    exact = False
+    journal = staticmethod(journal)
+
+    def residual(self, session, account):
+        return ()
+
+    def _round(self, session, account, book, f, market, extra):
+        run = self.run
+        now = self._clock(f.target_ms)
+        prior = journal(book)
+        require(
+            run._ready(session)
+            and set(account.positions) == set(book)
+            and run.market.published is f
+            and run.market.additional_bps == extra,
+            INVALID,
+        )
+        inv = self._inventory(account, book, prior, market, now)
+        if self._last != f.target_ms:
+            require(f.target_ms > self._last, INVALID)
+            committed = run.market.take_group(f)
+            self.cap, self.pool = inputs(run.market.materials, run.module, f, prior, now, committed)
+            require(self.cap.scope == "okx-demo", INVALID)
+            self.frozen_forecast = f
+            self.frozen_fees = extra.copy()
+            self._last = f.target_ms
+            self.committed = committed
+            self.original = {x.symbol: x.units for x in prior.positions}
+            self.sent = {}
+            self.attempts = set()
+            self.done = False
+        require(self.frozen_forecast is f and self.frozen_fees == extra, INVALID)
+        require(all(account.positions[k].mark > 0 for k in book), INVALID)
+        positions = {}
+        for leg in prior.positions:
+            name = leg.symbol
+            if name in self.original:
+                require(leg.units == self.original[name], INVALID)
+            else:
+                client, units = self.sent[name]
+                require(book[name]["holding"]["clOrdId"] == client and leg.units == units, INVALID)
+            q = market[name]
+            positions[name] = (1 if leg.units > 0 else -1) * max(
+                1, int(abs(leg.units) * q.face * q.mark * 10000 / inv.equity)
+            )
+        require(set(positions) == self.original.keys() | self.sent.keys(), INVALID)
+        r = Round(Snapshot(self.cap, run.rule, run.seats), self._last, self.pool)
+        counts = Counter()
+        self.cost = {}
+        for name, (p, row) in self.pool.items():
+            if name in self.sent:
+                continue
+            if row["exit_risk"] is None:
+                counts["合约·退出风险未知"] += 1
+                continue
+            if name not in market or name not in extra:
+                counts["合约·报价或费用缺失"] += 1
+                continue
+            nominal = inv.equity * abs(positions.get(name, run.rule.targetBps)) / 10000
+            try:
+                ongoing, total, limit = costs(p, row, market[name], extra[name], now, nominal)
+            except ValueError:
+                counts["合约·容量或成本不符"] += 1
+                continue
+            cost = (ongoing if name in positions else total).quantize(
+                D("1e-16"), rounding=ROUND_CEILING
+            )
+            i = r.register(name, p, self.committed, positions, cost)
+            self.cost[name] = (ongoing, limit)
+            counts[
+                {"enter": "可新增", "exit": "退出", "hold": "续持", "skip": "未达到开仓条件"}[
+                    i.action
+                ]
+            ] += 1
+        exits = []
+        for name in self.original:
+            if name not in r.decisions:
+                exits.append(name)
+                continue
+            i = r.decisions[name].intent
+            r.consume(name, i, now, positions, verified=True, scope=self.cap.scope)
+            if i.action == "exit":
+                exits.append(name)
+        names = [s for s in r.ranked() if s not in self.attempts]
+        possible = names and len(book) < run.seats and not exits
+        run.market._show(
+            screenTarget=self._last,
+            screenCounts=self.quote_counts | dict(counts),
+            decisionTarget=self._last,
+            decision="EXIT" if exits else "OPEN" if possible else "HOLD" if book else "FLAT",
+            decisionReason="独立多空复评完成"
+            if exits or possible or book
+            else "没有覆盖成本和风险的方向信号",
+        )
+        self.done = not possible or bool(exits)
+        self.round = r
+        return tuple(exits), names if possible else []
+
+    def step(self, session, account, *, additional_bps):
+        f = self.run.market.published
+        if not f or not self.run._ready(session):
+            return None
+        if self._last == f.target_ms and getattr(self, "done", False):
+            return None
+        book = session._state.get("book", {})
+        try:
+            market = self._market(session, account, f, additional_bps)
+            exits, names = self._round(session, account, book, f, market, additional_bps)
+            if (
+                exits
+                or not names
+                or any(x["holding"]["exitAt"] <= f.target_ms for x in book.values())
+            ):
+                return exits
+            name = names[0]
+            self.attempts.add(name)
+            side = self.round.decisions[name].intent.target_bps
+            q = market[name]
+            row = _row(Leg(name, name, D(1 if side > 0 else -1)), q, f.target_ms)
+            portfolio.validate(
+                account, book, self._clock(f.target_ms), limit=self.run.seats, strategy=self.run
+            )
+            self._armed = (session, deepcopy(book), row.copy(), q, account.read_at_ms)
+            self._priced = False
+            order, quote = self.run.api.short_horizon_order(account, row, book)
+            require(self._armed is None and self._priced, INVALID)
+        except (ArithmeticError, ValueError, TypeError, KeyError):
+            self._armed = None
+            self.run.api.discard_entry()
+            session._view["experimentStatus"] = "独立多空未通过本轮复核，保留保护和退出。"
+            return None
+        pending = intent(
+            order, row["decisionId"], order.signal.terms.mark, session._journal.session_id
+        )
+        pending.update(exitAt=f.target_ms + REVIEW.step, entryUntil=f.target_ms + 60000)
+        self.sent[name] = (order.client_id, order.quantity * order.side)
+        skipped = session._submit(
+            pending,
+            **self.run.api.sizing,
+            quote_ms=quote,
+            exitBlocked=False,
+            cooldown=f.target_ms + REVIEW.step,
+            leverage=order.leverage,
+            face=amount(order.signal.instrument.contract_value),
+            reserve=pending["reserve"],
+            direction=row["side"],
+            quantity=pending["body"]["sz"],
+            filled="0",
+            report="intent",
+        )
+        if not skipped:
+            self.run.entered += 1
+        return ()
+
+    def preflight(self, row, at, occupied):
+        require(self._armed is not None, INVALID)
+        session, book, expected, q, stamp = self._armed
+        now = self._clock(self._last)
+        require(
+            self.run._ready(session)
+            and row == expected
+            and book == occupied == session._state.get("book", {})
+            and 0 <= now - stamp < QUOTE_MS
+            and 0 <= now - q.at_ms < QUOTE_MS,
+            INVALID,
+        )
+        i = self.round.decisions[q.symbol].intent
+        self.round.validate(q.symbol, i, at, book, verified=True, scope=self.cap.scope)
+        require(i.action == "enter" and row["side"] == i.side, INVALID)
+        return i.side
+
+    def recheck(self, row, order, sizing):
+        _, _, expected, q, _ = self._armed
+        now = self._clock(self._last)
+        fee, spread, slip = (
+            number(sizing[k]) for k in ("entryFeeBps", "entrySpreadBps", "entrySlipBps")
+        )
+        d = self.round.decisions[q.symbol]
+        ongoing, capacity = self.cost[q.symbol]
+        require(
+            row == expected
+            and order.symbol == q.symbol
+            and order.side * d.intent.target_bps > 0
+            and order.ioc
+            and not order.reduce_only
+            and not self._priced
+            and fee <= 5
+            and 0 <= now - sizing["entryQuoteAt"] < QUOTE_MS
+            and order.reservation.notional <= capacity
+            and q.minimum <= order.quantity <= min(q.bid_units, q.ask_units)
+            and order.quantity % q.lot == 0,
+            UNSAFE,
+        )
+        mark = order.signal.terms.mark
+        fill_cost = max(D(0), (order.price - mark) * order.side) * 10000 / mark
+        cost = (
+            ongoing
+            + BUFFER
+            + 2 * max(fee + spread + max(IMPACT, slip), fill_cost + fee * order.price / mark)
+        )
+        require(self.run.rule.recheck(d.prediction, max(d.cost, cost)), UNSAFE)
+        self._priced = True
+
+    def consume(self, row, at, occupied):
+        side = self.preflight(row, at, occupied)
+        require(self._priced, INVALID)
+        name = row["instId"]
+        self.round.consume(
+            name,
+            self.round.decisions[name].intent,
+            at,
+            occupied,
+            verified=True,
+            scope=self.cap.scope,
+        )
+        self._armed = None
+        return side

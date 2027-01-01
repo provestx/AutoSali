@@ -462,7 +462,11 @@ class Control:
                     raise Rejected("管理请求格式异常")
                 window = req.get("_window")
                 self.window_request(req, writer.get_extra_info("socket"))
-                if req.get("op") == "modeParts":
+                if req.get("op") == "demoModules":
+                    from .demo_modules import dispatch
+
+                    data = await dispatch(self, req, window, writer.get_extra_info("socket"))
+                elif req.get("op") == "modeParts":
                     from .mode_parts import dispatch
 
                     data = await dispatch(self, req, window, writer.get_extra_info("socket"))

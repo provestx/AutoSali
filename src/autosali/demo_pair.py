@@ -1,5 +1,6 @@
 """官方模拟配对运行器。后台持有行情线程，账户、授权和写操作始终在原会话串行路径。"""
 
+from copy import deepcopy
 from threading import Event
 
 from . import demo_fifteen as fifteen
@@ -9,8 +10,10 @@ from .abi.compatibility import DEMO, group_policy
 from .abi.flow_source import SCHEMA
 from .abi.forecast_group import REVIEW
 from .demo_review import GRACE, MAX_EXTENSIONS
+from .demo_three_strategy import CASH, FULL
 from .flow_market import FlowMarket
 from .settings import Rejected
+from .strategies import modules
 from .updates.payload import require
 
 INVALID = "配对操作与本场确认的模型、策略、席位或模拟专户不符"
@@ -22,18 +25,29 @@ def identity(record):
         return {}
     require(
         type(pair) is dict
-        and set(pair) - {"historical"} == {"schema", "version", "manifest", "selection"}
+        and set(pair) - {"historical", "moduleChoice"}
+        == {"schema", "version", "manifest", "selection"}
         and ("historical" not in pair or pair["historical"] is True)
         and pair["schema"] == SCHEMA
         and pair["manifest"] == record["model"]
         and type(pair["version"]) is str
         and type(pair["selection"]) is list
         and len(pair["selection"]) == 4
-        and record["options"] == fifteen.options(fifteen.STRICT, record["limit"] * 5),
+        and (
+            "moduleChoice" not in pair
+            or modules.valid_choice(pair["moduleChoice"])
+            and pair["moduleChoice"]["policy"] == record["entry"]["digest"]
+        )
+        and record["options"]
+        == fifteen.options(
+            fifteen.STRICT,
+            FULL if pair.get("moduleChoice", {}).get("budget") == CASH else record["limit"] * 5,
+        ),
         INVALID,
     )
     return {
         "pairVersion": pair["version"],
+        **({"moduleChoice": pair["moduleChoice"]} if "moduleChoice" in pair else {}),
         "pairManifest": pair["manifest"],
         "pairHistorical": pair.get("historical", False),
     }
@@ -44,8 +58,8 @@ class PairRun:
     flat_account = None
     entered = 0
 
-    def __init__(self, *, api, version, manifest, seats, root, historical=False):
-        require(type(seats) is int and 2 <= seats <= 5, INVALID)
+    def __init__(self, *, api, version, manifest, seats, root, historical=False, choice=None):
+        require(type(seats) is int and (1 if choice else 2) <= seats <= 5, INVALID)
         self.api = api
         self.seats = seats
         self.target = 5 * seats
@@ -76,12 +90,36 @@ class PairRun:
             }
             if historical is True:
                 self.pair["historical"] = True
-            self.orders = flow_orders.Orders(self)
+            self.module = None
+            if choice is not None:
+                from .flow_directional import Directional
+
+                target = REVIEW.next(api.timeline_ms())
+                self.module = modules.Library().load(m, target, choice)
+                self.rule = self.module.rule
+                require(
+                    seats <= self.rule.maxPositions
+                    and (self.module.engine == "directional.v1" or seats >= 2),
+                    INVALID,
+                )
+                self.pair["moduleChoice"] = self.module.frozen(choice["budget"])
+                self.target = FULL if choice["budget"] == CASH else self.target
+                self.settings = fifteen.options(self.mode, self.target)
+                self.orders = {"directional.v1": Directional, "relative.v1": flow_orders.Orders}[
+                    self.module.engine
+                ](self)
+            else:
+                self.orders = flow_orders.Orders(self)
             self._handled = None
             self._progress = None
         except BaseException:
             self.close()
             raise
+
+    def valid(self, t):
+        return self.binding.valid(t) and (
+            self.module is None or self.module.first <= t < self.module.until
+        )
 
     def authorized(self, api, target_percent):
         return (
@@ -90,7 +128,13 @@ class PairRun:
             and target_percent == self.target
             and self.binding == self.market.materials.binding
             and self.pair["selection"] == list(self.binding.digests)
-            and self.binding.valid(REVIEW.next(api.timeline_ms()))
+            and (
+                self.module is None
+                or self.module.frozen(self.pair["moduleChoice"]["budget"])
+                == self.pair["moduleChoice"]
+                and self.rule == self.module.rule
+            )
+            and self.valid(REVIEW.next(api.timeline_ms()))
         )
 
     def record(self, started):
@@ -99,8 +143,8 @@ class PairRun:
             "limit": self.seats,
             "model": self.pair["manifest"],
             "startedAt": started,
-            "options": self.settings,
-            "pair": self.pair,
+            "options": self.settings.copy(),
+            "pair": deepcopy(self.pair),
         }
 
     def close(self):
@@ -109,11 +153,11 @@ class PairRun:
             self.market.close()
 
     def preflight(self, row, at, occupied):
-        require(not self.closed.is_set() and self.binding.valid(row["targetStart"]), INVALID)
+        require(not self.closed.is_set() and self.valid(row["targetStart"]), INVALID)
         return self.orders.preflight(row, at, occupied)
 
     def consume(self, row, at, occupied):
-        require(not self.closed.is_set() and self.binding.valid(row["targetStart"]), INVALID)
+        require(not self.closed.is_set() and self.valid(row["targetStart"]), INVALID)
         return self.orders.consume(row, at, occupied)
 
     def before_account(self, session):
@@ -143,7 +187,7 @@ class PairRun:
         if self.orders.plan or any(l.get("pending") for l in book.values()):
             return
         try:
-            progress = self.market.step(flow_orders.journal(book))
+            progress = self.market.step(getattr(self.orders, "journal", flow_orders.journal)(book))
         except (KeyError, ValueError, TypeError, ArithmeticError, Rejected, OSError):
             session._view["experimentStatus"] = "无法确认行情或持仓，本轮只检查保护和退出。"
             self._progress = None
@@ -212,26 +256,30 @@ class PairRun:
         book = session._state["book"]
         target = min(book[s]["holding"]["exitAt"] for s in due)
         exits = None
+
+        def group_of(s):
+            return s if self.orders.group_size == 1 else book[s].get("pairGroup")
+
         capped = {
-            book[s]["pairGroup"]
+            group_of(s)
             for s in due
-            if book[s].get("extensions", 0) >= MAX_EXTENSIONS and book[s].get("pairGroup")
+            if book[s].get("extensions", 0) >= MAX_EXTENSIONS and group_of(s)
         }
         if (
             not blocked
             and self._ready(session)
             and self._progress
             and self._progress.get("issuedMs") == target
-            and self.binding.valid(target)
-            and self.binding.valid(target + REVIEW.step)
+            and self.valid(target)
+            and self.valid(target + REVIEW.step)
             and target <= session._now() < target + GRACE
             and all(book[s]["holding"]["exitAt"] == target for s in due)
         ):
             exits = self.orders.step(session, account, additional_bps=self.market.additional_bps)
         if exits is None or not self._ready(session):
             exits = tuple(due)
-        groups = capped | {book[s].get("pairGroup") for s in exits if s in book}
-        exiting = {s for s in due if book[s].get("pairGroup") in groups}
+        groups = capped | {group_of(s) for s in exits if s in book}
+        exiting = {s for s in due if group_of(s) in groups}
         kept = set(due) - exiting
         if kept:
             # 整组只提交一次续期检查点，崩溃不能让同组两腿跨格。
@@ -241,11 +289,11 @@ class PairRun:
                 leg = book[name]
                 held = leg["holding"]
                 now = session._now()
-                group = leg.get("pairGroup")
-                mates = [s for s in kept if book[s].get("pairGroup") == group]
+                group = group_of(name)
+                mates = [s for s in kept if group_of(s) == group]
                 if (
                     not group
-                    or len(mates) != 2
+                    or len(mates) != self.orders.group_size
                     or now >= target + GRACE
                     or leg.get("extensions", 0) >= MAX_EXTENSIONS
                     or not portfolio.scoped(account, name).covered(held, now)
@@ -266,7 +314,7 @@ class PairRun:
                         "previousExitAt": target,
                         "nextReviewAt": target + REVIEW.step,
                         "reviewedAt": now,
-                        "reason": "多空仓位均通过保护、收益和风险检查，继续持有一个周期。",
+                        "reason": "仓位通过保护、收益和风险检查，继续持有一个周期。",
                     }
                 )
             else:
@@ -284,11 +332,7 @@ class PairRun:
         if not self._ready(session) or not (self._progress or self.orders.plan):
             return
         target = self.orders.plan["target"] if self.orders.plan else self._progress.get("issuedMs")
-        if (
-            not target
-            or not self.binding.valid(target)
-            or not target <= session._now() < target + 60_000
-        ):
+        if not target or not self.valid(target) or not target <= session._now() < target + 60_000:
             return
         exits = self.orders.step(session, account, additional_bps=self.market.additional_bps)
         if exits:

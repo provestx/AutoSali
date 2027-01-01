@@ -1793,7 +1793,7 @@ class DemoAPI:
             sizing=self.sizing,
             settled=settled,
             target_bps=self._fifteen.rule.targetBps if self._fifteen else None,
-            **({"exact_units": self._fifteen.orders.units(forecast)} if pair else {}),
+            **({"exact_units": self._fifteen.orders.units(forecast)} if pair and self._fifteen.orders.exact else {}),
         )
         portfolio.budget(
             funds,

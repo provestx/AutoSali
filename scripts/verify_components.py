@@ -81,9 +81,12 @@ def checked_catalog(kind, root, digest):
                 "占用已登记的历史策略身份",
             )
     with stage("E_PATH", "目录只能包含索引和列明的数据文件"):
+        extra = (
+            {"modules.json"} if kind == "strategy" and (root / "modules.json").exists() else set()
+        )
         require(
             {p.name for p in root.iterdir()}
-            == {"catalog.json", *(key + ".json" for key in entries)}
+            == {"catalog.json", *(key + ".json" for key in entries)} | extra
         )
     for key, entry in entries.items():
         with stage("E_CAPABILITY", "读取协议或宿主能力不匹配"):
@@ -91,6 +94,13 @@ def checked_catalog(kind, root, digest):
         with stage("E_PACKAGE", "包内容、摘要、维度或已知向量不符"):
             payload = file_bytes(root / (key + ".json"), entry["bytes"])
             protocol.verify(payload, entry, kind)
+    if extra:
+        from autosali.strategies.modules import validate_registry
+        from autosali.updates.payload import sha
+
+        with stage("E_MODULE", "独立模块目录未通过预检"):
+            data = file_bytes(root / "modules.json", 524288)
+            validate_registry(data, sha(data), index)
     return index
 
 
@@ -136,6 +146,34 @@ def verify(args):
         if kind == "strategy":
             with stage("E_LEGACY", "历史策略的四行摘要、目录或源包不完整"):
                 check_legacy(args.legacy_root, message)
+            with stage("E_MODULE", "请核对独立模块摘要及追加历史"):
+                from autosali.strategies.modules import STRATEGY
+                from autosali.updates.payload import sha
+
+                path = args.directory / "modules.json"
+                prior = args.previous / "modules.json" if args.previous else None
+                if path.exists():
+                    raw = file_bytes(path, 524288)
+                    require(
+                        message.count(STRATEGY) == 1
+                        and f"{STRATEGY}: {sha(raw)}" in message.splitlines()
+                    )
+                    new = decode(raw)
+                    if prior and prior.exists():
+                        before = file_bytes(prior, 524288)
+                        old = decode(before)
+                        require(
+                            raw == before
+                            or (
+                                new["revision"] == old["revision"] + 1
+                                and new["entries"][: len(old["entries"])] == old["entries"]
+                                and set(old["revoked"]) <= set(new["revoked"])
+                            )
+                        )
+                    else:
+                        require(new["revision"] == 1)
+                else:
+                    require(STRATEGY not in message and not (prior and prior.exists()))
     else:
         with stage("E_PIN", "核对旧版发布物需提供提交正文"):
             require(args.legacy_root is None)
