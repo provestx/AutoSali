@@ -14,6 +14,7 @@ from .abi.market_input import FREEZE, ISSUE
 from .abi.pair_review import Journal
 from .flow_market_feed import MINUTE, PLAN, STEP, Book, Public, costs
 from .flow_market_tape import Tape, evaluate
+from .okx.demo_clock import ticks
 from .settings import Rejected
 from .strategies.pair_net import screening
 from .updates.payload import require
@@ -22,9 +23,24 @@ from .updates.payload import require
 def _reason(exc):
     reason = str(exc) if isinstance(exc, Rejected) else ""
     for text, message in (
+        ("clock_expired", "交易所时间样本已过期"),
+        ("clock_jump", "校时期间检测到时钟跳变"),
+        ("clock_consensus", "交易所时间样本不一致"),
+        ("clock_rtt", "交易所校时往返过慢"),
+        ("clock_window", "交易所时间与本机偏差超限"),
+        ("校时失败 network", "交易所校时连接中断"),
+        ("校时失败 rate_limit", "交易所校时请求受限"),
+        ("校时失败 unavailable", "交易所校时服务暂不可用"),
+        ("校时失败 invalid", "交易所校时响应无效"),
+        ("截止", "采集时间已过，本轮已跳过"),
+        ("分钟页缺行", "分钟行情缺行"),
+        ("分钟线冲突", "分钟行情前后不一致"),
+        ("分钟线发生修正", "分钟行情出现修正"),
+        ("采集未完成", "截止前未能收齐行情"),
         ("校时", "交易所校时暂不可用"),
         ("时钟", "交易所时间偏差过大"),
         ("限频", "行情请求过于频繁"),
+        ("网络", "公开行情连接中断"),
         ("预热", "分钟行情还不完整"),
         ("冻结前缺", "未能及时取得收盘数据"),
         ("资金费", "资金费数据不完整"),
@@ -39,7 +55,6 @@ def _reason(exc):
         ("超时", "计算超时，本轮已跳过"),
         ("名单", "合约列表尚未确认"),
         ("成交", "成交数据尚不完整"),
-        ("网络", "公开行情连接中断"),
     ):
         if text in reason:
             return message
@@ -264,6 +279,9 @@ class FlowMarket:
             history = History(book, self._history)
             self._show(
                 historyTarget=t,
+                historyClockError="",
+                historyClockAge=None,
+                historyClockRetries=0,
                 historyReason="",
                 cachedMinutes=0,
                 historyReady=0,
@@ -318,7 +336,11 @@ class FlowMarket:
         finally:
             public.close()
             self._show(
-                historyMs=int(1000 * (time.monotonic() - started)), historyRequests=public.requests
+                historyMs=int(1000 * (time.monotonic() - started)),
+                historyRequests=public.requests,
+                historyClockError=getattr(public, "clock_error", ""),
+                historyClockRetries=getattr(public, "clock_retries", 0),
+                historyClockAge=getattr(public, "clock_age", None),
             )
 
     def _schedule(self, t, missing):
@@ -375,11 +397,50 @@ class FlowMarket:
                 elif s in prefix and clean(s):
                     q = prefix[s]
                 else:
+                    self._show(valuationGap=s)
                     return baseline, None
                 values.append([s // MINUTE, q])
             raw = pair.warm(t, values, history_pin=pair.kernel.marks.digest(values))
             prior = raw, sha(raw)
         return baseline, prior
+
+    def _gap_report(self, gaps):
+        from collections import Counter
+
+        self._show(
+            gapCount=len(gaps), gapKinds=dict(Counter(_reason(Rejected(v)) for v in gaps.values()))
+        )
+
+    def _before_record(self, read, cutoff):
+        # 仅包装无写入的前置读取，绝不重放整轮、预测登记、签发或执行。
+        try:
+            return read()
+        except Rejected as exc:
+            if (
+                self._status.get("recorded")
+                or self._status.get("readRetryPhase")
+                or not str(exc).startswith(
+                    (
+                        "匿名行情网络错误 ",
+                        "公开行情限频 ",
+                        "交易所校时失败 network",
+                        "交易所校时失败 rate_limit",
+                        "交易所校时失败 unavailable",
+                        "交易所校时失败 clock_rtt",
+                        "交易所校时异常 clock_expired",
+                    )
+                )
+            ):
+                raise
+            if self._stop.is_set() or ticks() + 3000 >= self._freeze_tick:
+                raise
+            self._show(readRetryPhase=self._status["status"], readRetryReason=_reason(exc))
+            self._feed.wait(500)
+            now, u = self._feed.sync()
+            require(now + u + 2000 < cutoff and not self._stop.is_set(), "重新采集已截止")
+            result = read()
+            self._show(readRecovered=True)
+            return result
 
     def _slot(self, t):
         feed, book, pair, tape = self._feed, self._book, self._pair, self._tape
@@ -399,13 +460,23 @@ class FlowMarket:
             missedDeadline=False,
             issueTarget=0,
             historyUsed=0,
+            phaseFailed="",
+            readRetryPhase="",
+            readRetryReason="",
+            readRecovered=False,
+            missingCosts=None,
+            gapCount=0,
+            gapKinds={},
+            recentFallbacks=0,
+            valuationChecked=False,
+            valuationGap=None,
             recorded=0,
         )
         feed.until(t - STEP + 1000)
-        catalog = feed.catalog(t)
+        catalog = self._before_record(lambda: feed.catalog(t), t - MINUTE - 20_000)
         book.prepare(t, catalog)
         self._show(status="labels", reason="正在核对到期的预测结果", pool=len(catalog))
-        book.notice(feed.current(), t)
+        book.notice(self._before_record(feed.current, book.end - 20_000), t)
         tape.schedules(book.edges)
         expected = self._ingest(t)
         try:
@@ -414,13 +485,19 @@ class FlowMarket:
             # 估值状态损坏不得授权，但不能中断独立观察的采集。
             prior = None
             self._show(labelReason="估值状态未核清，保留观察")
-        now, u = feed.sync()
+        now, u = self._before_record(feed.sync, book.end - 20_000)
         book.warm_end = min(book.end - MINUTE, ((now - u - 5000) // MINUTE) * MINUTE)
         self._show(status="warm", ready=0, reason="正在读取已收盘的分钟行情")
-        _, gaps = feed.batch(
-            book.warm, book.names, book.end - 20_000, progress=lambda n: self._show(ready=n)
+        # 已收盘的分钟页按规格和时间去重，只允许在原截止前重查缺页。
+        _, gaps = self._before_record(
+            lambda: feed.batch(
+                book.warm, book.names, book.end - 20_000, progress=lambda n: self._show(ready=n)
+            ),
+            book.end - 20_000,
         )
+        self._show(recentFallbacks=len(getattr(book, "recent_fallbacks", ())))
         if gaps:
+            self._gap_report(gaps)
             first = next(iter(gaps))
             raise Rejected(f"预热缺 {len(gaps)} 币，{first} {gaps[first]}")
         self._show(status="funding", currentFeesReady=0, reason="正在核对结算记录")
@@ -438,15 +515,15 @@ class FlowMarket:
         self._show(valuation=prior is not None)
         # 任何一个进入排名的币缺费率，均由独立冻结检查拒绝本格。
         self._show(status="tail", reason="等待最新一分钟收盘")
-        feed.until(book.end - 10_000)
+        self._before_record(lambda: feed.until(book.end - 10_000), book.end - 10_000)
         try:
             historical, prior = self._bootstrap(t, expected, prior, schedule=False)
         except (ValueError, KeyError, TypeError, ArithmeticError, OSError, sqlite3.Error) as exc:
             historical, prior = {}, None
             self._show(labelReason=_reason(exc))
-        self._show(valuation=prior is not None, historyUsed=len(historical))
+        self._show(valuationChecked=True, valuation=prior is not None, historyUsed=len(historical))
         cutoff = t - FREEZE - 1000
-        at, uncertainty = feed.sync(force=True, deadline=cutoff)
+        at, uncertainty = feed.sync(force=True, deadline=cutoff, deadline_tick=self._freeze_tick)
         if at + uncertainty >= cutoff:
             self._show(missedDeadline=True)
             raise Rejected("校时完成时已过行情截止时间")
@@ -460,6 +537,7 @@ class FlowMarket:
             progress=lambda n: self._show(tailReady=n),
         )
         if gaps:
+            self._gap_report(gaps)
             first = next(iter(gaps))
             raise Rejected(f"冻结前缺 {len(gaps)} 币，{first} {gaps[first]}")
         for name, error in errors.items():
@@ -476,6 +554,7 @@ class FlowMarket:
             tape.schedules(book.edges)
         except (ValueError, KeyError, TypeError, ArithmeticError):
             extra = {}
+        self._show(missingCosts=len(set(ranks) - extra.keys()))
         feed.until(t - ISSUE + data["uncertainty_ms"])
         now, u = feed.clock()
         data["issued_ms"] = now
@@ -494,7 +573,11 @@ class FlowMarket:
             reason=self._status.get("labelReason") or "已有预测，等待实际行情验证",
         )
         if prior is None:
-            self._show(reason="正在核对连续行情，暂不开仓。")
+            gap = self._status.get("valuationGap")
+            reason = (
+                "连续估值缺少已核验的成交额，暂不开仓。" if gap else "正在核对连续行情，暂不开仓。"
+            )
+            self._show(reason=self._status.get("labelReason") or reason)
             return
         state, state_pin = prior
         advanced = pair.advance(t, pin, state, state_pin)
@@ -532,25 +615,35 @@ class FlowMarket:
             while not self._stop.is_set():
                 t = None
                 try:
-                    now, _ = feed.sync()
+                    before_sync = ticks()
+                    now, uncertainty = feed.sync()
                     t = REVIEW.next(now)
                     if t != completed and t - now > FREEZE:
                         began = time.monotonic()
                         before = feed.requests
                         retries = getattr(feed, "clock_retries", 0)
+                        waits = getattr(feed, "wait_recoveries", 0)
                         feed.clock_error = ""
-                        completed = t
+                        feed.clock_age = None
+                        self._freeze_tick = before_sync + (t - FREEZE - 1000 - now - uncertainty)
                         try:
                             self._slot(t)
                         finally:
+                            completed = t
                             self._show(
                                 slotMs=int(1000 * (time.monotonic() - began)),
                                 slotRequests=feed.requests - before,
                                 clockRetries=getattr(feed, "clock_retries", 0) - retries,
                                 clockError=feed.clock_error,
+                                clockAge=feed.clock_age,
+                                waitRecoveries=getattr(feed, "wait_recoveries", 0) - waits,
                             )
                 except Exception as e:  # noqa: BLE001 - 公共采集故障不得退出保护线程。
-                    self._show(status="blocked", reason=_reason(e))
+                    self._show(
+                        phaseFailed=self._status.get("status", ""),
+                        status="blocked",
+                        reason=_reason(e),
+                    )
                 if self._stop.is_set():
                     break
                 try:

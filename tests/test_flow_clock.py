@@ -4,6 +4,7 @@ import time
 from threading import Event, Lock
 from types import SimpleNamespace as NS
 
+import pytest
 from test_local_risk import PIN, T
 
 from autosali import flow_history_feed
@@ -13,7 +14,9 @@ from autosali.flow_market_tape import Tape
 from autosali.updates.payload import decode
 
 
-def test_clock(tmp_path, monkeypatch):
+@pytest.mark.parametrize("anchor", ["fresh", "missing", "expired"])
+@pytest.mark.parametrize("fail_issue", [False, True])
+def test_clock(tmp_path, monkeypatch, anchor, fail_issue):
     m = FlowMarket.__new__(FlowMarket)
     m._tape = Tape(tmp_path, PIN)
     m._lock, m._stop = Lock(), Event()
@@ -78,6 +81,7 @@ def test_clock(tmp_path, monkeypatch):
     from autosali.okx import demo_clock
     from autosali.settings import Rejected
 
+    monkeypatch.setattr(fm, "ticks", lambda: now)
     monkeypatch.setattr(market, "ticks", lambda: now)
     monkeypatch.setattr(demo_clock, "ticks", lambda: now)
     monkeypatch.setattr(market, "now_ms", lambda: now)
@@ -94,13 +98,23 @@ def test_clock(tmp_path, monkeypatch):
 
     def sync(**kw):
         if kw.get("force") and now == T + STEP - MINUTE - 10000:
-            public.time.anchor = demo_clock.Anchor(now, now, 0, 0)
-            public.time.valid = True
+            if anchor != "missing":
+                start = now - (60094 if anchor == "expired" else 0)
+                public.time.anchor = demo_clock.Anchor(start, start, 0, 0)
+                public.time.valid = True
             result = public.sync(**kw)
             feed.clock_retries = public.clock_retries
             feed.clock_error = public.clock_error
             return result
         return now, 0
+
+    attempts = []
+
+    def catalog(t):
+        attempts.append(t)
+        if t == T + STEP and attempts.count(t) == 1:
+            raise Rejected("匿名行情网络错误 public/instruments")
+        return {"a": {}}
 
     public.wait = lambda delay: until(now + delay)
     public._get = read
@@ -109,7 +123,8 @@ def test_clock(tmp_path, monkeypatch):
         clock=lambda: (now, 0),
         requests=0,
         until=until,
-        catalog=lambda t: {"a": {}},
+        catalog=catalog,
+        wait=public.wait,
         current=dict,
         batch=lambda *a, **kw: ({}, {}),
         close=public.close,
@@ -134,6 +149,12 @@ def test_clock(tmp_path, monkeypatch):
             {},
         ),
     )
+
+    def issue(journal, data, **kw):
+        issues.append((data["target_ms"], set(kw["history"])))
+        if fail_issue:
+            raise Rejected("匿名行情网络错误 public/time")
+
     m._pair = NS(
         store=NS(_profile=lambda t: "p", _path=lambda p, t, k: tmp_path / f"{t}.{k}"),
         kernel=NS(marks=NS(digest=lambda x: PIN)),
@@ -141,7 +162,7 @@ def test_clock(tmp_path, monkeypatch):
         record=record,
         advance=lambda *a: b"next",
         published=None,
-        issue=lambda journal, data, **kw: issues.append((data["target_ms"], set(kw["history"]))),
+        issue=issue,
     )
     m._history = NS(baseline=lambda pair, s, slot, compute: s)
     monkeypatch.setattr(
@@ -154,11 +175,19 @@ def test_clock(tmp_path, monkeypatch):
     with m._tape.connect() as db:
         rows = [decode(x[0]) for x in db.execute("select data from progress order by t")]
     assert len(rows) == 3, rows
+    assert attempts == [T, T + STEP, T + STEP, T + 2 * STEP]
+    assert rows[1]["readRecovered"] and rows[1]["readRetryPhase"] == "catalog"
+    assert public.time.valid and public.time.anchor.midpoint >= T + STEP - MINUTE - 10000
     assert len(samples) == 4 and rows[1]["clockRetries"] == 1 and rows[1]["clockError"] == "network"
     assert records == [T, T + STEP]
     assert issues == [(T + STEP, set(range(T - 103 * STEP, T - 7 * STEP, STEP)))]
     assert rows[0]["historyUsed"] == 0 and rows[0]["issueTarget"] == 0
-    assert rows[1]["historyUsed"] == 96 and rows[1]["issueTarget"] == T + STEP
+    assert rows[1]["historyUsed"] == 96 and rows[1]["issueTarget"] == (
+        0 if fail_issue else T + STEP
+    )
+    assert rows[1]["recorded"] == T + STEP and not rows[1]["notRecorded"]
+    if fail_issue:
+        assert rows[1]["phaseFailed"] == "observed" and rows[1]["status"] == "blocked"
     assert rows[2]["notRecorded"] and rows[2]["missedDeadline"]
     assert rounds[0]["targetMs"] == T and not rounds[0]["valuation"]
     assert rounds[0]["historyUsed"] == 0 and not rounds[0]["issued"]
@@ -167,7 +196,7 @@ def test_clock(tmp_path, monkeypatch):
         "mature": 0,
         "history": 96,
         "historyUsed": 96,
-        "issued": True,
+        "issued": not fail_issue,
         "valuation": True,
     }
     assert m._status["skippedTarget"] == T + 2 * STEP and m._status["skippedReason"]
