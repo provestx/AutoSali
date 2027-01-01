@@ -156,3 +156,16 @@ def test_switch_and_revocation(tmp_path, monkeypatch):
     with pytest.raises(Rejected):
         choose(3, b)
     assert slots.snapshot("15min")[0] == 3 and slots.snapshot("1d")[0] == 0
+
+
+def test_legacy_only(monkeypatch):
+    from autosali.control.mode_parts import catalog
+
+    client = Transport()
+    record = client.release().record
+    monkeypatch.setattr(mr.flow_source, "_transport", lambda: client)
+    for mode in mr.MODES:
+        assert catalog(mode) == []
+    record["commit"]["message"] += "\n" + mr.LABEL + ": " + "a" * 64
+    with pytest.raises(Rejected, match="签名目录"):
+        catalog("3min")

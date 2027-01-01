@@ -13,7 +13,10 @@ from autosali.updates.payload import decode, fields, require
 
 
 def catalog(mode):
-    _, doc, strategies, _ = release.discover()
+    try:
+        _, doc, strategies, _ = release.discover()
+    except release.Unavailable:
+        return []
     options = []
     for pin, row in doc["entries"].items():
         if row["mode"] == mode and pin not in doc["revoked"]:

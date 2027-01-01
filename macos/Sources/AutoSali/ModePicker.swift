@@ -25,6 +25,11 @@
           if busy { ProgressView().controlSize(.small) }
         }
         if let p = choices, p.mode == mode {
+          let missing = roles.indices.filter { i in !p.options.contains { $0.role == roles[i] } }
+          if !missing.isEmpty {
+            Text("当前模式未提供可选的" + missing.map { titles[$0] }.joined(separator: "、") + "。其他模式的模型不可代用。")
+              .accessibilityIdentifier("mode.unavailable")
+          }
           ForEach(roles.indices, id: \.self) { i in
             Picker(titles[i], selection: $selected[i]) {
               Text("请选择").tag("")
@@ -38,7 +43,7 @@
             Button("确认切换离线组合") { request(p) }
               .disabled(selected.contains("") || (selected == p.current && seats == p.seats))
             Button("回退到本模式前一组合") { request(p, rollback: true) }
-              .disabled(!p.canRollback)
+              .disabled(!p.canRollback || !missing.isEmpty)
           }
         }
       }.disabled(busy)

@@ -6,6 +6,7 @@ from contextlib import closing
 from dataclasses import dataclass
 from threading import RLock
 
+from autosali.settings import Rejected
 from autosali.strategies import source
 from autosali.strategies.contract import encode, semver
 from autosali.strategies.intent import Policy
@@ -113,6 +114,10 @@ def index(raw):
     return doc
 
 
+class Unavailable(Rejected):
+    """官方签名树尚未提供独立目录。"""
+
+
 def discover(cache=None):
     client = flow_source._transport()
     require(client.identity() is True, "模型仓身份错误")
@@ -120,9 +125,14 @@ def discover(cache=None):
     commit, tree = verified_commit(record)
     body = record["commit"]["message"]
     pins = re.findall(rf"^{LABEL}: ([a-f0-9]{{64}})$", body, re.MULTILINE)
-    require(body.count(LABEL) == len(pins) == 1, "缺唯一签名目录")
     for folder in ("releases", "mode-v1"):
-        entry = client._tree(tree)[folder]
+        children = client._tree(tree)
+        if folder == "mode-v1":
+            if folder not in children and LABEL not in body and "demo-flow-v1" in children:
+                flow_source._signed(record)
+                raise Unavailable("正式发行树尚未提供独立目录")
+            require(body.count(LABEL) == len(pins) == 1 and folder in children, "缺唯一签名目录")
+        entry = children[folder]
         require(entry["mode"] == "040000" and entry["type"] == "tree")
         tree = entry["sha"]
     files = client._tree(tree)
