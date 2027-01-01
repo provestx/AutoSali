@@ -73,7 +73,7 @@
             }
           }
         } label: {
-          Label("导出本次运行数据", systemImage: "square.and.arrow.down")
+          Label("导出本场记录", systemImage: "square.and.arrow.down")
         }
         .accessibilityIdentifier("demo.export")
         .disabled(progress.exporting || status?.runExportID == nil)
@@ -88,6 +88,31 @@
   }
 
   /// 本页只依赖一个读函数。切换会话、筛选或翻页时，过期请求不能覆盖新选择。
+  @MainActor struct RecordBrowser: View {
+    final class Filters: ObservableObject { @Published var all = false }
+    @StateObject private var filters = Filters()
+    @EnvironmentObject private var model: ConsoleModel
+    @ObservedObject var desk: ReleaseDesk
+    let focus: DemoObservePage.Focus
+    let link: ConsoleModel.DecisionLink?
+
+    var body: some View {
+      let current = desk.version(for: model.demoStatus)
+      let scope = filters.all || link != nil ? nil : current
+      VStack(alignment: .leading, spacing: 12) {
+        if let current, link == nil {
+          Picker("查看范围", selection: $filters.all) {
+            Text("ProvMO " + current).tag(false)
+            Text("全部会话").tag(true)
+          }.pickerStyle(.segmented).frame(maxWidth: 350)
+        }
+        DemoObservePage(focus: focus, link: link) { query in
+          try await Client().demoObserve(query.forModel(scope))
+        }.id(scope ?? "archive")
+      }
+    }
+  }
+
   @MainActor struct DemoObservePage: View {
     enum Focus: String {
       case review = "模拟盘观察"
@@ -205,13 +230,13 @@
       let key = replay.request
       VStack(alignment: .leading, spacing: 16) {
         HStack(alignment: .top) {
-          Heading(title: focus.rawValue, detail: FlowCheck.displayedName + " · 虚拟资金 · 北京时间")
+          Heading(title: focus.rawValue, detail: "虚拟资金 · 北京时间")
           DemoDayExport(load: load)
           if replay.loaded == key.query, let session = replay.data?.session {
             Button {
               export(session)
             } label: {
-              Label("导出本次运行数据", systemImage: "square.and.arrow.down")
+              Label("导出本场记录", systemImage: "square.and.arrow.down")
             }.disabled(replay.exporting)
           }
           Button {
@@ -332,7 +357,10 @@
           Tag(name: "记录状态 · " + session.status, tint: .secondary)
           Spacer(minLength: 0)
         }
-        Text("开始 \(DemoTime.stamp(session.startedAt))    模型 \(session.model ?? "未记录")")
+        Text("开始 " + DemoTime.stamp(session.startedAt))
+        if let model = session.model, model != "ProvMO-15M" {
+          Text("本场模型 · " + model)
+        }
         Text(
           "最近事件 \(DemoTime.stamp(session.lastAt))    距查询 \(DemoTime.age(session.lastAt, at: data.at))"
         )

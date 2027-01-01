@@ -85,7 +85,7 @@ def test_model_selection_works_without_swiftui_state_macro(source):
     assert "@ObservedObject var desk: ReleaseDesk" in page
     assert 'op: "installUnified"' not in page
     assert 'accessibilityIdentifier("demo.pair.select")' in page
-    assert "demo.horizon" not in page and "FlowCheck.displayedName" in page
+    assert "demo.horizon" not in page and "desk.name(for: status)" in page
     assert "guard hasSession, let status else { return .pair }" in page
     assert "model.demo.mode == sessionMode" in page
     assert "NSOpenPanel" not in page and "3M 研究包" not in page
@@ -118,7 +118,7 @@ def test_home_dashboard_bound_to_verified_account(source):
     assert (
         home.index("if !legs.isEmpty || status.horizonSeconds != 900 { limits }") < details
         and home.index("if legs.isEmpty && status.horizonSeconds == 900 { limits }") > details
-        and 'budget("兜底风险"' in home
+        and 'budget("备用止损风险"' in home
         and home.index("book.verificationMessage") < details
     )
     for item in (
@@ -139,7 +139,11 @@ def test_strategy_center_and_brand_are_accessible_before_configuration(source):
     console = (app / "Console.swift").read_text()
     page = (app / "DemoSessionPage.swift").read_text()
     center = (app / "ModelStrategy.swift").read_text()
-    assert "AutoSaliLogo(" in console and "FlowCheck.displayedName" in console
+    assert (
+        "AutoSaliLogo(" in console
+        and "CFBundleVersion" in console
+        and "CFBundleShortVersionString" in console
+    )
     assert 'DisclosureGroup("离线研究与演练")' not in console
     assert page.index('Button("策略详情")') < page.index("if canChooseMode")
     assert 'accessibilityIdentifier("strategy.center")' in page
@@ -149,16 +153,15 @@ def test_strategy_center_and_brand_are_accessible_before_configuration(source):
     updates = (app / "UpdateCenter.swift").read_text()
     assert "ModelStrategy(desk: desk)" in updates and "ModelStrategy(desk: desk)" in page
     scanner = (app / "DemoWorkspace.swift").read_text()
-    assert "status.pairVersion == FlowCheck.displayedVersion" in scanner
+    assert "status.pairName != nil" in scanner
     assert "resident" not in scanner and "threeScan" not in scanner
-    assert "demoObserve($0)" not in console + page
-    assert "forDisplayedModel()" in console and "forDisplayedModel()" in page
+    assert "demoObserve($0)" in page
+    browser = (app / "DemoObservePage.swift").read_text()
+    assert "全部会话" in browser and "query.forModel(scope)" in browser
     flow = (source / "Sources/AutoSaliCore/FlowCheck.swift").read_text()
-    assert 'displayedVersion = "0.2.2"' in flow
-    assert "Panel(FlowCheck.displayedName" in updates
-    assert updates.index("guard result.version == FlowCheck.displayedVersion") < updates.index(
-        "flow = result"
-    )
+    assert "displayedVersion" not in flow + updates + page
+    assert ".before(active.version)" in updates and "result == item" in updates
+    assert "flow = result" in updates and "candidate = result" in updates
     assert "配对模型" not in updates + page
     assert "checkComponents" not in updates and "modelPanel" not in updates
     for control in ("check", "install", "confirm"):

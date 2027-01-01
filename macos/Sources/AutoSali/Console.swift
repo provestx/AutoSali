@@ -322,7 +322,7 @@
           VStack(alignment: .leading, spacing: 3) {
             Text("AutoSali").font(.system(size: 21, weight: .bold, design: .rounded))
               .foregroundStyle(Style.ink)
-            Text("v" + version).font(.callout.monospacedDigit()).foregroundStyle(.secondary)
+            Text("模拟交易").font(.callout).foregroundStyle(.secondary)
           }
           Spacer(minLength: 0)
         }.padding(.horizontal, 17).padding(.vertical, 18)
@@ -349,7 +349,7 @@
           }
           Label("仅虚拟资金 · 实盘禁用", systemImage: "lock.fill")
             .foregroundStyle(.secondary).font(.callout)
-          Text(FlowCheck.displayedName)
+          Text("AutoSali " + version + ((Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String).map { " · 构建 " + $0 } ?? ""))
             .font(.system(size: 11, weight: .medium, design: .rounded))
             .foregroundStyle(Style.navigationIcon).padding(.top, 3)
         }.padding(.horizontal, 17).padding(.vertical, 14)
@@ -405,11 +405,11 @@
                   proxy.scrollTo("session.top", anchor: .top)
                 }
               }
-            case .demoObserve: DemoObservePage(load: { try await Client().demoObserve($0.forDisplayedModel()) })
+            case .demoObserve: RecordBrowser(desk: model.desk, focus: .review, link: nil)
             case .scanner: ScannerPage()
             case .safety: ProtectionPage()
-            case .executions: DemoObservePage(focus: .executions, link: model.linkedDecision) { try await Client().demoObserve($0.forDisplayedModel()) }
-            case .funds: DemoObservePage(focus: .funds) { try await Client().demoObserve($0.forDisplayedModel()) }
+            case .executions: RecordBrowser(desk: model.desk, focus: .executions, link: model.linkedDecision)
+            case .funds: RecordBrowser(desk: model.desk, focus: .funds, link: nil)
             case .overview: Overview()
             case .pool: PoolView()
             case .orders: OrdersView()

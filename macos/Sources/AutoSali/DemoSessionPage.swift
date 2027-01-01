@@ -56,7 +56,7 @@
       guard model.demo.mode == .monitor || model.demo.mode == sessionMode else { return false }
       if model.demo.mode == .pair {
         if status?.startedAt == nil {
-          guard let item = desk.flow, item.operators, model.demo.pairSelection == item else { return false }
+          guard desk.flowProgress == nil, let item = desk.flow, item.operators, model.demo.pairSelection == item else { return false }
         }
         return model.demo.allows(action, at: model.now, modelReady: false)
       }
@@ -84,7 +84,7 @@
           Label("新增已锁定。请复核原委托和余仓，空仓后重新确认。", systemImage: "lock.fill").foregroundStyle(Style.loss)
         }
         if let status, status.finishing == true || status.resumeExits == true || status.pending == true {
-          Button("逐币查看持仓、保护与收尾进度") { model.page = .safety }.buttonStyle(.link)
+          Button("查看各合约的持仓、保护和收尾进度") { model.page = .safety }.buttonStyle(.link)
         }
         if let status, let report = status.fault { diagnostic(report, status: status) }
         if strategyPanel.expanded {
@@ -148,10 +148,10 @@
     }
 
     private var exports: some View {
-      Panel("会话记录", FlowCheck.displayedName) {
-        DemoDayExport(load: { try await Client().demoObserve($0.forDisplayedModel()) })
-        if status?.pairVersion == FlowCheck.displayedVersion {
-          DemoRunExport(status: status, load: { try await Client().demoObserve($0.forDisplayedModel()) })
+      Panel("会话记录", "按日期导出全部会话，或单独导出本场") {
+        DemoDayExport(load: { try await Client().demoObserve($0) })
+        if status?.runExportID != nil {
+          DemoRunExport(status: status, load: { try await Client().demoObserve($0) })
             .id(status?.runExportID)
           Text("账户权益包含其他活动，不能直接当作模型收益。")
             .font(.callout).foregroundStyle(.secondary)
@@ -175,7 +175,7 @@
         Picker("运行模式", selection: $model.demo.mode) {
           Text("仅观察专户").tag(DemoSessionControls.Mode.monitor)
           if sessionMode != .monitor {
-            Text(hasSession ? "继续原会话" : FlowCheck.displayedName + " 模拟交易").tag(sessionMode)
+            Text(hasSession ? "继续原会话" : desk.name(for: status) + " 模拟交易").tag(sessionMode)
           }
         }
         .pickerStyle(.segmented).labelsHidden().controlSize(.large)
@@ -201,19 +201,19 @@
       } else {
         if let item = desk.flow, item.operators {
           HStack {
-            Text(FlowCheck.displayedName).fontWeight(.medium)
+            Text(item.name + " · " + item.strategy).fontWeight(.medium)
             Spacer()
             if model.demo.pairSelection == item {
               Label("已选择", systemImage: "checkmark.circle").foregroundStyle(Style.teal)
               Button("取消选择") { model.demo.pairSelection = nil }
             } else {
-              Button("使用此模型") { model.demo.pairSelection = item }
+              Button("使用模型和策略") { model.demo.pairSelection = item }
                 .disabled(model.disabled || status?.processing == true)
                 .accessibilityIdentifier("demo.pair.select")
             }
           }
           if let pair = model.demo.selectedPair {
-            Picker("席位上限", selection: $model.demo.pairSeats) {
+            Picker("最多持仓数", selection: $model.demo.pairSeats) {
               ForEach(2...5, id: \.self) { n in Text("\(n) 席").tag(n) }
             }.pickerStyle(.segmented).frame(maxWidth: 420)
               .disabled(model.disabled || status?.processing == true)
@@ -225,17 +225,17 @@
         } else {
           if let issue = desk.flowIssue { Text(issue).foregroundStyle(Style.amber) }
           if desk.flow == nil {
-            Button("检查模型") { desk.requestFlow() }
+            Button("验证已安装模型") { desk.requestFlow() }
               .disabled(!model.connected || model.replacedWindow)
           } else {
             Text("请先在更新中心安装模型。").foregroundStyle(Style.amber)
           }
-          Button("前往更新中心") { model.page = .updates }
+          Button("检查更新或安装") { model.page = .provmo }
         }
         Text("每 15 分钟评估一次，确认启动后才会提交模拟委托。")
         Text(PairPlan.warmup).font(.callout).foregroundStyle(.secondary)
         if model.demo.selectedPair != nil {
-          Button("返回顶部确认启动", action: scrollToTop).buttonStyle(.link)
+          Button("核对并启动…") { prepare(action) }.disabled(!ready || model.busy)
         }
       }
     }
@@ -268,7 +268,7 @@
             Label("自动复核中 · \(count)/2 · 暂缓提交", systemImage: icon)
               .font(.callout.monospacedDigit()).foregroundStyle(Style.amber)
             Text(report.summary).font(.callout)
-            Text(status.finishing == true ? "核清后仅继续收尾，不新增。" : "核清原单、成交、仓位和保护后继续原会话。").font(.caption)
+            Text(status.finishing == true ? "核对完成后仅继续收尾，不新增。" : "确认原委托、成交、仓位和保护后继续原会话。").font(.caption)
           } else if status.permitsRecovery {
             Label(report.summary, systemImage: "exclamationmark.circle").foregroundStyle(Style.amber)
             Text("自动复核已超时，执行暂停。请检查网络及模拟盘保护单，再确认复核。").font(.callout)
@@ -325,7 +325,7 @@
         lines.append("账单截至 \(DemoSessionStatus.eventTime(at))，支出为负。")
       }
       for item in value.portfolio?.items ?? [] {
-        lines.append("\(item.instId) · 常规 / 兜底风险 \(item.riskNormal) / \(item.riskBackup) USDT")
+        lines.append("\(item.instId) · 常规 / 备用止损风险 \(item.riskNormal) / \(item.riskBackup) USDT")
       }
       return lines
     }
@@ -382,8 +382,8 @@
       VStack(alignment: .leading, spacing: 4) {
         HStack(spacing: 10) {
           Text(status?.title ?? "等待后台核实").font(.title2.weight(.semibold))
-          if status?.pairVersion == FlowCheck.displayedVersion {
-            Tag(name: FlowCheck.displayedName, tint: Style.violet)
+          if let name = status?.pairName {
+            Tag(name: name, tint: Style.violet)
           } else if status?.model != nil {
             Tag(name: "原会话", tint: Style.violet)
           }
@@ -445,7 +445,7 @@
       }
       if status.permitsRecovery {
         if status.fault?.faultCheck?.hasPrefix("algo_") == true {
-          return "原策略与预算已冻结。确认后复核两次，保护不符或已到复评时刻仍暂停，不补发。"
+          return "继续沿用原策略和预算。确认后会再次检查仓位保护，异常或超时将保持暂停。"
         }
         return status.finishing == true ? "只复核原仓与收尾条件，不能恢复新增。" : "保持本场策略和预算，重新核实前不提交。"
       }
@@ -453,7 +453,7 @@
       if status.resumeExits == true { return status.finishSummary }
       if status.state == .finishing {
         if status.finishImmediate == true && status.verified {
-          return "停止新增，逐币核对原单、成交、保护和净仓。仅退出核实的原仓，所有待办核清后结束。"
+          return "停止开仓，逐一核对委托、成交、保护和持仓。仅平掉本场已核实的仓位，处理完后结束。"
         }
         if status.verified
           && (status.threeMinute == true || (status.experiment == true && status.matchesExperiment))
@@ -466,7 +466,7 @@
       }
       if status.state == .ended { return "会话已结束。再次启动前请验证连接。" }
       if status.pairVersion != nil && status.state == .paused {
-        return "选择「继续原会话」并确认，模型和席位保持不变。"
+        return "确认继续后，将沿用原模型和持仓上限。"
       }
       if status.horizonSeconds == 900 {
         if status.state == .blocked { return "已暂停开仓，请检查委托、持仓和保护状态。" }
@@ -480,7 +480,7 @@
         }
         if status.unresolved { return "请核对委托、持仓与保护。暂停时不会主动发出退出委托。请勿重复提交。" }
         if status.state == .running, let strategy = status.strategy {
-          return strategy.allocation + " · 本场策略与上限已冻结。"
+          return strategy.allocation + " · 本场策略和持仓上限已确定。"
         }
         if status.state == .running { return "全市场分批评估，不同币可同时多空，最多三个币种，单币不加仓。暂停停止策略，结束停止新增并核对余仓。" }
         if status.state == .paused { return "选择「继续原会话」，或结束后重新验证再切换模式。" }
@@ -594,10 +594,10 @@
     private var selection: some View {
       Panel("模型") {
         if hasSession {
-          Text(status?.pairVersion == FlowCheck.displayedVersion ? FlowCheck.displayedName : "沿用原会话设置")
+          Text(status?.pairName ?? "沿用原会话设置")
         } else {
-          Text(FlowCheck.displayedName).fontWeight(.medium)
-          Text(desk.flow.map { $0.operators ? "已安装并验证" : "尚未安装" } ?? "待检查")
+          Text(desk.name(for: status)).fontWeight(.medium)
+          Text(desk.flow == nil ? "待检查" : "已安装并验证")
             .foregroundStyle(.secondary)
         }
         Button("查看 ProvMO") { model.page = .provmo }

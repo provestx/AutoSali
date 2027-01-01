@@ -111,7 +111,7 @@ extension DemoSessionStatus {
         items[leg.instId] = message
       } else if !leg.covered && leg.receiptReserved != true &&
         account?.positions?.contains(where: { $0.instId == leg.instId }) == true && items[leg.instId] == nil {
-        items[leg.instId] = "已有净仓，兜底保护尚未核实。请核对原单、余仓及有效止损。"
+        items[leg.instId] = "仍有持仓，备用止损尚未确认。请核对委托、剩余仓位和有效止损。"
       }
     }
     return items

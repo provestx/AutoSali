@@ -475,9 +475,10 @@ class DemoSession:
         elif self._state.get("finishing"):
             state = "finishing"
         event = {"kind": "session", "state": state, "reason": reason, "model": self._view["model"]}
-        # 复盘按本场实际版本归类。预测和执行仍使用原有协议标识。
-        if self._state.get("fifteen") and self._view.get("pairVersion"):
-            event["model"] = "ProvMO " + self._view["pairVersion"]
+        # model 是恢复协议标识。展示版本只来自本场已确认的清单。
+        pair = (self._state.get("intentRecord") or {}).get("pair")
+        if pair and pair["manifest"] == self._state.get("fifteen"):
+            event["pairVersion"] = pair["version"]
         if self._view.get("startedAt"):
             event["startedAt"] = self._view["startedAt"]
         if self._view.get("experiment"):
@@ -2020,6 +2021,7 @@ class DemoSession:
                         fifteen.MODEL,
                         self.timeline_ms(),
                         portfolio=True,
+                        pair_record=previous.get("intentRecord"),
                     )
                     if not restored or restored.pop("fifteenDigest", None) != previous["fifteen"]:
                         raise Rejected(portfolio.UNVERIFIED)

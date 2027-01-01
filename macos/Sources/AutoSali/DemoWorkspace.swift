@@ -16,7 +16,7 @@
       VStack(alignment: .leading, spacing: 14) {
         Heading(title: "信号筛选", detail: "北京时间 · 展示本场模拟信号，成交以模拟回执为准")
         if let status = model.demoStatus, status.source == .official,
-          status.pairVersion == FlowCheck.displayedVersion {
+          status.pairName != nil {
           if !status.verified || status.state != .running {
             Label("上次记录 · 当前没有已核实的运行中扫描", systemImage: "clock").foregroundStyle(Style.amber)
           }
@@ -24,7 +24,7 @@
           signals(status)
         } else {
           Panel("暂无信号") {
-            Text("启动 " + FlowCheck.displayedName + " 模拟交易后，可在这里查看每轮评估结果。")
+            Text("启动模拟交易后，这里会显示最近一次交易计划。")
             HStack {
               Button("模拟盘会话") { model.page = .demoSession }
               Button("查看历史判断") { model.page = .demoObserve }
@@ -96,7 +96,7 @@
             .fontWeight(.semibold).foregroundStyle(Style.loss)
         }
         if (status.inFlightCount ?? 0) > 0 || (status.unknownCount ?? 0) > 0 || status.pending == true {
-          Label("在途 \(status.inFlightCount.map(String.init) ?? "待核") 笔 · 其中结果未知 \(status.unknownCount.map(String.init) ?? "待核") 笔。暂停后仍可能成交，须按原号核对。", systemImage: "clock.badge.exclamationmark")
+          Label("在途 \(status.inFlightCount.map(String.init) ?? "待核") 笔 · 其中结果未知 \(status.unknownCount.map(String.init) ?? "待核") 笔。暂停后仍可能成交，须按原委托编号核对。", systemImage: "clock.badge.exclamationmark")
             .foregroundStyle(Style.amber)
         }
         if !warnings.isEmpty {
@@ -149,7 +149,7 @@
       Panel(status.title) {
         if let total = status.finishCount, total > 0, let remaining = status.finishRemaining {
           ProgressView(value: Double(total - remaining.count), total: Double(total))
-            .tint(Style.teal).accessibilityLabel("已核清的币种")
+            .tint(Style.teal).accessibilityLabel("已核实的币种")
         }
         Text(status.closeGuidance).fontWeight(.medium).monospacedDigit().fixedSize(horizontal: false, vertical: true)
         if let fault = status.fault, fault.faultRecovered == nil, status.state != .ended {
@@ -197,12 +197,12 @@
                            _ book: DemoSessionStatus.Portfolio) -> some View {
       let names = Set(book.items.map(\.instId))
       let other = (account.positions ?? []).filter { !names.contains($0.instId) }
-      return Panel("逐币核对 · \(book.items.count) / \(book.limit) 席", "在途委托预占席位。退出只处理原场次可核实的合约仓位。") {
+      return Panel("逐币核对 · \(book.items.count) / \(book.limit) 席", "待确认的委托占用持仓额度。收尾只处理本场已核实的仓位。") {
         if !book.verified {
           if book.independentReview == true && other.isEmpty && status.reviewRequired != true {
             Text("原单明细待齐，预留对应预算，其他币可独立复核。").foregroundStyle(Style.amber)
           } else if book.checkingReceipt == true && other.isEmpty && status.reviewRequired != true {
-            Text("委托回执核验中，相关席位已预占。").foregroundStyle(Color.accentColor)
+            Text("委托回执核验中，相关持仓额度已预占。").foregroundStyle(Color.accentColor)
           } else {
             Text(book.verificationMessage).foregroundStyle(Style.loss)
           }
@@ -250,7 +250,7 @@
         if let caps = leg.capsSummary { Text("各项上限（张） · " + caps).font(.callout) }
         Text(leg.receipt ?? "回执待核实").fontWeight(.medium)
         if let detail = leg.receiptProgress { Text(detail).foregroundStyle(Style.amber) }
-        Text("本机保护价（USDT） \(leg.normalPx)  ·  模拟盘兜底价（USDT） \(leg.backupPx)  ·  当前仓净盈亏 \(Style.pnl(position?.currentNet)) USDT")
+        Text("本机保护价（USDT） \(leg.normalPx)  ·  模拟盘备用止损价（USDT） \(leg.backupPx)  ·  当前仓净盈亏 \(Style.pnl(position?.currentNet)) USDT")
           .foregroundStyle(.secondary)
         Text("复评或退出时点 " + DemoSessionStatus.beijingTime(leg.exitAt)).font(.callout)
       }.monospacedDigit().textSelection(.enabled)

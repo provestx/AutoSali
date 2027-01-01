@@ -445,7 +445,7 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
 
   // 只展示同一轮、方向相反的两份计划，缺失时不从历史预测或持仓推算。
   public var registeredSignals: [RegisteredSignal] {
-    guard pairVersion == FlowCheck.displayedVersion, let rows = pairSignals, rows.count == 2,
+    guard componentVersion(pairVersion) != nil, let rows = pairSignals, rows.count == 2,
       rows[0].targetStart > 0, rows[0].targetStart == rows[1].targetStart,
       rows[0].instId != rows[1].instId, rows[0].id != rows[1].id,
       Set(rows.map(\.side)) == ["long", "short"],
@@ -457,6 +457,11 @@ public struct DemoSessionStatus: Decodable, Equatable, Sendable {
   }
 
   /// 旧场只计实际收到的成熟观测。已授权的历史模式缺少计数时不推断进度。
+  public var pairName: String? {
+    guard let version = pairVersion, componentVersion(version) != nil else { return nil }
+    return "ProvMO " + version
+  }
+
   public var pairWarmCount: Int? {
     guard pairWarmKnown != false, let live = pairMature, (0...96).contains(live) else { return nil }
     guard pairHistorical == true else { return live }

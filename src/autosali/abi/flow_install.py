@@ -11,7 +11,7 @@ from threading import RLock
 from types import ModuleType
 
 from autosali.settings import Rejected
-from autosali.strategies.contract import encode
+from autosali.strategies.contract import encode, semver
 from autosali.updates.model_source import API, RAW
 from autosali.updates.payload import decode, read, require, sha, trusted
 
@@ -188,12 +188,34 @@ def _materials(origin, write, expected_commit=None, expected_manifest=None):
     return materials, present
 
 
-def _inspect(install_operators, expected_commit=None, expected_manifest=None):
+def _installed_origin(mode, version):
+    # 本机目录只是查找提示。旧版仍需通过当前签名目录、撤销、原件和算子校验。
+    if mode == "selected":
+        return flow_source.source(version)
+    latest = flow_source.source()
+    data = decode(latest.manifest)
+    refs = {v: entry["manifestSha256"] for v, entry in data["history"].items()}
+    refs[data["version"]] = sha(latest.manifest)
+    root = directory().parent.parent / "PairModels"
+    for name in sorted(refs, key=semver, reverse=True):
+        if mode == "before" and semver(name) >= semver(version):
+            continue
+        if not (root / refs[name]).is_dir():
+            continue
+        origin = latest if name == data["version"] else flow_source.source(name)
+        require(sha(origin.manifest) == refs[name], "已核验的模型版本发生变化，请重新检查")
+        return origin
+    raise Rejected("没有可用的已安装版本")
+
+
+def _inspect(install_operators, expected_commit=None, expected_manifest=None, *, lookup=None):
     try:
-        origin = flow_source.source()
+        origin = _installed_origin(*lookup) if lookup else flow_source.source()
         materials, present = _materials(
             origin, install_operators, expected_commit, expected_manifest
         )
+        if lookup:
+            require(present, "没有可用的已安装版本")
         strategy = materials.entries[3]
         return {
             "version": decode(origin.manifest)["version"],
@@ -208,8 +230,8 @@ def _inspect(install_operators, expected_commit=None, expected_manifest=None):
         raise Rejected("配对原件或本机算子不可用，原会话与选择未变") from None
 
 
-def check():
-    return _inspect(False)
+def check(lookup=None):
+    return _inspect(False, lookup=lookup)
 
 
 def install(*, expected_commit=None, expected_manifest=None):

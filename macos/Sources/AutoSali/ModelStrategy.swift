@@ -12,14 +12,14 @@
     @ObservedObject var desk: ReleaseDesk
 
     var body: some View {
-      Panel("交易策略", FlowCheck.displayedName + " · 每 15 分钟评估一次") {
+      Panel("交易策略", desk.name(for: console.demoStatus) + " · 每 15 分钟评估一次") {
         if let status = console.demoStatus, let plan = status.frozenPair,
-          plan.version == FlowCheck.displayedVersion, status.state != .ended {
+          status.state != .ended {
           Text("本次会话 · " + plan.strategy).fontWeight(.medium)
           Text(plan.budget)
         } else if let flow = desk.flow {
           Label(flow.strategy, systemImage: "checkmark.seal")
-          Text(flow.operators ? "已随模型安装。启动前可设置席位上限。" : "安装模型时将一并安装此策略。")
+          Text(flow.operators ? "已随模型安装。启动前可设置持仓上限。" : "安装模型时将一并安装此策略。")
         } else {
           Text("检查模型后可查看对应的策略。").foregroundStyle(.secondary)
           Button("查看模型") { console.page = .provmo }

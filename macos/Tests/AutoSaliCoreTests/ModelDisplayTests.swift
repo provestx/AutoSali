@@ -6,7 +6,7 @@ import XCTest
 final class ModelDisplayTests: XCTestCase {
   func testModelScopePreservesQueryAndIsExplicit() throws {
     let query = DemoObserveQuery(sessionId: "run", kind: .order, before: 31)
-    let scoped = query.forDisplayedModel()
+    let scoped = query.forModel("0.2.2")
     XCTAssertNil(query.modelScope)
     XCTAssertEqual(scoped.modelScope, "ProvMO 0.2.2")
     XCTAssertEqual(scoped.sessionId, query.sessionId)
@@ -34,7 +34,8 @@ final class ModelDisplayTests: XCTestCase {
       return status.registeredSignals.map(\.side)
     }
     XCTAssertEqual(try signals("0.2.2", "short", target), ["long", "short"])
-    XCTAssertTrue(try signals("0.2.1", "short", target).isEmpty)
+    XCTAssertEqual(try signals("0.2.3", "short", target), ["long", "short"])
+    XCTAssertTrue(try signals("invalid", "short", target).isEmpty)
     XCTAssertTrue(try signals("0.2.2", "long", target).isEmpty)
     XCTAssertTrue(try signals("0.2.2", "short", target + 900_000).isEmpty)
   }
@@ -55,5 +56,23 @@ final class ModelDisplayTests: XCTestCase {
     XCTAssertEqual(status.pairLastRound?.valuation, true)
     XCTAssertEqual(status.pairValuation, false)
     XCTAssertEqual(status.pairScreenCounts?["合约总数"], 44)
+  }
+
+  func testIndependentFlowVersionsAndRollback() async throws {
+    let raw = try JSONSerialization.data(withJSONObject: [
+      "ok": true, "flow": ["version": "0.2.3", "commit": String(repeating: "a", count: 40),
+        "manifest": String(repeating: "b", count: 64), "strategy": "example 1.0.0",
+        "operators": true] as [String: Any]
+    ] as [String: Any])
+    let checked = try await FlowCheck.load(installing: nil, lookup: .before("0.2.4")) { request in
+      let query = try JSONSerialization.jsonObject(with: request) as? [String: String]
+      XCTAssertEqual(query, ["op": "checkFlow", "lookup": "before", "version": "0.2.4"])
+      return raw
+    }
+    XCTAssertEqual(checked.name, "ProvMO 0.2.3")
+    do {
+      _ = try await FlowCheck.load(installing: nil, lookup: .selected("0.2.2")) { _ in raw }
+      XCTFail("不能静默更换已选模型")
+    } catch ClientError.mismatch {}
   }
 }

@@ -12,9 +12,9 @@ public struct DemoObserveQuery: Encodable, Hashable, Sendable {
   public let dayStart: Int?
   public private(set) var modelScope: String?
 
-  public func forDisplayedModel() -> Self {
+  public func forModel(_ version: String?) -> Self {
     var query = self
-    query.modelScope = FlowCheck.displayedName
+    query.modelScope = version.map { "ProvMO " + $0 }
     return query
   }
 

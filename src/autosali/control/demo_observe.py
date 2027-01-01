@@ -733,7 +733,10 @@ def _sessions(conn, at, *, metadata=None, requested=None, exporting=False, scope
         {
             key: (status, model)
             for key, status, model in conn.execute(
-                """SELECT id,payload->>'state',payload->'model' FROM snapshots
+                """SELECT id,payload->>'state',CASE
+                WHEN payload->>'model'='ProvMO-15M' AND payload ? 'pairVersion'
+                THEN to_jsonb('ProvMO ' || (payload->>'pairVersion'))
+                ELSE payload->'model' END FROM snapshots
                WHERE category='demo_events' AND id=ANY(%s)""",
                 (references,),
             )
@@ -912,7 +915,7 @@ def observe(conn, req: dict, *, clock=None) -> dict:
     scope = req.get("modelScope")
     if "modelScope" in req:
         if not isinstance(scope, str) or not re.fullmatch(
-            r"ProvMO [0-9]{1,3}(?:\.[0-9]{1,3}){2}", scope
+            r"ProvMO [0-9]{1,6}(?:\.[0-9]{1,6}){2}", scope
         ):
             raise Rejected("模型版本无效")
         req = {k: v for k, v in req.items() if k != "modelScope"}
@@ -960,8 +963,11 @@ def observe(conn, req: dict, *, clock=None) -> dict:
                          AND payload->>'model' IS NOT NULL
                        GROUP BY 1
                        HAVING bool_and(payload->>'source' IS NOT DISTINCT FROM 'local'
-                           AND payload->>'model'=%s
+                           AND CASE WHEN payload->>'model'='ProvMO-15M'
+                               THEN 'ProvMO ' || (payload->>'pairVersion')
+                               ELSE payload->>'model' END IS NOT DISTINCT FROM %s
                            AND payload->>'horizon_seconds' IS NOT DISTINCT FROM '900')
+                         AND bool_and(coalesce(payload->>'modelDigest','') ~ '^[a-f0-9]{64}$')
                          AND count(DISTINCT payload->>'modelDigest')=1""",
                     (scope,),
                 )

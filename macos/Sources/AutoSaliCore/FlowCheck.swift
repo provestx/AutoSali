@@ -2,9 +2,15 @@ import Foundation
 
 /// 只报告签名原件、配套策略和本机算子。没有选择、启动或交易能力。
 public struct FlowCheck: Decodable, Sendable, Equatable {
-  // 只限定新会话的展示范围，安装仍须通过签名和清单校验。
-  public static let displayedVersion = "0.2.2"
-  public static let displayedName = "ProvMO " + displayedVersion
+  public var name: String { "ProvMO " + version }
+
+  public enum Lookup: Sendable {
+    case installed, selected(String), before(String)
+  }
+  private struct Read: Encodable {
+    let op = "checkFlow"
+    let lookup, version: String
+  }
 
   public let version, commit, strategy, manifest: String
   public let operators: Bool
@@ -24,6 +30,7 @@ public struct FlowCheck: Decodable, Sendable, Equatable {
   private static func hint(_ reply: Reply) -> String {
     if reply.message == SnapshotIssue.window.rawValue { return SnapshotIssue.window.rawValue }
     switch reply.kind {
+    case "flowMissing": return "未找到可用的已安装版本。可检查更新后再安装。"
     case "flowAuth": return "请核对本机对 ProvMO 私仓的只读授权。"
     case "flowRate": return "GitHub 请求受限，请稍后重新核验。"
     case "flowTLS": return "无法核实 GitHub 安全连接，请检查系统时间与证书。"
@@ -41,13 +48,23 @@ public struct FlowCheck: Decodable, Sendable, Equatable {
   }
 
   static func load(
-    installing item: FlowCheck?, exchange: @escaping @Sendable (Data) throws -> Data
+    installing item: FlowCheck?, lookup: Lookup? = nil, exchange: @escaping @Sendable (Data) throws -> Data
   ) async throws -> FlowCheck {
     try await Task.detached(priority: .utility) {
       let request: Data
       if let item {
         guard !item.operators else { throw ClientError.mismatch }
         var body = try JSONEncoder().encode(Install(commit: item.commit, manifest: item.manifest))
+        body.append(10)
+        request = body
+      } else if let lookup {
+        let read: Read
+        switch lookup {
+        case .installed: read = Read(lookup: "installed", version: "")
+        case .selected(let version): read = Read(lookup: "selected", version: version)
+        case .before(let version): read = Read(lookup: "before", version: version)
+        }
+        var body = try JSONEncoder().encode(read)
         body.append(10)
         request = body
       } else {
@@ -70,6 +87,17 @@ public struct FlowCheck: Decodable, Sendable, Equatable {
         guard flow.operators, flow.commit == item.commit, flow.manifest == item.manifest,
           flow.version == item.version, flow.strategy == item.strategy
         else { throw ClientError.mismatch }
+      }
+      if let lookup {
+        guard flow.operators else { throw ClientError.mismatch }
+        switch lookup {
+        case .selected(let value): guard flow.version == value else { throw ClientError.mismatch }
+        case .before(let value):
+          guard flow.version.compare(value, options: .numeric) == .orderedAscending else {
+            throw ClientError.mismatch
+          }
+        case .installed: break
+        }
       }
       return flow
     }.value

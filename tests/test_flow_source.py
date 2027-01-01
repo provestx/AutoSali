@@ -274,3 +274,24 @@ def test_cli_uses_only_fixed_read_endpoint(monkeypatch):
     with pytest.raises(Rejected):
         client._read("other.example", "/branches/main", flow.JSON, 2048)
     assert len(requests) == 1
+
+
+def test_installed_lookup_is_signed_and_rollback_is_read_only(repo, tmp_path, monkeypatch):
+    from autosali.abi import flow_install
+    from autosali.control import flow_check
+
+    old = repo.release("0.2.2", current=False)
+    new = repo.release("0.2.3", history=old.ref)
+    monkeypatch.setattr(flow_install, "directory", lambda: tmp_path / "Operators" / "x")
+    with pytest.raises(Rejected):
+        flow_install._installed_origin("installed", "")
+    for release in (old, new):
+        (tmp_path / "PairModels" / release.digest).mkdir(parents=True)
+    assert flow_install._installed_origin("installed", "").manifest == new.raw
+    assert flow_install._installed_origin("before", "0.2.3").manifest == old.raw
+    assert flow_install._installed_origin("selected", "0.2.2").manifest == old.raw
+    assert flow_check.valid_lookup("before", "0.2.3")
+    assert not flow_check.valid_lookup("before", "../../data")
+    repo.release("0.2.4", history=old.ref, revoked=[old.digest])
+    with pytest.raises(Rejected):
+        flow_install._installed_origin("before", "0.2.3")

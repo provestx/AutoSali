@@ -136,3 +136,43 @@ def test_mixed_session_is_not_assigned_to_either_version(pg_db):
     for invalid in ("ProvMO-15M", "0.2.2", None, True):
         with pytest.raises(Rejected):
             observe(db, REQ | {"modelScope": invalid})
+
+
+def test_protocol_model_is_separate_from_version_and_history_is_accessible(pg_db):
+    from autosali import demo_fifteen as f
+
+    db, _, _ = pg_db
+    event = SESSION | {
+        "model": f.MODEL,
+        "horizon_seconds": 900,
+        "modelDigest": "a" * 64,
+        "experimentSha256": f.CONTRACT,
+        "intentDigest": "b" * 64,
+        "intentRecordDigest": "c" * 64,
+        "intentLimit": 2,
+        "startedAt": START,
+    }
+    insert(db, event, sid="old", start=START, source="local")
+    insert(db, event | {"pairVersion": "0.2.3"}, sid="new", start=START + 1, source="local")
+    scope = {"modelScope": "ProvMO 0.2.3"}
+    assert observe(db, REQ | scope)["sessions"][0]["model"] == "ProvMO 0.2.3"
+    assert observe(db, REQ | {"sessionId": "old"})["sessionId"] == "old"
+    assert observe(db, QUERY)["export"]["recordedCount"] == 2
+    day = observe(db, QUERY | scope)["export"]
+    assert day["recordedCount"] == 1
+    assert json.loads(day["lines"][0])["pairVersion"] == "0.2.3"
+
+
+def test_scope_cannot_hide_conflicting_trade_across_sessions(pg_db):
+    db, _, _ = pg_db
+    current = SESSION | {
+        "model": "ProvMO-15M",
+        "pairVersion": "0.2.3",
+        "modelDigest": "a" * 64,
+        "horizon_seconds": 900,
+    }
+    insert(db, current, sid="new", start=START, source="local")
+    insert(db, FILL, sid="new", start=START + 1, source="okx_demo")
+    insert(db, FILL | {"fillPx": "99"}, sid="old", start=START + 2, source="okx_demo")
+    with pytest.raises(Rejected, match="重复成交记录冲突"):
+        observe(db, QUERY | {"modelScope": "ProvMO 0.2.3"})

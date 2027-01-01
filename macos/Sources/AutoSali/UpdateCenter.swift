@@ -27,6 +27,7 @@
     @Published private(set) var flowIssue: String?
     @Published private(set) var flowAt = 0
     @Published var confirmOperators = false
+    @Published private(set) var flowNotice: String?
     var busy: Bool { progress != nil }
     var current: ProvMO? { info?.model }
     var previous: ProvMO? { info?.previousModel }
@@ -38,41 +39,72 @@
     func currentVersion(_ channel: Channel) -> String {
       channel == .software
         ? (info?.software ?? Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString")
-          as? String ?? "0.6.17") : (current?.manifest.version ?? "未安装")
+          as? String ?? "开发版") : (current?.manifest.version ?? "未安装")
     }
     func refresh() {
       #if !AUTOSALI_MAC_CHECK
         if !busy { send(UpdateRequest(op: "status", channel: .software)) }
       #endif
     }
-    func requestFlow(installing item: FlowCheck? = nil) {
+    @Published private(set) var candidate: FlowCheck?
+    private let preference = "verifiedProvMOVersion"
+
+    func version(for status: DemoSessionStatus?) -> String? {
+      if let status, status.state != .ended, status.startedAt != nil { return status.pairVersion }
+      return flow?.version
+    }
+
+    func name(for status: DemoSessionStatus?) -> String {
+      version(for: status).map { "ProvMO " + $0 } ?? "ProvMO"
+    }
+
+    private func select(_ result: FlowCheck) {
+      guard result.operators else { return }
+      flow = result
+      candidate = nil
+      UserDefaults.standard.set(result.version, forKey: preference)
+      flowAt = Int(Date.now.timeIntervalSince1970 * 1000)
+    }
+
+    func requestFlow(installing item: FlowCheck? = nil, latest: Bool = false, previous: Bool = false) {
       guard flowProgress == nil else { return }
       if let item {
-        guard confirmOperators, item == flow, !item.operators else { return }
+        guard confirmOperators, item == candidate else { return }
       }
       confirmOperators = false
-      flow = nil
+      candidate = nil
+      if item == nil && !previous && !latest { flow = nil }
       flowIssue = nil
-      flowProgress = item == nil ? "正在检查模型…" : "正在验证并安装模型…"
+      flowNotice = nil
+      flowProgress = item == nil ? "正在检查模型…" : "正在验证模型和策略…"
       Task {
         defer { flowProgress = nil }
         do {
           let result: FlowCheck
           if let item {
-            result = try await Client().installFlowOperators(confirmed: item)
-          } else {
+            if item.operators {
+              result = try await Client().checkFlow(lookup: .selected(item.version))
+              guard result == item else { throw ClientError.mismatch }
+            } else {
+              result = try await Client().installFlowOperators(confirmed: item)
+            }
+            select(result)
+          } else if previous, let active = flow {
+            candidate = try await Client().checkFlow(lookup: .before(active.version))
+          } else if latest {
             result = try await Client().checkFlow()
+            if result == flow { select(result); flowNotice = "已是最新版本。" }
+            else { candidate = result }
+          } else {
+            let saved = UserDefaults.standard.string(forKey: preference)
+            let lookup: FlowCheck.Lookup = saved.map { .selected($0) } ?? .installed
+            result = try await Client().checkFlow(lookup: lookup)
+            select(result)
           }
-          guard result.version == FlowCheck.displayedVersion else {
-            flowIssue = FlowCheck.displayedName + " 暂不可用，请稍后再试。"
-            return
-          }
-          flowAt = Int(Date.now.timeIntervalSince1970 * 1000)
-          flow = result
         } catch ClientError.rejected(let hint) {
           flowIssue = hint
         } catch {
-          flowIssue = "未收到可核实的结果。请检查后台连接并重新核验。"
+          flowIssue = "未能验证模型，请检查后台连接并重试。"
         }
       }
     }
@@ -350,12 +382,18 @@
     }
 
     private var flowPanel: some View {
-      Panel(FlowCheck.displayedName, "每 15 分钟评估一次。安装不会启动模拟交易。") {
+      Panel(desk.name(for: console.demoStatus), "每 15 分钟评估一次。安装不会启动模拟交易。") {
         HStack {
-          Button("检查模型") { desk.requestFlow() }
+          Button("验证已安装模型") { desk.requestFlow() }
             .buttonStyle(.borderedProminent)
             .disabled(!console.connected || console.replacedWindow || desk.flowProgress != nil)
             .accessibilityIdentifier("model.flow.check")
+          Button("检查更新") { desk.requestFlow(latest: true) }
+            .disabled(!console.connected || console.replacedWindow || desk.flowProgress != nil)
+          if desk.flow != nil {
+            Button("回退…") { desk.requestFlow(previous: true) }
+              .disabled(!console.connected || console.replacedWindow || unfinishedSession || desk.flowProgress != nil)
+          }
           if let progress = desk.flowProgress {
             ProgressView().controlSize(.small)
             Text(progress).foregroundStyle(.secondary)
@@ -365,22 +403,27 @@
           }
           Spacer()
         }
+        if let notice = desk.flowNotice { Text(notice).foregroundStyle(Style.teal) }
         if let issue = desk.flowIssue {
           Label(issue, systemImage: "exclamationmark.triangle").foregroundStyle(Style.amber)
             .fixedSize(horizontal: false, vertical: true)
         }
-        if let flow = desk.flow {
+        if let candidate = desk.candidate {
+          installOperators(candidate).disabled(unfinishedSession || desk.flowProgress != nil)
+        }
+        if unfinishedSession {
+          Text("当前会话继续使用启动时的模型。请在结束后切换版本。").font(.callout)
+        } else if let flow = desk.flow {
           Label("上次检查 · " + Style.date(desk.flowAt), systemImage: "clock")
             .font(.caption).foregroundStyle(.secondary)
           if flow.operators {
             Label("已安装并验证", systemImage: "checkmark.circle")
               .foregroundStyle(Style.teal)
             Button("前往模拟盘会话") {
-              if console.demoStatus?.startedAt == nil { console.demo.mode = .pair }
+              console.demo.mode = .pair
+              console.demo.pairSelection = flow
               console.page = .demoSession
             }.disabled(!console.connected || console.replacedWindow || unfinishedSession)
-          } else {
-            installOperators(flow)
           }
           DisclosureGroup("验证详情") {
             VStack(alignment: .leading, spacing: 5) {
@@ -395,18 +438,18 @@
 
     private func installOperators(_ flow: FlowCheck) -> some View {
       VStack(alignment: .leading, spacing: 7) {
-        Label("尚未安装", systemImage: "shippingbox")
+        Label(flow.name + " · " + flow.strategy, systemImage: "shippingbox")
           .foregroundStyle(Style.amber)
         if desk.confirmOperators {
-          Text("将下载并验证模型、策略和运行组件。")
+          Text(flow.operators ? "将重新验证此版本，供下次会话使用。" : "将下载并验证模型、策略和运行组件。")
           HStack {
             Button("取消") { desk.confirmOperators = false }
-            Button("确认安装") { desk.requestFlow(installing: flow) }
+            Button(flow.operators ? "确认切换" : "确认安装") { desk.requestFlow(installing: flow) }
               .disabled(!console.connected || console.replacedWindow)
               .accessibilityIdentifier("model.flow.confirm")
           }
         } else {
-          Button("安装模型") { desk.confirmOperators = true }
+          Button(flow.operators ? "使用此版本" : "安装模型") { desk.confirmOperators = true }
             .disabled(!console.connected || console.replacedWindow)
             .accessibilityIdentifier("model.flow.install")
         }

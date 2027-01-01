@@ -138,17 +138,17 @@ public struct Client: Sendable {
     return try await ModeParts.load(request) { try self.exchange($0, receiveSeconds: 125) }
   }
 
-  public func checkFlow() async throws -> FlowCheck {
-    try await pairedFlow(installing: nil)
+  public func checkFlow(lookup: FlowCheck.Lookup? = nil) async throws -> FlowCheck {
+    try await pairedFlow(installing: nil, lookup: lookup)
   }
 
   public func installFlowOperators(confirmed item: FlowCheck) async throws -> FlowCheck {
     try await pairedFlow(installing: item)
   }
 
-  private func pairedFlow(installing item: FlowCheck?) async throws -> FlowCheck {
+  private func pairedFlow(installing item: FlowCheck?, lookup: FlowCheck.Lookup? = nil) async throws -> FlowCheck {
     guard unambiguous else { throw ClientError.mismatch }
-    return try await FlowCheck.load(installing: item) { try self.exchange($0, receiveSeconds: 125) }
+    return try await FlowCheck.load(installing: item, lookup: lookup) { try self.exchange($0, receiveSeconds: 125) }
   }
 
   private func exchange(_ request: Data, receiveSeconds: Int = 5) throws -> Data {

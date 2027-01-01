@@ -13,9 +13,14 @@ def test_session_records_real_version_and_projects_only_registered_signals():
     events = []
     session._journal = SimpleNamespace(record=lambda at, state, *rows: events.extend(rows))
     session._state = {"pending": None, "holding": None, "fifteen": "a" * 64}
+    session._state["intentRecord"] = {
+        "pair": {"manifest": "a" * 64, "version": "0.2.2"},
+        "entry": {"digest": "b" * 64},
+        "limit": 2,
+    }
     session._view.update(pairVersion="0.2.2", model=MODEL)
     session._status("running", "测试")
-    assert events[-1]["model"] == "ProvMO 0.2.2"
+    assert events[-1]["model"] == MODEL and events[-1]["pairVersion"] == "0.2.2"
     assert session._view["model"] == MODEL
     legs = [
         {"instId": symbol, "side": side, "targetStart": 1800000000000, "decisionId": key * 32}
@@ -62,3 +67,62 @@ def test_market_progress_separates_real_and_historical_data():
         "pairTailReady": 12,
         "experimentStatus": "等待公开行情 · 等待确认",
     }
+
+
+def test_journal_reopens_original_candidate_and_corrected_events():
+    from autosali import demo_fifteen as f
+    from autosali.abi.flow_source import SCHEMA
+    from autosali.demo_session_journal import Journal
+    from autosali.strategies.contract import encode, sha
+
+    pin = "c" * 64
+    record = {
+        "model": pin,
+        "startedAt": 1000,
+        "limit": 2,
+        "entry": {"digest": "b" * 64},
+        "options": f.options(f.STRICT, 10),
+        "pair": {
+            "schema": SCHEMA,
+            "manifest": pin,
+            "version": "0.2.2",
+            "selection": ["d" * 64] * 4,
+        },
+    }
+    session = DemoSession(None)
+    session._binding = SimpleNamespace(fixture=False, api=None)
+    events = []
+    session._journal = SimpleNamespace(record=lambda at, state, *rows: events.extend(rows))
+    session._state = {"pending": None, "holding": None, "fifteen": pin, "intentRecord": record}
+    session._view.update(pairVersion="0.2.2", model=MODEL, startedAt=1000)
+    session._status("paused", "隔离验证")
+    row = events[-1]
+    assert row["model"] == MODEL and row["intentRecordDigest"] == sha(encode(record))
+
+    def restore(event, snapshot=record):
+        journal = SimpleNamespace(
+            previous_id="a" * 32,
+            fixture=False,
+            check=lambda: None,
+            conn=SimpleNamespace(execute=lambda *args: SimpleNamespace(fetchone=lambda: (event,))),
+            _timeline=lambda *args: {"series": []},
+        )
+        return Journal.resume_flat(
+            journal, (f.CONTRACT,), MODEL, 2000, portfolio=True, pair_record=snapshot
+        )
+
+    legacy = {k: v for k, v in row.items() if k != "pairVersion"}
+    for state in ("paused", "running", "finishing", "blocked", "recovering"):
+        for item in (legacy, row, legacy | {"model": "ProvMO 0.2.2"}):
+            restored = restore(item | {"state": state})
+            assert restored["model"] == MODEL and restored["fifteenDigest"] == pin
+    for bad in (
+        {"model": "ProvMO 0.2.3"},
+        {"modelDigest": "e" * 64},
+        {"pairVersion": "0.2.3"},
+        {"source": "fixture"},
+        {"intentRecordDigest": None},
+        {"experimentSha256": "0" * 64},
+    ):
+        assert not restore(row | bad)
+    assert not restore(legacy | {"model": "ProvMO 0.2.2"}, None)

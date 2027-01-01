@@ -17,7 +17,7 @@
         if account.projectionVersion == 2 || account.reconciliationIssue != nil {
           accounting
         }
-        if status.pairVersion == FlowCheck.displayedVersion {
+        if status.pairName != nil {
           FifteenScanSummary(status: status)
         }
         DemoEquity(status: status).equatable().id(status.sessionId)
@@ -124,7 +124,7 @@
         }
         if !book.verified {
           if book.independentReview == true && status.reviewRequired != true && status.verified && foreign.isEmpty {
-            Label("原委托明细待齐 · 已预留席位及预算，其他币可独立复核", systemImage: "clock").foregroundStyle(Style.amber)
+            Label("正在确认原委托，已保留对应的持仓额度和预算", systemImage: "clock").foregroundStyle(Style.amber)
           } else if book.checkingReceipt == true && status.reviewRequired != true && status.verified && foreign.isEmpty {
             Label("委托回执核验中 · 该席预占，核实后继续", systemImage: "clock")
               .foregroundStyle(Color.accentColor)
@@ -137,7 +137,7 @@
             .foregroundStyle(book.urgentBudget ? Style.loss : Style.amber)
             .font(.callout.monospacedDigit())
         } else if book.items.count == book.limit && status.state == .running {
-          Label("本场 \(book.limit) 席已满 · 继续逐币管理，空出席位后再评估新仓", systemImage: "checkmark.circle")
+          Label("本场 \(book.limit) 个持仓名额已满，空出后再评估新仓", systemImage: "checkmark.circle")
         }
         if book.items.isEmpty && foreign.isEmpty {
           Label(account.positions == nil ? "持仓明细待核实" : "当前空仓", systemImage: "tray")
@@ -211,7 +211,7 @@
         budget("名义预占", book.gross, book.grossLimit)
         budget("保证金预占", book.reservedMargin, book.cashPool ?? book.grossLimit)
         budget("常规风险", book.riskNormal, book.normalLimit)
-        budget("兜底风险", book.riskBackup, book.backupLimit)
+        budget("备用止损风险", book.riskBackup, book.backupLimit)
       }
     }
 
@@ -255,7 +255,7 @@
         } else if book.checkingReceipt == true && item.report == "accepted" && !item.covered && status.reviewRequired != true {
           Text("成交与保护待核").foregroundStyle(Style.amber)
         } else {
-          Text(item.covered ? "兜底已核实" : "兜底待核实")
+          Text(item.covered ? "备用止损已核实" : "备用止损待核实")
             .foregroundStyle(item.covered ? Style.teal : Style.loss)
         }
         Text(item.normalPx + " / " + item.backupPx).font(.caption)
@@ -269,7 +269,7 @@
           Text("净张数")
           Text("名义 / 占用（USDT）")
           Text("当前仓净盈亏（USDT）")
-          Text("止损 / 兜底")
+          Text("止损 / 备用止损")
           Text(status.rolling ? "复评 · 北京" : "到期 · 北京")
           Text("最近回执")
         }.font(.caption.weight(.medium)).foregroundStyle(.secondary)
@@ -334,7 +334,7 @@
     let status: DemoSessionStatus
 
     var body: some View {
-      Panel("行情与评估", FlowCheck.displayedName + " · 每 15 分钟评估一次") {
+      Panel("行情与评估", (status.pairName ?? "ProvMO") + " · 每 15 分钟评估一次") {
         ViewThatFits(in: .horizontal) {
           HStack { title; Spacer(); countdown.fixedSize() }
           VStack(alignment: .leading, spacing: 8) { title; countdown }

@@ -100,7 +100,7 @@ def model_name(model):
     if isinstance(model, dict):
         model = model.get("version")
     if isinstance(model, str) and re.fullmatch(
-        r"(?:ProvMO[ -]?)?[0-9]{1,3}(?:\.[0-9]{1,3}){1,2}", model
+        r"(?:ProvMO[ -]?)?[0-9]{1,6}(?:\.[0-9]{1,6}){1,2}", model
     ):
         return model
     return None
@@ -1117,6 +1117,10 @@ def record(conn, key, at, row, cutoff, through=None):
             stops=order_count(row.get("stops")),
         )
     elif kind == "session":
+        if row.get("model") == fifteen.MODEL and isinstance(row.get("pairVersion"), str):
+            name = model_name("ProvMO " + row["pairVersion"])
+            if name:
+                event["pairVersion"] = row["pairVersion"]
         event.update(
             **{
                 k: digest(row.get(k))
