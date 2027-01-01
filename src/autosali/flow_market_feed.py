@@ -45,6 +45,8 @@ def _fault(reason, **_):
 class Public:
     def __init__(self, stop, *, workers=8):
         self.requests = 0
+        self.clock_retries = 0
+        self.clock_error = ""
         self.stop = stop
         self.client = httpx.Client(timeout=4, trust_env=False, follow_redirects=False)
         self.time = ExchangeTime(now_ms, _fault)
@@ -61,16 +63,45 @@ class Public:
         clock = self.time
         return clock.now(), clock.anchor.uncertainty
 
-    def sync(self, force=False):
+    def sync(self, force=False, *, deadline=None):
         with self.sync_lock:
             anchor = self.time.anchor
             if not force and anchor and ticks() - anchor.midpoint < 39_000:
                 return self.clock()
-            fresh = self.time.snapshot()
-            fresh.valid = False
-            fresh.sync(lambda: timestamp(single(self._get(TIME, {}))["ts"]))
-            self.time = fresh
-            return self.clock()
+            for attempt in range(2):
+                fresh = self.time.snapshot()
+                fresh.valid = False
+                try:
+                    fresh.sync(lambda: timestamp(single(self._get(TIME, {}))["ts"]))
+                    now = fresh.now()
+                except Rejected as exc:
+                    # 只记录已知类别。时间跳变、样本冲突及无效响应均立即拒绝。
+                    code = {
+                        "匿名行情网络错误 " + TIME: "network",
+                        "公开行情限频 " + TIME: "rate_limit",
+                        "公开响应为空或失败 " + TIME: "unavailable",
+                        **{
+                            "交易所校时异常 " + k: k
+                            for k in (
+                                "clock_rtt",
+                                "clock_jump",
+                                "clock_consensus",
+                                "clock_window",
+                                "clock_expired",
+                            )
+                        },
+                    }.get(str(exc), "invalid")
+                    self.clock_error = code
+                    if attempt or code not in ("network", "rate_limit", "unavailable", "clock_rtt"):
+                        raise Rejected("交易所校时失败 " + code) from exc
+                    self.wait(250)
+                    if deadline is not None:
+                        at, u = self.clock()
+                        require(at + u + 3 * PACE[TIME] < deadline, "校时重试已截止")
+                    self.clock_retries += 1
+                    continue
+                self.time = fresh
+                return now, fresh.anchor.uncertainty
 
     def wait(self, ms):
         require(not self.stop.wait(max(0, ms) / 1000), "行情采集已停止")

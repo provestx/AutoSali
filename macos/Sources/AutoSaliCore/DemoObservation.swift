@@ -10,6 +10,13 @@ public struct DemoObserveQuery: Encodable, Hashable, Sendable {
   public let timeline: Bool?
   public let export: DemoResearch.Cursor?
   public let dayStart: Int?
+  public private(set) var modelScope: String?
+
+  public func forModel(_ version: String?) -> Self {
+    var query = self
+    query.modelScope = version.map { "ProvMO " + $0 }
+    return query
+  }
 
   public init(
     sessionId: String? = nil, kind: DemoObservation.Kind? = nil, before: Int? = nil,
@@ -188,7 +195,7 @@ public struct DemoObservation: Decodable, Sendable {
       sessions.count <= 100, events.count <= 40, curve.count <= 240,
       Set(sessions.map(\.id)).count == sessions.count,
       sessions.allSatisfy({
-        Self.validID($0.id) && $0.startedAt > 0 && $0.lastAt >= $0.startedAt && $0.lastAt <= at
+        (query.modelScope == nil || $0.model == query.modelScope) && Self.validID($0.id) && $0.startedAt > 0 && $0.lastAt >= $0.startedAt && $0.lastAt <= at
       }), sessionId == (query.sessionId ?? sessions.first?.id)
     else { throw ClientError.mismatch }
     guard let session else {

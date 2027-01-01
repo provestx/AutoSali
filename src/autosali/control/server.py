@@ -375,7 +375,12 @@ class Control:
         if self.flow_task is not None:
             raise flow_check.Failure("flowBusy")
         install = None
-        if req != {"op": "checkFlow"}:
+        lookup = None
+        if req.get("op") == "checkFlow" and set(req) == {"op", "lookup", "version"}:
+            lookup = req["lookup"], req["version"]
+            if not flow_check.valid_lookup(*lookup):
+                raise flow_check.Failure("flowChanged")
+        elif req != {"op": "checkFlow"}:
             # 写操作必须来自通过内核 PID 核对的同一代窗口，且只确认刚核验的未安装项。
             if not self.window or not window or not self.flow_offer:
                 raise flow_check.Failure("flowChanged")
@@ -394,14 +399,16 @@ class Control:
                 raise flow_check.Failure("flowChanged")
         self.flow_offer = None
         self.lease.heartbeat()
-        self.flow_task = asyncio.create_task(flow_check.run(install))
+        self.flow_task = asyncio.create_task(
+            flow_check.run(install, lookup=lookup) if lookup else flow_check.run(install)
+        )
         try:
             result = await self.flow_task
         finally:
             self.flow_task = None
         if self.stopping:
             raise flow_check.Failure("flowUnavailable")
-        if not result["flow"]["operators"] and window:
+        if not lookup and not result["flow"]["operators"] and window:
             self.flow_offer = (window, result["flow"])
         return result
 

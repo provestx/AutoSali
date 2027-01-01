@@ -115,8 +115,8 @@ def _error(exc):
     if isinstance(exc, Rejected):
         codes = {
             "配对操作与本场确认的模型、策略、席位或模拟专户不符": "intent_changed",
-            "配对版本已变化": "intent_changed",
-            "请先安装配对模型与算子": "pair_missing",
+            "模型版本已变化": "intent_changed",
+            "请先安装 ProvMO 和运行组件": "pair_missing",
             "当前模拟清单已撤销该版本、提交或原件": "pair_unavailable",
             "模型或策略不覆盖下一目标，不能启动": "intent_expired",
             "模型与策略无共同有效期": "intent_expired",

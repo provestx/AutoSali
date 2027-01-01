@@ -21,6 +21,7 @@ _FIELDS = {
     "strategy": rf"[a-z][a-z0-9-]{{0,39}} {_VERSION}",
 }
 _ISSUES = {
+    "没有可用的已安装版本": "flowMissing",
     AUTH: "flowAuth",
     NO_CLI: "flowAuth",
     reads.ACCESS: "flowAuth",
@@ -90,7 +91,15 @@ def parse(raw):
     raise Failure("flowInternal")
 
 
-async def run(install=None):
+def valid_lookup(mode, version):
+    return (mode == "installed" and version == "") or (
+        mode in ("selected", "before")
+        and type(version) is str
+        and re.fullmatch(_VERSION, version) is not None
+    )
+
+
+async def run(install=None, *, lookup=None):
     env = {
         key: os.environ[key]
         for key in ("HOME", "AUTOSALI_HOME", "AUTOOKX_HOME")
@@ -102,6 +111,7 @@ async def run(install=None):
         "-m",
         "autosali.control.flow_check",
         *(("--install", install["commit"], install["manifest"]) if install else ()),
+        *(("--lookup", *lookup) if lookup else ()),
         env={**env, "PATH": os.defpath},
         stdin=asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE,
@@ -131,6 +141,8 @@ if __name__ == "__main__":
 
     if len(sys.argv) == 1:
         reply = inspect(check)
+    elif len(sys.argv) == 4 and sys.argv[1] == "--lookup" and valid_lookup(*sys.argv[2:]):
+        reply = inspect(lambda: check(tuple(sys.argv[2:])))
     elif (
         len(sys.argv) == 4
         and sys.argv[1] == "--install"

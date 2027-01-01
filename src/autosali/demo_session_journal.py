@@ -155,7 +155,7 @@ class Journal:
         self.session_id = sid
         return {"startedAt": start, **(self._timeline(sid, start, now) if start else {})}
 
-    def resume_flat(self, contract, model, now, *, portfolio=False):
+    def resume_flat(self, contract, model, now, *, portfolio=False, pair_record=None):
         """仅恢复同一已验证账户中未结束的实验记录。绝不恢复执行许可或原入场计划。"""
         self.check()
         sid = self.previous_id
@@ -176,9 +176,28 @@ class Journal:
             states.update(("blocked", "recovering"))
         if portfolio:
             states.add("finishing")
+        matches = run.get("model") == model
+        if portfolio and pair_record and pair_record.get("pair"):
+            # 仅兼容候选版曾把展示名称写进 model 的情况。绝不修改旧事件。
+            from . import demo_fifteen
+            from .demo_pair import identity
+            from .strategies.contract import encode
+            from .updates.payload import sha
+
+            frozen = identity(pair_record)
+            version = frozen["pairVersion"]
+            if (
+                model != demo_fifteen.MODEL
+                or run.get("horizon_seconds") != 900
+                or run.get("modelDigest") != frozen["pairManifest"]
+                or run.get("intentRecordDigest") != sha(encode(pair_record))
+                or run.get("pairVersion", version) != version
+            ):
+                return {}
+            matches = matches or run.get("model") == "ProvMO " + version
         if (
             run.get("state") not in states
-            or run.get("model") != model
+            or not matches
             or run.get("source") != ("fixture" if self.fixture else "local")
             or run.get("experimentSha256")
             not in (contract if isinstance(contract, tuple) else (contract,))

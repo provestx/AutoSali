@@ -83,7 +83,7 @@ def reason(kind, manifest):
     """单个暂不支持的版本仍可列出，不允许用其余字段猜测兼容性。"""
     try:
         if kind == "strategy" and manifest.get("schema") == PAIR:
-            return "须从配对模型入口加载，不能用于单币模拟策略"
+            return "请从 ProvMO 页面安装此策略，不能用于单币模拟"
         validate(kind, manifest)
     except Rejected as exc:
         return str(exc)

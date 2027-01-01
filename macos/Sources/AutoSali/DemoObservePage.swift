@@ -21,9 +21,9 @@
   @MainActor private enum DemoExportPanel {
     static func destination(start: Int) -> URL? {
       let panel = NSSavePanel()
-      panel.title = "导出本机研究记录"
-      panel.message = "从北京 " + DemoTime.stamp(start) + " 起至首次读取，导出完整会话，忽略当前筛选。含委托、成交、到期标签与虚拟金额，排除账户身份与凭据。仅供本机复盘，无 A13 独立评估资格。请选择本地非同步目录。"
-      panel.nameFieldStringValue = "AutoSali-研究-北京-\(ShanghaiClock.filename(start)).jsonl"
+      panel.title = "导出会话记录"
+      panel.message = "从北京 " + DemoTime.stamp(start) + " 起至首次读取，导出完整会话，忽略当前筛选。含委托、成交、到期标签与虚拟金额，排除账户身份与凭据。仅供本机复盘。请选择本地非同步目录。"
+      panel.nameFieldStringValue = "AutoSali-会话-北京-\(ShanghaiClock.filename(start)).jsonl"
       if let type = UTType(filenameExtension: "jsonl") { panel.allowedContentTypes = [type] }
       return panel.runModal() == .OK ? panel.url : nil
     }
@@ -33,7 +33,7 @@
       load: @Sendable (DemoObserveQuery) async throws -> DemoObservation
     ) async -> String {
       guard file.lastPathComponent.lowercased() != "redacted-simulation.jsonl" else {
-        return "该文件名由 A13 独立评估保留。请用其他文件名保存本机复盘记录。"
+        return "此文件名已保留，请换一个名称。"
       }
       do {
         let result = try await DemoResearch.save(session: session, to: file, load: load)
@@ -73,7 +73,7 @@
             }
           }
         } label: {
-          Label("导出本次运行数据", systemImage: "square.and.arrow.down")
+          Label("导出本场记录", systemImage: "square.and.arrow.down")
         }
         .accessibilityIdentifier("demo.export")
         .disabled(progress.exporting || status?.runExportID == nil)
@@ -88,6 +88,31 @@
   }
 
   /// 本页只依赖一个读函数。切换会话、筛选或翻页时，过期请求不能覆盖新选择。
+  @MainActor struct RecordBrowser: View {
+    final class Filters: ObservableObject { @Published var all = false }
+    @StateObject private var filters = Filters()
+    @EnvironmentObject private var model: ConsoleModel
+    @ObservedObject var desk: ReleaseDesk
+    let focus: DemoObservePage.Focus
+    let link: ConsoleModel.DecisionLink?
+
+    var body: some View {
+      let current = desk.version(for: model.demoStatus)
+      let scope = filters.all || link != nil ? nil : current
+      VStack(alignment: .leading, spacing: 12) {
+        if let current, link == nil {
+          Picker("查看范围", selection: $filters.all) {
+            Text("ProvMO " + current).tag(false)
+            Text("全部会话").tag(true)
+          }.pickerStyle(.segmented).frame(maxWidth: 350)
+        }
+        DemoObservePage(focus: focus, link: link) { query in
+          try await Client().demoObserve(query.forModel(scope))
+        }.id(scope ?? "archive")
+      }
+    }
+  }
+
   @MainActor struct DemoObservePage: View {
     enum Focus: String {
       case review = "模拟盘观察"
@@ -205,13 +230,13 @@
       let key = replay.request
       VStack(alignment: .leading, spacing: 16) {
         HStack(alignment: .top) {
-          Heading(title: focus.rawValue, detail: "只读 · 虚拟资金 · 全部为北京时间")
+          Heading(title: focus.rawValue, detail: "虚拟资金 · 北京时间")
           DemoDayExport(load: load)
           if replay.loaded == key.query, let session = replay.data?.session {
             Button {
               export(session)
             } label: {
-              Label("导出本次运行数据", systemImage: "square.and.arrow.down")
+              Label("导出本场记录", systemImage: "square.and.arrow.down")
             }.disabled(replay.exporting)
           }
           Button {
@@ -263,7 +288,7 @@
               holdings(data)
             } else {
               if focus == .review, let decision = data.decision, replay.trace == nil {
-                Panel("最近一次判断", "模型研究输出不代表委托。执行结果以单独的模拟盘回执为准。") {
+                Panel("最近一次判断", "成交情况以模拟盘回执为准。") {
                   DemoEventRow(event: decision, featured: true)
                   if let id = decision.decisionId {
                     Button("追踪此决策的委托与成交") { trace(session.id, id) }
@@ -279,7 +304,7 @@
           } else {
             ContentUnavailableView(
               "暂无模拟盘会话", systemImage: "clock.arrow.circlepath",
-              description: Text("在模拟盘设置中核验专户并手动启动。这里将按会话展示决策和回执。"))
+              description: Text("启动模拟交易后，这里会显示该版本的决策和回执。"))
           }
         } else {
           ProgressView("正在读取本机记录…").controlSize(.small)
@@ -332,7 +357,10 @@
           Tag(name: "记录状态 · " + session.status, tint: .secondary)
           Spacer(minLength: 0)
         }
-        Text("开始 \(DemoTime.stamp(session.startedAt))    模型 \(session.model ?? "未记录")")
+        Text("开始 " + DemoTime.stamp(session.startedAt))
+        if let model = session.model, model != "ProvMO-15M" {
+          Text("本场模型 · " + model)
+        }
         Text(
           "最近事件 \(DemoTime.stamp(session.lastAt))    距查询 \(DemoTime.age(session.lastAt, at: data.at))"
         )

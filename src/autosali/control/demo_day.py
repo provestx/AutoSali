@@ -31,38 +31,57 @@ def _scope(start, cursor, now):
     return end, cutoff, through, before
 
 
-def export_day(conn, start, cursor, now, validate, session_pattern):
+def export_day(conn, start, cursor, now, validate, session_pattern, *, scope=None):
     end, cutoff, through, before = _scope(start, cursor, now)
     # 只含本机与官方模拟记录，按首次落账去重跨会话重放的同合约同成交。
     # 冻结最大已提交事件 ID，即使后续写入同一毫秒也不会混入翻页。
     total = None
     if through is None:
         through, total = conn.execute(
-            """SELECT max(id),count(*) FROM snapshots WHERE category='demo_events'
-               AND at_ms BETWEEN %s AND %s AND payload->>'source' IS DISTINCT FROM 'fixture'""",
-            (start, cutoff),
+            """SELECT max(id),count(*) FILTER (WHERE %s::text[] IS NULL
+                   OR payload->>'sessionId'=ANY(%s::text[])) FROM snapshots
+               WHERE category='demo_events' AND at_ms BETWEEN %s AND %s
+               AND payload->>'source' IS DISTINCT FROM 'fixture' """,
+            (scope, scope, start, cutoff),
         ).fetchone()
-        if through is None:
+        if through is None or not total:
             return None
         before = through + 1
     rows = conn.execute(
         """WITH trades AS (
-           SELECT min(id) AS first_id, count(DISTINCT (
+           SELECT min(id) FILTER (WHERE %s::text[] IS NULL OR payload->>'sessionId'=ANY(%s::text[]))
+              AS first_id, count(DISTINCT (
              payload->>'ordId',payload->>'side',payload->>'fillTime',payload->>'fillSz',
              payload->>'fillPx',payload->>'fee',payload->>'feeCcy',payload->>'fillPnl',
              coalesce(payload->>'environment','demo'),coalesce(payload->>'x-simulated-trading','1'),
              coalesce(payload->>'mode','demo'),payload->>'dataSource'
-           )) AS variants, count(*) AS copies
+           )) AS variants, count(*) FILTER (WHERE %s::text[] IS NULL
+                OR payload->>'sessionId'=ANY(%s::text[])) AS copies
            FROM snapshots WHERE category='demo_events' AND at_ms BETWEEN %s AND %s
              AND id<=%s AND payload->>'source'='okx_demo' AND payload->>'kind'='fill'
            GROUP BY payload->>'instId',payload->>'tradeId')
            SELECT id,at_ms,payload,variants,copies FROM snapshots LEFT JOIN trades ON id=first_id
              WHERE category='demo_events' AND at_ms BETWEEN %s AND %s AND id<%s
              AND payload->>'source' IS DISTINCT FROM 'fixture'
+             AND (%s::text[] IS NULL OR payload->>'sessionId'=ANY(%s::text[]))
              AND (payload->>'kind' IS DISTINCT FROM 'fill'
                 OR payload->>'source' IS DISTINCT FROM 'okx_demo' OR first_id IS NOT NULL)
              ORDER BY id DESC LIMIT %s""",
-        (start, cutoff, through, start, cutoff, before, research.EXPORT_PAGE + 1),
+        (
+            scope,
+            scope,
+            scope,
+            scope,
+            start,
+            cutoff,
+            through,
+            start,
+            cutoff,
+            before,
+            scope,
+            scope,
+            research.EXPORT_PAGE + 1,
+        ),
     ).fetchall()
     if not rows:
         raise Rejected("日导出记录不完整")

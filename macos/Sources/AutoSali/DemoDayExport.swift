@@ -24,7 +24,7 @@
         .sheet(isPresented: $selection.visible) {
           VStack(alignment: .leading, spacing: 14) {
             Text("导出全天模拟记录").font(.title2.bold())
-            Text("按北京时间落账日汇总全部场次，含本机决策和官方模拟回执，排除测试夹具。今日截至首次读取。只统计已落账记录，未同步项仍未知。")
+            Text("按北京时间导出所选范围内当天的决策和模拟盘回执。")
               .fixedSize(horizontal: false, vertical: true)
             HStack {
               DatePicker("北京时间", selection: $selection.day, in: ...Date(), displayedComponents: .date)

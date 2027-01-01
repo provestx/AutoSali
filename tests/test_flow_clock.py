@@ -21,7 +21,7 @@ def test_clock(tmp_path, monkeypatch):
     m._baseline, m._status, m._prefix = {}, {}, {}
     m._journal = object(), time.monotonic()
     entered, release = Event(), Event()
-    issues, records = [], []
+    issues, records, rounds = [], [], []
     now = T - STEP + 1000
 
     def until(t):
@@ -43,6 +43,10 @@ def test_clock(tmp_path, monkeypatch):
             raise AssertionError("回放未终止")
 
     def prepare(t, catalog):
+        if t > T:
+            assert not m._status["warmKnown"] and not m._status["valuation"]
+            assert m._status["issueTarget"] == 0 and not m._status["historyUsed"]
+            rounds.append(m._last_round.copy())
         book.end = t - MINUTE
         feed.history_catalog = (t, (), catalog)
 
@@ -69,15 +73,46 @@ def test_clock(tmp_path, monkeypatch):
         def slot(self, s):
             return s
 
+    # 第二轮收盘前第一次授时断网，仍须取得新锚才可走到签发。
+    from autosali import flow_market_feed as market
+    from autosali.okx import demo_clock
+    from autosali.settings import Rejected
+
+    monkeypatch.setattr(market, "ticks", lambda: now)
+    monkeypatch.setattr(demo_clock, "ticks", lambda: now)
+    monkeypatch.setattr(market, "now_ms", lambda: now)
+    public = market.Public(m._stop)
+    samples = []
+
+    def read(route, query):
+        nonlocal now
+        samples.append(now)
+        if len(samples) == 1:
+            raise Rejected("匿名行情网络错误 " + market.TIME)
+        now += 1
+        return [{"ts": str(now)}]
+
+    def sync(**kw):
+        if kw.get("force") and now == T + STEP - MINUTE - 10000:
+            public.time.anchor = demo_clock.Anchor(now, now, 0, 0)
+            public.time.valid = True
+            result = public.sync(**kw)
+            feed.clock_retries = public.clock_retries
+            feed.clock_error = public.clock_error
+            return result
+        return now, 0
+
+    public.wait = lambda delay: until(now + delay)
+    public._get = read
     feed = m._feed = NS(
-        sync=lambda **kw: (now, 0),
+        sync=sync,
         clock=lambda: (now, 0),
         requests=0,
         until=until,
         catalog=lambda t: {"a": {}},
         current=dict,
         batch=lambda *a, **kw: ({}, {}),
-        close=lambda: None,
+        close=public.close,
         locks={},
         next={},
     )
@@ -119,8 +154,20 @@ def test_clock(tmp_path, monkeypatch):
     with m._tape.connect() as db:
         rows = [decode(x[0]) for x in db.execute("select data from progress order by t")]
     assert len(rows) == 3, rows
+    assert len(samples) == 4 and rows[1]["clockRetries"] == 1 and rows[1]["clockError"] == "network"
     assert records == [T, T + STEP]
     assert issues == [(T + STEP, set(range(T - 103 * STEP, T - 7 * STEP, STEP)))]
     assert rows[0]["historyUsed"] == 0 and rows[0]["issueTarget"] == 0
     assert rows[1]["historyUsed"] == 96 and rows[1]["issueTarget"] == T + STEP
     assert rows[2]["notRecorded"] and rows[2]["missedDeadline"]
+    assert rounds[0]["targetMs"] == T and not rounds[0]["valuation"]
+    assert rounds[0]["historyUsed"] == 0 and not rounds[0]["issued"]
+    assert rounds[1] == {
+        "targetMs": T + STEP,
+        "mature": 0,
+        "history": 96,
+        "historyUsed": 96,
+        "issued": True,
+        "valuation": True,
+    }
+    assert m._last_round == rounds[1] and m.published is None

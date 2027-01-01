@@ -68,12 +68,12 @@ class PairRun:
                 and self.rule.coverCosts,
                 INVALID,
             )
-            self.pair = dict(
-                schema=SCHEMA,
-                version=version,
-                manifest=manifest,
-                selection=list(self.binding.digests),
-            )
+            self.pair = {
+                "schema": SCHEMA,
+                "version": version,
+                "manifest": manifest,
+                "selection": list(self.binding.digests),
+            }
             if historical is True:
                 self.pair["historical"] = True
             self.orders = flow_orders.Orders(self)
@@ -145,38 +145,42 @@ class PairRun:
         try:
             progress = self.market.step(flow_orders.journal(book))
         except (KeyError, ValueError, TypeError, ArithmeticError, Rejected, OSError):
-            session._view["experimentStatus"] = "配对行情或库存不可用，本轮只核对保护与退出。"
+            session._view["experimentStatus"] = "无法确认行情或持仓，本轮只检查保护和退出。"
             self._progress = None
             return
         self._progress = progress
         n = min(96, max(0, progress["mature"]))
         hist = progress.get("history", 0)
-        summary = (
-            f"历史 {hist} · 实收 {n} · 合计 {n + hist}/96"
-            if self.pair.get("historical")
-            else f"配对实收 {n}/96"
-        )
-        if self.pair.get("historical"):
-            total = progress.get("historyPool", 0)
-            summary += (
-                f" · 历史分钟 {progress.get('historyReady', 0)}/{total}"
-                f" · 结算 {progress.get('feeReady', 0)}/{total}"
-                f" · 估值 {'连续' if progress.get('valuation') else '等待'}"
-            )
+        message = progress["reason"]
         if progress.get("decisionTarget") and progress["decisionTarget"] == progress.get(
             "issuedMs"
         ):
-            summary += f" · {progress['decisionReason']}"
-        if progress.get("status") == "tail":
-            summary += f" · 末根 {progress.get('tailReady', 0)}/{progress['pool']}"
+            message += " · " + progress["decisionReason"]
         session._view.update(
             pairMature=n,
             pairHistory=hist,
             pairRequired=96,
-            experimentStatus=f"{summary} · 行情 {progress['ready']}/{progress['pool']} · {progress['reason']}",
+            pairPool=progress["pool"],
+            pairReady=progress["ready"],
+            pairHistoryPool=progress.get("historyPool"),
+            pairHistoryReady=progress.get("historyReady"),
+            pairFeesReady=progress.get("feeReady"),
+            pairCachedMinutes=progress.get("cachedMinutes"),
+            pairValuation=progress.get("valuation"),
+            pairTailReady=progress.get("tailReady") if progress.get("status") == "tail" else None,
+            experimentStatus=message,
         )
         if progress.get("targetMs"):
-            session._view["nextTargetAt"] = progress["targetMs"]
+            session._view.update(
+                nextTargetAt=progress["targetMs"],
+                pairHistoryTarget=progress.get("historyTarget"),
+                pairWarmKnown=progress.get("warmKnown"),
+                pairLastRound=progress.get("lastRound"),
+                pairScreenTarget=progress.get("screenTarget"),
+                pairScreenCounts=progress.get("screenCounts"),
+                pairDecisionTarget=progress.get("decisionTarget"),
+                pairDecisionReason=progress.get("decisionReason"),
+            )
 
     @staticmethod
     def _exit(session, account, symbols, reason):
@@ -245,19 +249,19 @@ class PairRun:
                     reviewedAt=now,
                 )
                 events.append(
-                    dict(
-                        kind="risk",
-                        instId=name,
-                        decisionId=held["decisionId"],
-                        previousExitAt=target,
-                        nextReviewAt=target + REVIEW.step,
-                        reviewedAt=now,
-                        reason="配对两腿保护、净优势及风险复评通过，续持一格。",
-                    )
+                    {
+                        "kind": "risk",
+                        "instId": name,
+                        "decisionId": held["decisionId"],
+                        "previousExitAt": target,
+                        "nextReviewAt": target + REVIEW.step,
+                        "reviewedAt": now,
+                        "reason": "多空仓位均通过保护、收益和风险检查，继续持有一个周期。",
+                    }
                 )
             else:
                 session._save(*events, book=updated)
-        self._exit(session, account, exiting, "配对到期未获得完整续持依据，只减仓退出。")
+        self._exit(session, account, exiting, "到期后未满足继续持有的条件，只减仓退出。")
 
     def step(self, session, account):
         if self._handled is account or self.closed.is_set():
@@ -265,7 +269,7 @@ class PairRun:
         if session._active.is_set() and not session._closing.is_set():
             residual = self.orders.residual(session, account)
             if residual:
-                self._exit(session, account, residual, "配对剩余风险未闭合，先退出已确认的残腿。")
+                self._exit(session, account, residual, "多空仓位不完整，先退出已确认的仓位。")
                 return
         if not self._ready(session) or not (self._progress or self.orders.plan):
             return
@@ -278,4 +282,4 @@ class PairRun:
             return
         exits = self.orders.step(session, account, additional_bps=self.market.additional_bps)
         if exits:
-            self._exit(session, account, exits, "配对净优势不足，退出原组。")
+            self._exit(session, account, exits, "扣费后预计收益不足，退出这组仓位。")

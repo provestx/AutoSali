@@ -111,7 +111,7 @@ extension DemoSessionStatus {
         items[leg.instId] = message
       } else if !leg.covered && leg.receiptReserved != true &&
         account?.positions?.contains(where: { $0.instId == leg.instId }) == true && items[leg.instId] == nil {
-        items[leg.instId] = "已有净仓，兜底保护尚未核实。请核对原单、余仓及有效止损。"
+        items[leg.instId] = "仍有持仓，备用止损尚未确认。请核对委托、剩余仓位和有效止损。"
       }
     }
     return items
@@ -155,10 +155,10 @@ extension DemoSessionStatus {
     let target = pairManifest == nil ? DemoDeployment.lastTarget(before: cutoff)
       : (cutoff - 1) / 900_000 * 900_000
     guard let last = target else { return nil }
-    if now >= last { return "本场模型或策略已无后续有效目标。核对原仓保护和收尾，新权重需另开场确认。" }
+    if now >= last { return "模型或策略已到期。请检查持仓保护，结束当前会话后再选择新版本。" }
     if last - now <= 86_400_000 {
       return pairManifest == nil ? "本场模型或策略将在一天内用完有效目标。自动接续仅适用于观察与新场次。"
-        : "本场配对模型或策略将在一天内用完有效目标，后继版本须手动选择并重新确认。"
+        : "模型或策略将在一天内到期。使用新版本需重新确认。"
     }
     return nil
   }
@@ -166,9 +166,9 @@ extension DemoSessionStatus {
   public var fifteenHeadline: String {
     if state != .running { return title }
     if pairManifest != nil {
-      guard let count = pairWarmCount else { return "配对预热 · 等待核验" }
-      if count < 96 { return "预热 \(count) / 96 · 暂不新增" }
-      if fifteenOutcome == nil { return "预热 96 / 96 · 等待配对复评" }
+      guard let count = pairWarmCount else { return "正在检查行情数据" }
+      if count < 96 { return "准备行情 \(count) / 96 · 暂不开仓" }
+      return "已收集 96 个周期的数据"
     }
     if fifteenPreview == true { return "预览清单 · 等待下一采集时段" }
     let eligible = fifteenEligible ?? 0

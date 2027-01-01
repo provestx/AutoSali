@@ -19,8 +19,8 @@ from .okx.wire import Endpoint, Rejected, number, objects, timestamp
 from .strategies.pair_net import PairNet
 from .updates.payload import require
 
-INVALID = "配对计划、完整成交、保护或库存未核清"
-EXPIRED = "配对时格、库存或报价已失效"
+INVALID = "交易计划、成交、保护或持仓尚未确认"
+EXPIRED = "交易时间、持仓或报价已失效"
 UNSAFE = "两腿当前可执行量或扣费后优势不足"
 
 
@@ -202,7 +202,7 @@ class Orders:
                 and session._now() < self.plan["target"] + BAR
             )
         ):
-            self._forget(session, "本次配对计划已结束，禁止重发。")
+            self._forget(session, "本次计划已结束，不会重发委托。")
         return tuple(sorted(exits))
 
     def _inventory(self, account, book, original, market, now):
@@ -316,7 +316,7 @@ class Orders:
         if not self.plan:
             plan, prior = result
             session._save(
-                {"kind": "risk", "reason": "已登记本格配对计划，尚未提交。"},
+                {"kind": "risk", "reason": "本轮交易计划已记录，尚未提交委托。"},
                 flowPair=deepcopy(plan),
             )
             self.plan, self.forecast, self.prior = plan, forecast, prior
@@ -337,7 +337,7 @@ class Orders:
         if getattr(exc, "unknown", False):
             raise exc
         reason = str(exc) if isinstance(exc, Rejected) else INVALID
-        session._view["experimentStatus"] = "配对本格不新增，" + reason
+        session._view["experimentStatus"] = "本轮不开仓，" + reason
         self._forget(session, session._view["experimentStatus"])
         return self.residual(session, account) or None
 
@@ -495,7 +495,7 @@ class Orders:
                 "kind": "risk",
                 "instId": order.symbol,
                 "decisionId": row["decisionId"],
-                "reason": "配对单腿已复核，登记原号后仅可查该号。",
+                "reason": "已检查当前合约，后续只查询原委托。",
             },
             flowPair=deepcopy(plan),
         )
@@ -518,6 +518,6 @@ class Orders:
             pairUnits=row["units"],
         )
         if skipped:
-            self._forget(session, "配对入场未通过原生提交复核，禁止补发。")
+            self._forget(session, "开仓检查未通过，不会补发委托。")
         else:
             self.run.entered += 1
