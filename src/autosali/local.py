@@ -349,9 +349,15 @@ def run(mode, *, channel=None):
             raise Rejected("本机管理服务正在运行，请先关闭原服务")
         if mode == "public" and sys.platform == "darwin":
             try:
-                desktop.align_launcher(home, Path.cwd())
-            except (OSError, KeyError, ValueError, TypeError):
-                print("暂未关联应用图标，已保留原安装记录。继续打开当前版本。", flush=True)
+                target = desktop.align_launcher(home, Path.cwd())
+            except Rejected:
+                raise
+            except (OSError, KeyError, ValueError, TypeError) as exc:
+                raise Rejected("应用图标关联失败，未打开数据库，请核对正式包和原安装记录") from exc
+            if target:
+                print("启动阶段：切换已核验版本", VERSION, flush=True)
+                os.chdir(target)
+                os.execv("/bin/bash", ["/bin/bash", "scripts/mac.sh", "desktop"])
         app = None
         if mode != "backup":
             app = desktop.native_app(

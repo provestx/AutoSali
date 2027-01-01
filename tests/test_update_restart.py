@@ -210,3 +210,67 @@ def test_first_folder_start_unifies_icon_without_overwriting_another_install(
         patch.setattr(desktop, "VERSION", "0.6.1")
         patch.setattr(local, "VERSION", "0.6.1")
         assert desktop.next_release(home, parent / "AutoSali-0.6.1") == dest
+
+
+def test_direct_download_repairs_finder_before_database(monkeypatch):
+    with tempfile.TemporaryDirectory(dir="/tmp") as short:
+        _direct_download(Path(short).resolve(), monkeypatch)
+
+
+def _direct_download(tmp_path, monkeypatch):
+    from autosali.updates import delivery, runtime
+
+    monkeypatch.setenv("HOME", str(tmp_path.resolve()))
+    home = local.private(tmp_path / "data")
+    parent = local.versions()
+    parent.parent.parent.mkdir(parents=True)
+    local.private(parent.parent)
+    local.private(parent)
+    source = installed(tmp_path / "Downloads")
+    old = {"version": "0.6.13", "path": str(parent / "AutoSali-0.6.13"), "managed": True}
+    agent = manager.Manager(home, source)
+    agent.commit("software", "旧安装", installed=old)
+    marker = home / "release"
+    marker.write_text("0.6.14\n")
+    with monkeypatch.context() as patch:
+        patch.setattr(local, "VERSION", "0.6.13")
+        with pytest.raises(Rejected, match="禁止旧程序自动降级"), local.cluster(home):
+            pytest.fail("不得进入旧数据库")
+    raw = (source.parent / (source.name + ".zip")).read_bytes()
+    offer = {"version": local.VERSION, "digest": "f" * 64, "bytes": len(raw), "commit": "1" * 40}
+    monkeypatch.setattr(delivery, "fetch", lambda channel: offer)
+    with pytest.raises(Rejected):
+        desktop.align_launcher(home, source)
+    assert manager.Manager(home, source).state["installed"] == old
+    offer["digest"] = sha(raw)
+
+    def fail(*args):
+        raise Rejected("构建失败")
+
+    monkeypatch.setattr(runtime, "prepare_release", fail)
+    with pytest.raises(Rejected, match="构建失败"):
+        desktop.align_launcher(home, source)
+    assert manager.Manager(home, source).state["installed"] == old
+    monkeypatch.setattr(runtime, "prepare_release", lambda *args: None)
+    target = parent / source.name
+    with monkeypatch.context() as patch:
+        patch.chdir(source)
+        patch.setattr(local, "directory", lambda: home)
+        patch.setattr(local, "connected", lambda _: False)
+        patch.setattr(local, "sys", SimpleNamespace(platform="darwin"))
+
+        def launch(executable, args):
+            assert Path.cwd() == target
+            assert executable == "/bin/bash" and args == ["/bin/bash", "scripts/mac.sh", "desktop"]
+            raise SystemExit(0)
+
+        patch.setattr(local.os, "execv", launch)
+        with pytest.raises(SystemExit) as switched:
+            local.run("public")
+        assert switched.value.code == 0
+    assert desktop.align_launcher(home, source) == target
+    with monkeypatch.context() as patch:
+        patch.setattr(desktop, "VERSION", "0.6.1")
+        patch.setattr(local, "VERSION", "0.6.1")
+        assert desktop.next_release(home, parent / "AutoSali-0.6.1") == target
+    assert marker.read_text() == "0.6.14\n" and not (home / "pg16").exists()
