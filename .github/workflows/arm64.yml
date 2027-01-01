@@ -14,8 +14,8 @@ jobs:
         run: |
           set -euo pipefail
           git init -q
-          git fetch -q --no-tags --depth=1 https://github.com/provestx/AutoSali.git 7a771af49e0564d5f97abe675bdb83db7d28aa25
-          test "$(git rev-parse 'FETCH_HEAD^{tree}')" = 1b3fd0715a587c21f598abe34cd83fc0ba2aee6e
+          git fetch -q --no-tags --depth=1 https://github.com/provestx/AutoSali.git 5d6ecb6f243c3f03f6b6f04db86fff345f7899ac
+          test "$(git rev-parse 'FETCH_HEAD^{tree}')" = 89b54d382524ff84158301dbff108469e351c313
           git archive FETCH_HEAD | tar -xf -
           test "$(uname -m)" = arm64
       - name: 行情进度、会话和导出测试
@@ -41,8 +41,8 @@ jobs:
         run: |
           set -euo pipefail
           git init -q
-          git fetch -q --no-tags --depth=2 https://github.com/provestx/AutoSali.git 7a771af49e0564d5f97abe675bdb83db7d28aa25
-          test "$(git rev-parse 'FETCH_HEAD^{tree}')" = 1b3fd0715a587c21f598abe34cd83fc0ba2aee6e
+          git fetch -q --no-tags --depth=2 https://github.com/provestx/AutoSali.git 5d6ecb6f243c3f03f6b6f04db86fff345f7899ac
+          test "$(git rev-parse 'FETCH_HEAD^{tree}')" = 89b54d382524ff84158301dbff108469e351c313
           git checkout -q --detach FETCH_HEAD
       - name: 隔离数据库回归，验证缓存、费率刷新、模拟意图和升级
         run: |
@@ -67,9 +67,9 @@ jobs:
           from pathlib import Path
           raw = Path("dist/AutoSali-0.6.22.zip").read_bytes()
           version, items = software(raw, sha(raw), "0.6.21")
-          assert sha(raw) == "ffcf790ecb9450e94171a350581845211d5217cdb618cce8c4fa8096adea33f3"
+          assert sha(raw) == "4c47173d5291d687586e9fe3f21956529ec7eb0c4acc9fad73b0047456185b16"
           assert version == "0.6.22"
-          assert items["SOURCE_COMMIT.txt"].strip() == b"7a771af49e0564d5f97abe675bdb83db7d28aa25"
+          assert items["SOURCE_COMMIT.txt"].strip() == b"5d6ecb6f243c3f03f6b6f04db86fff345f7899ac"
           PY
 
   migration:
@@ -81,8 +81,8 @@ jobs:
         run: |
           set -euo pipefail
           git init -q
-          git fetch -q --no-tags --depth=2 https://github.com/provestx/AutoSali.git 7a771af49e0564d5f97abe675bdb83db7d28aa25
-          test "$(git rev-parse 'FETCH_HEAD^{tree}')" = 1b3fd0715a587c21f598abe34cd83fc0ba2aee6e
+          git fetch -q --no-tags --depth=2 https://github.com/provestx/AutoSali.git 5d6ecb6f243c3f03f6b6f04db86fff345f7899ac
+          test "$(git rev-parse 'FETCH_HEAD^{tree}')" = 89b54d382524ff84158301dbff108469e351c313
           git checkout -q --detach FETCH_HEAD
       - name: 279 合约旧缓存迁移与双缓存重启
         run: |
