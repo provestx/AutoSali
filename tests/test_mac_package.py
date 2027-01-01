@@ -167,7 +167,13 @@ def test_strategy_center_and_brand_are_accessible_before_configuration(source):
     assert "flow = result" in updates and "candidate = result" in updates
     assert "配对模型" not in updates + page
     assert "checkComponents" not in updates and "modelPanel" not in updates
-    assert "验证已安装模型" not in updates + page
+    for prompt in ("验证已安装模型", "模型需单独确认", "正在检查模型", "将重新验证此版本", "验证详情"):
+        assert prompt not in updates + page
+    restore = updates.split("func loadInstalledIfNeeded()", 1)[1].split("func requestFlow(", 1)[0]
+    assert "requestFlow()" not in restore and "flowProgress = " not in restore
+    assert "select(try await Client().checkFlow(lookup: lookup))" in restore
+    assert "!loadingInstalled" in restore and "defer { loadingInstalled = false }" in restore
+    assert "guard !modelBusy" in updates and "else if !desk.loadingInstalled" in page
     assert "desk.loadInstalledIfNeeded()" in updates
     assert "flow == nil, candidate == nil, flowProgress == nil" in updates
     assert "saved.map { .selected($0) } ?? .installed" in updates
