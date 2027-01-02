@@ -53,13 +53,17 @@
           Text("逐币判断方向，允许全部做多、全部做空或空仓。每 15 分钟复评。")
             .font(.callout).foregroundStyle(.secondary)
         }
-        Toggle("满仓探索 · 仅限模拟专户", isOn: $model.demo.moduleCash)
-          .disabled(!model.demo.canChooseModuleCash || model.demoStatus?.processing == true)
-          .accessibilityIdentifier("modules.cash")
-        Text(model.demo.moduleOption?.cash == true
-          ? (model.demo.moduleOption?.explore?.summary ?? "按可用 USDT 分配保证金，仍受每币上限、深度和风险约束。")
-          : "当前策略或模型授权未开放这项预算。")
-          .font(.caption).foregroundStyle(.secondary)
+        if let bounded = model.demo.moduleOption?.choice.bounded {
+          Text(bounded.summary).font(.callout)
+        } else {
+          Toggle("满仓探索 · 仅限模拟专户", isOn: $model.demo.moduleCash)
+            .disabled(!model.demo.canChooseModuleCash || model.demoStatus?.processing == true)
+            .accessibilityIdentifier("modules.cash")
+          Text(model.demo.moduleOption?.cash == true
+            ? (model.demo.moduleOption?.explore?.summary ?? "按可用 USDT 分配保证金，仍受每币上限、深度和风险约束。")
+            : "当前策略或模型授权未开放这项预算。")
+            .font(.caption).foregroundStyle(.secondary)
+        }
       }
       .onChange(of: model.connected && !model.replacedWindow, initial: true) { _, connected in
         if connected && catalog.library == nil { request(restore: true) }

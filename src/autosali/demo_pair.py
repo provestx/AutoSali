@@ -92,6 +92,7 @@ class PairRun:
                 self.pair["historical"] = True
             self.module = None
             self.exploration = None
+            self.bounded = None
             if choice is not None:
                 from .flow_directional import Directional
 
@@ -104,6 +105,9 @@ class PairRun:
                     INVALID,
                 )
                 self.pair["moduleChoice"] = self.module.confirmed(choice)
+                self.bounded = self.module.bounded
+                if self.bounded:
+                    require(self.bounded.target == target and seats == 1, INVALID)
                 if "explore" in choice:
                     from dataclasses import replace
 
@@ -128,6 +132,9 @@ class PairRun:
             and (
                 not getattr(self, "exploration", None)
                 or self.exploration.target <= t < self.exploration.until
+            )
+            and (
+                not getattr(self, "bounded", None) or self.bounded.target <= t < self.bounded.until
             )
             and (self.module is None or self.module.first <= t < self.module.until)
         )
@@ -272,16 +279,18 @@ class PairRun:
 
         def may_renew(name):
             leg = book[name]
-            window = self.exploration
+            window = self.exploration or self.bounded
             if window is None:
                 return leg.get("extensions", 0) < MAX_EXTENSIONS
             # 每格只接受本次已经消费的续持决定，不按累计持仓时间自动续期或平仓。
             current = getattr(self.orders, "round", None)
             position = account.positions.get(name)
             return (
-                window.inventory is not None
+                (
+                    window is self.bounded
+                    or (window.inventory is not None and leg.get("inventoryPin") == window.pin)
+                )
                 and self.orders.group_size == 1
-                and leg.get("inventoryPin") == window.pin
                 and current is not None
                 and current.target == target
                 and name in current.consumed
@@ -363,7 +372,10 @@ class PairRun:
         if (
             not target
             or not self.valid(target)
-            or (getattr(self, "exploration", None) and not self.valid(target + REVIEW.step))
+            or (
+                (getattr(self, "exploration", None) or getattr(self, "bounded", None))
+                and not self.valid(target + REVIEW.step)
+            )
             or not target <= session._now() < target + 60_000
         ):
             return

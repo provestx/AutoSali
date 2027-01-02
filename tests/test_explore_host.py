@@ -37,7 +37,8 @@ def host(venues, clock, tmp_path, monkeypatch, pg_db, request):
     import test_demo_modules
     import test_explore
 
-    start = t - getattr(request, "param", 0) * STEP
+    fixed = getattr(request, "param", None) == "fixed"
+    start = t if fixed else t - getattr(request, "param", 0) * STEP
     monkeypatch.setattr(test_demo_modules, "t", start)
     monkeypatch.setattr(test_explore, "t", start)
     clock[0] = start - 100
@@ -45,8 +46,28 @@ def host(venues, clock, tmp_path, monkeypatch, pg_db, request):
     mat, s, g = (args[k] for k in ("material", "registry", "grants"))
     mat.entries[3]["spec"] = s["entries"][1]["policy"]
 
+    if fixed:
+        from autosali.abi.explore import FIXED
+        from autosali.strategies.contract import encode, sha
+
+        row = s["entries"][0]
+        row["policy"].update(
+            maxPositions=1, floorBps=0, longProbBps=5001, shortProbBps=4999, tailBps=100
+        )
+        row["module"].update(
+            sizing=[m.DEFAULT],
+            requires=sorted(m.FEATURES | {m.BOUNDED}),
+            policySha256=sha(encode(row["policy"])),
+        )
+        args["choice"]["module"] = sha(encode(row["module"]))
+
     def doc(role):
         item = decode(args[role][0]) | {"inventory": PROFILE2.copy(), "maxGrossBps": 9750}
+        if fixed:
+            del item["inventory"]
+            item.update(operations=FIXED, maxAdds=0, maxGrossBps=400)
+            if role == "strategy":
+                item["parent"] = args["choice"]["module"]
         if role == "strategy":
             item["review"] = PROFILE
         return {"entries": [item], "revoked": [], "revision": 1}
@@ -56,15 +77,26 @@ def host(venues, clock, tmp_path, monkeypatch, pg_db, request):
     lib = m.Library(tmp_path / "modules.db")
     monkeypatch.setattr(m, "Library", lambda: lib)
     opt = lib.check(mat, start)[0][args["choice"]["module"]]
-    assert opt.offer()
+    assert opt.bounded if fixed else opt.offer()
     lib.select(lib.snapshot(), opt)
-    choice = args["choice"] | {"explore": opt.offer()}
+    choice = opt.frozen(m.DEFAULT) if fixed else args["choice"] | {"explore": opt.offer()}
     names = tuple(sorted(r["instId"] for r in venues.products))
     for row in venues.products:
         row.update(ctVal="1", minSz="1")
     previous = venues.transport.handler
 
     def send(req):
+        if fixed and req.url.path.endswith("/account/leverage-info"):
+            return response(
+                [
+                    {
+                        "instId": req.url.params["instId"],
+                        "mgnMode": "isolated",
+                        "posSide": "net",
+                        "lever": "1",
+                    }
+                ]
+            )
         if (
             req.url.path.endswith("/public/instruments")
             and "x-simulated-trading" not in req.headers
@@ -114,7 +146,12 @@ def host(venues, clock, tmp_path, monkeypatch, pg_db, request):
         )
         monkeypatch.setattr(demo_pair, "FlowMarket", lambda **kw: feed)
         run = demo_pair.PairRun(
-            api=api, root=tmp_path, version="example", manifest=mat.digest, seats=5, choice=choice
+            api=api,
+            root=tmp_path,
+            version="example",
+            manifest=mat.digest,
+            seats=1 if fixed else 5,
+            choice=choice,
         )
         api.start(public_input=True, target_percent=run.target, fifteen=run)
         session = DemoSession.__new__(DemoSession)
@@ -408,3 +445,47 @@ def test_inventory_cost_ceiling_blocks_entries_and_adds(host, venues):
     book = host.tick(2, vol=10000)
     assert book and all(x["adds"] == 0 for x in book.values())
     assert len(venues.posts) == count
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize("host", ["fixed"], indirect=True)
+def test_fixed_one_seat(host, venues):
+    from autosali.settings import Rejected
+
+    assert host.run.target == 5 and host.run.exploration is None
+    assert host.choice["bounded"]["targetBps"] == 400
+    assert host.choice["bounded"]["deficitBps"] == 60
+    stripped = {k: v for k, v in host.choice.items() if k != "bounded"}
+    for bad in (stripped, host.choice | {"budget": m.CASH}):
+        with pytest.raises(Rejected):
+            host.lib.load(host.mat, t, bad)
+    book = host.tick(0)
+    assert len(book) == len(venues.posts) == 1, (host.session._view, host.run.orders.screen)
+    leg = next(iter(book.values()))
+    assert leg["leverage"] == 1 and not leg.get("pending") and venues.protection
+    body = venues.posts[0][1]
+    assert D(body["sz"]) * D(body["px"]) <= host.account().balance.equity * D(".04")
+    book = host.tick(1)
+    assert book and len(venues.posts) == 1
+    assert host.tick(2, -1)
+    assert not host.tick(3, -1, review_only=True) and not venues.positions
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize("host", ["fixed"], indirect=True)
+def test_bounded_requires_both_grants_and_strictest_deficit(host, venues):
+    from autosali.abi.explore import BASE
+    from autosali.settings import Rejected
+
+    _, model = host.docs
+    model["revision"] += 1
+    model["entries"][0]["maxDeficitBps"] = 0
+    key = host.choice["module"]
+    updated = host.lib.check(host.mat, t)[0][key]
+    assert updated.bounded.loss_bps == 0
+    with pytest.raises(Rejected):
+        host.lib.load(host.mat, t, host.choice)
+    model["revision"] += 1
+    model["entries"][0]["operations"] = sorted(BASE)
+    assert key not in host.lib.check(host.mat, t)[0]
+    assert not venues.posts

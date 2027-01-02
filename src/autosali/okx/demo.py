@@ -574,7 +574,7 @@ class DemoAPI:
         return (
             type(run) is PairRun
             and run.api is self
-            and getattr(run, "exploration", None) is not None
+            and (getattr(run, "exploration", None) is not None or getattr(run, "bounded", None) is not None)
             and self._source == "fixture"
             and type(self._mock_transport) is httpx.MockTransport
             and self._client._transport is self._mock_transport
@@ -1904,7 +1904,7 @@ class DemoAPI:
             target_bps=self._entry_cap(symbol, account, book, other) if self._fifteen else None,
             **(
                 {"entry_limits": self._fifteen.orders.entry_limits[symbol]}
-                if pair and self._inventory_window()
+                if pair and (self._inventory_window() or getattr(self._fifteen, "bounded", None))
                 else {}
             ),
             **(

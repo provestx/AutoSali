@@ -109,3 +109,20 @@ extension ModelDisplayTests {
     XCTAssertFalse(done.recentOrder?.contains("已成交") == true)
   }
 }
+
+extension ModelDisplayTests {
+  func testBoundedChoiceCannotUseCashOrMultipleSeats() throws {
+    let pin = String(repeating: "b", count: 64)
+    var choice = ModuleChoice(module: pin, policy: pin, engine: "directional.v1", grant: pin,
+      protocol: "1.0.0", budget: "strategy.default")
+    choice.bounded = BoundedOffer(pin: pin, deficitBps: 60, targetBps: 400)
+    var plan = PairPlan(version: "0.2.2", manifest: pin, strategy: "example", seats: 1, module: choice)
+    XCTAssertTrue(plan.valid)
+    XCTAssertTrue(plan.budget.contains("负 60"))
+    XCTAssertEqual(try JSONDecoder().decode(ModuleChoice.self, from: JSONEncoder().encode(choice)), choice)
+    plan = PairPlan(version: "0.2.2", manifest: pin, strategy: "example", seats: 2, module: choice)
+    XCTAssertFalse(plan.valid)
+    choice.budget = DemoSessionStatus.cashContract
+    XCTAssertFalse(choice.valid)
+  }
+}

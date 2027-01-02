@@ -130,8 +130,10 @@ def repriced_cost(ongoing, fee, spread, slip, order):
     # slip 为相对标记价的单侧偏离，已含半价差。仍以实际不利限价兜底。
     mark = order.signal.terms.mark
     drag = max(D(0), (order.price - mark) * order.side) * 10000 / mark
-    return ongoing + BUFFER + 2 * max(
-        fee + max(spread / 2 + IMPACT, slip), drag + fee * order.price / mark
+    return (
+        ongoing
+        + BUFFER
+        + 2 * max(fee + max(spread / 2 + IMPACT, slip), drag + fee * order.price / mark)
     )
 
 
@@ -189,6 +191,7 @@ class Directional(Orders):
         now = self._clock(f.target_ms)
         prior = journal(book)
         w = getattr(run, "exploration", None)
+        bounded = getattr(run, "bounded", None)
         require(
             run._ready(session)
             and set(account.positions) == set(book)
@@ -203,7 +206,7 @@ class Directional(Orders):
             self.cap, self.pool = inputs(run.market.materials, run.module, f, prior, now, committed)
             require(
                 self.cap.scope == "okx-demo"
-                or (w and self.cap.scope == "offline" and run.api.isolated_pair(run)),
+                or ((w or bounded) and self.cap.scope == "offline" and run.api.isolated_pair(run)),
                 INVALID,
             )
             self.frozen_forecast = f
@@ -239,7 +242,7 @@ class Directional(Orders):
             else:
                 client, units = self.sent[name]
                 require(book[name]["holding"]["clOrdId"] == client and leg.units == units, INVALID)
-            if w and name not in market:
+            if (w or bounded) and name not in market:
                 positions[name] = 1 if leg.units > 0 else -1
                 continue
             q = market[name]
@@ -252,7 +255,12 @@ class Directional(Orders):
             and self.original.keys() <= positions.keys() <= self.original.keys() | self.sent.keys(),
             INVALID,
         )
-        if w:
+        if bounded:
+            from .flow_bounded import evaluate as fixed_round
+
+            counts = Counter()
+            r = fixed_round(self, account, book, market, extra, now, positions, counts)
+        elif w:
             from .flow_inventory import evaluate
 
             counts = Counter()
@@ -514,7 +522,13 @@ class Directional(Orders):
         )
         self.run.api._entry_stage = "二次成本"
         cost = repriced_cost(ongoing, fee, spread, slip, order)
-        w = getattr(self.run, "exploration", None)
+        bounded = getattr(self.run, "bounded", None)
+        w = getattr(self.run, "exploration", None) or bounded
+        if bounded:
+            require(
+                order.leverage == 1 and d.intent.action == "enter" and d.intent.strategy == w.pin,
+                UNSAFE,
+            )
         if w:
             net = abs(d.prediction.mean) - max(d.cost, cost)
             require(net >= -w.loss_bps, UNSAFE)

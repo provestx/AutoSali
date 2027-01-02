@@ -1212,8 +1212,10 @@ public struct PairPlan: Sendable, Equatable {
   var valid: Bool {
     componentVersion(version) != nil && validHex(manifest, count: 64) && (minimum...5).contains(seats)
       && module?.valid != false && (1...400).contains(bps)
+      && (module?.bounded == nil || (seats == 1 && module?.bounded?.targetBps == bps))
   }
   public var budget: String {
+    if let bounded = module?.bounded { return bounded.summary }
     if let offer = module?.explore { return "满仓探索 · " + offer.summary }
     let cap = String(format: "%.2f", Double(bps) / 100)
     if module?.cash == true { return "满仓探索仅用模拟专户可用 USDT 分配保证金，每币名义上限为权益的 \(cap)%。" }
