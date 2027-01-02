@@ -37,7 +37,7 @@ def evaluate(orders, account, book, market, extra, now, positions, counts):
     used = sum(portfolio.exposure(leg, account.positions[s]).notional for s, leg in book.items())
     remaining = max(D(0), equity * gross_limit(run) / 10000 - used)
     budget = equity * rule.targetBps / 10000
-    candidates, held = {}, {}
+    candidates, held, reserve = {}, {}, {}
     for name, (p, row) in selected.items():
         q = market[name]
         try:
@@ -70,6 +70,34 @@ def evaluate(orders, account, book, market, extra, now, positions, counts):
             why = "净收益不足"
         elif units < q.minimum:
             why = "容量不足"
+        # 备用信号不改变持仓复评，不以其他期限替代本格成本或尾界。
+        if (
+            why == "方向不一致"
+            and p.mean
+            and vote != 5000
+            and getattr(w.module, "confirm", False)
+            and name not in positions
+            and not orders.attempts
+            and not orders.sent
+            and units >= q.minimum
+            and net >= -w.loss_bps
+            and (-p.q05 if long else p.q95) <= rule.tailBps
+        ):
+            aux = orders.confirmation.get(name)
+            if (
+                aux is not None
+                and aux.symbol == name
+                and aux.target_ms == t
+                and aux.horizon_seconds == 1800
+                and aux.mean_bps * p.mean > 0
+                and (aux.probability * 10000 - 5000) * p.mean > 0
+                and (
+                    aux.probability * 10000 >= rule.longProbBps
+                    if long
+                    else aux.probability * 10000 <= rule.shortProbBps
+                )
+            ):
+                reserve[name] = net
         if why:
             counts["合约·" + why] += 1
         if name not in positions and not why:
@@ -122,5 +150,21 @@ def evaluate(orders, account, book, market, extra, now, positions, counts):
         )
         r.decisions[name] = replace(d, intent=intent)
         counts["续持" if keep else "退出"] += 1
+    if (
+        not candidates
+        and reserve
+        and len(positions) < run.seats
+        and not any(
+            s not in r.decisions or r.decisions[s].intent.action != "hold" for s in positions
+        )
+    ):
+        # 每格最多一次辅助尝试；原生通过后复价或账户拒绝不触发替补。
+        name = min(reserve, key=lambda s: (-reserve[s], r.decisions[s].cost, s))
+        d = r.decisions[name]
+        target = rule.targetBps if d.prediction.mean > 0 else -rule.targetBps
+        r.decisions[name] = replace(
+            d, intent=replace(d.intent, action="enter", target_bps=target, reason="accepted")
+        )
+        counts["辅助确认入选"] += 1
     counts["可新增"] = len(r.ranked())
     return r

@@ -68,6 +68,7 @@
               "intent.groups.v1",
               "journal.cumulative.v1",
               "net.deficit.v1",
+              "direction.confirm.1800.v1",
               "risk.isolated.v1"
             ]
           }

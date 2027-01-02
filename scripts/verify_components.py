@@ -104,11 +104,11 @@ def checked_catalog(kind, root, digest):
             data = file_bytes(root / "modules.json", 524288)
             registry = validate_registry(data, sha(data), index)
             if "explore.json" in extra:
-                from autosali.abi.explore import ADD, BASE, FIXED, SCHEMA
+                from autosali.abi.explore import ADD, BASE, CONFIRMED, FIXED, SCHEMA
                 from autosali.strategies.contract import encode
                 from autosali.strategies.explore_review import Review
                 from autosali.strategies.inventory import InventoryRule
-                from autosali.strategies.modules import BOUNDED, _index
+                from autosali.strategies.modules import BOUNDED, CONFIRM, _index
                 from autosali.updates.payload import fields
 
                 raw = file_bytes(root / "explore.json", 524288)
@@ -158,7 +158,8 @@ def checked_catalog(kind, root, digest):
                     if fixed:
                         require(
                             item["maxAdds"] == 0
-                            and item["operations"] == FIXED
+                            and item["operations"]
+                            == (CONFIRMED if CONFIRM in parent["module"]["requires"] else FIXED)
                             and parent["policy"]["targetBps"]
                             <= min(item["maxGrossBps"], review.perSymbolBps)
                         )
