@@ -16,6 +16,7 @@ from autosali.updates.payload import decode, fields, require, sha, trusted
 SCHEMA = "okx-demo.explore.v1"
 BASE = {"explore.open", "size.elastic"}
 FIXED = ["explore.open", "review.continuous", "size.fixed"]
+CONFIRMED = ["confirm.1800", *FIXED]
 ADD = "explore.add"
 ERROR = "缺少独立探索授权或已超出确认范围"
 
@@ -104,7 +105,13 @@ def bind(material, registry, grants, target, choice, *, confirmation, model, str
             and 0 <= item["maxDeficitBps"] <= 10000
             and item["maxAdds"] in (0, 1, 2, 4)
             and item["operations"]
-            == (FIXED if module.fixed else sorted(BASE | ({ADD} if item["maxAdds"] else set()))),
+            == (
+                CONFIRMED
+                if module.confirm
+                else FIXED
+                if module.fixed
+                else sorted(BASE | ({ADD} if item["maxAdds"] else set()))
+            ),
             ERROR,
         )
         caps.append(item)
@@ -210,7 +217,8 @@ def negotiate(material, registry, grants, module, target, strategies, models):
                 encode(item)
                 for item in doc["entries"]
                 if item["parent"] == parent
-                and (item["operations"] == FIXED) == module.fixed
+                and (item["operations"] == CONFIRMED) == module.confirm
+                and (item["operations"] == FIXED) == (module.fixed and not module.confirm)
                 and item["first"] <= target < item["until"]
                 and sha(encode(item)) not in revoked
             ]

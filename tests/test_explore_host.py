@@ -38,8 +38,11 @@ def host(venues, clock, tmp_path, monkeypatch, pg_db, request):
     import test_explore
 
     param = getattr(request, "param", None)
-    fixed = param == "fixed" or isinstance(param, tuple)
+    confirm = param == "confirm"
+    fixed = confirm or param == "fixed" or isinstance(param, tuple)
     seats, maximum, gross = param if isinstance(param, tuple) else (1, 1, 400)
+    if confirm:
+        seats, maximum = 5, 5
     start = t if fixed else t - getattr(request, "param", 0) * STEP
     monkeypatch.setattr(test_demo_modules, "t", start)
     monkeypatch.setattr(test_explore, "t", start)
@@ -49,16 +52,18 @@ def host(venues, clock, tmp_path, monkeypatch, pg_db, request):
     mat.entries[3]["spec"] = s["entries"][1]["policy"]
 
     if fixed:
-        from autosali.abi.explore import FIXED
+        from autosali.abi.explore import CONFIRMED, FIXED
         from autosali.strategies.contract import encode, sha
 
         row = s["entries"][0]
         row["policy"].update(
             maxPositions=maximum, floorBps=0, longProbBps=5001, shortProbBps=4999, tailBps=100
         )
+        if confirm:
+            row["policy"]["targetBps"] = 80
         row["module"].update(
             sizing=[m.DEFAULT],
-            requires=sorted(m.FEATURES | {m.BOUNDED}),
+            requires=sorted(m.FEATURES | {m.BOUNDED} | ({m.CONFIRM} if confirm else set())),
             policySha256=sha(encode(row["policy"])),
         )
         args["choice"]["module"] = sha(encode(row["module"]))
@@ -67,11 +72,11 @@ def host(venues, clock, tmp_path, monkeypatch, pg_db, request):
         item = decode(args[role][0]) | {"inventory": PROFILE2.copy(), "maxGrossBps": 9750}
         if fixed:
             del item["inventory"]
-            item.update(operations=FIXED, maxAdds=0, maxGrossBps=gross)
+            item.update(operations=CONFIRMED if confirm else FIXED, maxAdds=0, maxGrossBps=gross)
             if role == "strategy":
                 item["parent"] = args["choice"]["module"]
         if role == "strategy":
-            item["review"] = PROFILE
+            item["review"] = dict(PROFILE, perSymbolBps=80) if confirm else PROFILE
         return {"entries": [item], "revoked": [], "revision": 1}
 
     docs = [doc("strategy"), doc("model")]
@@ -85,6 +90,8 @@ def host(venues, clock, tmp_path, monkeypatch, pg_db, request):
     names = tuple(sorted(r["instId"] for r in venues.products))
     for row in venues.products:
         row.update(ctVal="1", minSz="1")
+        if confirm:
+            row.update(minSz="0.1", lotSz="0.1")
     previous = venues.transport.handler
 
     def send(req):
@@ -579,3 +586,58 @@ def test_remaining_cap_rechecked_from_latest_equity():
     account.balance.equity = D(6500)
     with pytest.raises(EntryCheck):
         DemoAPI._entry_cap(api, "B", account, {"A": {}}, used)
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize("host", ["confirm"], indirect=True)
+@pytest.mark.parametrize(
+    "case", ["long", "short", "native", "against", "low", "tail", "cost", "capacity", "tie"]
+)
+def test_same_grid_confirmation(host, venues, case, monkeypatch):
+    from autosali.abi import group_host
+
+    original = group_host._group
+    names = sorted(x["instId"] for x in venues.products)
+    side = -1 if case == "short" else 1
+
+    def group(row, receipt, spec):
+        # 在合成预测登记前调整输入，保持真实的整组核对和有效期。
+        if case != "native" or receipt.symbol != names[-1]:
+            row["prob15"] = 0.3 if side > 0 else 0.7
+        if case == "against":
+            row.update(mean30=-5, direction30=-1)
+        if case == "low":
+            row.update(prob30=0.4)
+        if case == "tie":
+            row.update(prob30=0.5)
+        if case == "tail":
+            row.update(lo15=-101)
+        if case == "cost":
+            row.update(exit_risk=1)
+        if case == "capacity":
+            row.update(capacity_q10_usdt_0=1)
+        return original(row, receipt, spec)
+
+    monkeypatch.setattr(group_host, "_group", group)
+    book = host.tick(0, side)
+    if case in ("long", "short", "native"):
+        assert len(book) == len(venues.posts) == len(venues.protection) == 1, host.run.orders.screen
+        assert venues.posts[0][1]["side"] == ("buy" if side > 0 else "sell")
+        if case == "native":
+            assert set(book) == {names[-1]}
+    else:
+        assert not book and not venues.posts
+
+
+def test_confirmation_same_clock_only():
+    from autosali.settings import Rejected
+    f = fixture(1, 5)[3]
+    group = f.groups[0]
+    first, confirm, *_ = group.require_current(target_ms=t, now_ms=t)
+    assert first.target_ms == confirm.target_ms == t
+    assert first.symbol == confirm.symbol
+    assert first.input_sha256 == confirm.input_sha256 == f.input_sha256
+    assert confirm.horizon_seconds == 1800 and confirm.end_ms > group.expires_ms
+    for target, now in ((t, t + STEP), (t + STEP, t + STEP), (t, group.receipt.received_ms - 1)):
+        with pytest.raises(Rejected):
+            group.require_current(target_ms=target, now_ms=now)

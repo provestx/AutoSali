@@ -209,6 +209,16 @@ class Directional(Orders):
                 or ((w or bounded) and self.cap.scope == "offline" and run.api.isolated_pair(run)),
                 INVALID,
             )
+            self.confirmation = {}
+            if bounded and getattr(run.module, "confirm", False):
+                for group in f.groups:
+                    heads = group.require_current(
+                        target_ms=f.target_ms,
+                        now_ms=now,
+                        uncertainty_ms=group.receipt.uncertainty_ms,
+                    )
+                    require(heads[1].horizon_seconds == 1800, INVALID)
+                    self.confirmation[group.receipt.symbol] = heads[1]
             self.frozen_forecast = f
             self.frozen_fees = extra.copy()
             self._last = f.target_ms

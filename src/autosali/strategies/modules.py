@@ -21,6 +21,7 @@ ENGINES = {"directional.v1": BASE, "relative.v1": BASE | {"relative.hedge"}}
 OPS = {"open", "hold", "reduce", "exit"}
 FEATURES = {"intent.groups.v1", "journal.cumulative.v1", "risk.isolated.v1"}
 BOUNDED = "net.deficit.v1"
+CONFIRM = "direction.confirm.1800.v1"
 PIN = r"[a-f0-9]{64}"
 SCOPE = "okx-demo"
 STRATEGY = "AutoSali-Modules-SHA256"
@@ -110,7 +111,7 @@ def check_entry(row, grant):
         and semver(x["minProtocol"]) <= semver(PROTOCOL) < semver(x["beforeProtocol"])
         and (
             _strings(x["requires"]) == FEATURES
-            or _strings(x["requires"]) == FEATURES | {BOUNDED}
+            or _strings(x["requires"]) in (FEATURES | {BOUNDED}, FEATURES | {BOUNDED, CONFIRM})
             and x["engine"] == "directional.v1"
             and x["sizing"] == [DEFAULT]
             and 1 <= rule.maxPositions <= 5
@@ -217,6 +218,7 @@ class Module:
     exploration: object = None
     fixed: bool = False
     bounded: object = None
+    confirm: bool = False
 
     def offer(self):
         w = self.exploration
@@ -343,6 +345,7 @@ def resolve(material, strategies, grants, target):
             tuple(sorted(ops)),
             encode(row),
             fixed=BOUNDED in m["requires"],
+            confirm=CONFIRM in m["requires"],
         )
     return result
 
