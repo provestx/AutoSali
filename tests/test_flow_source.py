@@ -276,7 +276,7 @@ def test_cli_uses_only_fixed_read_endpoint(monkeypatch):
     assert len(requests) == 1
 
 
-def test_installed_lookup_is_signed_and_rollback_is_read_only(repo, tmp_path, monkeypatch):
+def test_rollback_is_signed_and_read_only(repo, tmp_path, monkeypatch):
     from autosali.abi import flow_install
     from autosali.control import flow_check
 
@@ -284,10 +284,9 @@ def test_installed_lookup_is_signed_and_rollback_is_read_only(repo, tmp_path, mo
     new = repo.release("0.2.3", history=old.ref)
     monkeypatch.setattr(flow_install, "directory", lambda: tmp_path / "Operators" / "x")
     with pytest.raises(Rejected):
-        flow_install._installed_origin("installed", "")
+        flow_install._installed_origin("before", "0.2.3")
     for release in (old, new):
         (tmp_path / "PairModels" / release.digest).mkdir(parents=True)
-    assert flow_install._installed_origin("installed", "").manifest == new.raw
     assert flow_install._installed_origin("before", "0.2.3").manifest == old.raw
     assert flow_install._installed_origin("selected", "0.2.2").manifest == old.raw
     assert flow_check.valid_lookup("before", "0.2.3")
@@ -328,3 +327,13 @@ def test_local_display_never_contacts_source_or_authorizes_install(tmp_path, mon
     (tmp_path / "PairModels" / row["manifest"] / "manifest.json").write_bytes(b"{}")
     with pytest.raises(Rejected):
         flow_install.check(("local", "0.2.2"))
+
+
+def test_removed_installed_lookup_cannot_contact_source(monkeypatch):
+    from autosali.abi import flow_install
+    from autosali.control import flow_check
+
+    monkeypatch.setattr(flow_install.flow_source, "source", lambda: pytest.fail("意外联网"))
+    assert not flow_check.valid_lookup("installed", "")
+    with pytest.raises(Rejected, match="不支持的模型查询"):
+        flow_install.check(("installed", ""))

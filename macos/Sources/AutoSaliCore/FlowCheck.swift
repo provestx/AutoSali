@@ -5,7 +5,7 @@ public struct FlowCheck: Decodable, Sendable, Equatable {
   public var name: String { "ProvMO " + version }
 
   public enum Lookup: Sendable {
-    case local(String), installed, selected(String), before(String)
+    case local(String), selected(String), before(String)
   }
   private struct Read: Encodable {
     let op = "checkFlow"
@@ -61,7 +61,6 @@ public struct FlowCheck: Decodable, Sendable, Equatable {
         let read: Read
         switch lookup {
         case .local(let version): read = Read(lookup: "local", version: version)
-        case .installed: read = Read(lookup: "installed", version: "")
         case .selected(let version): read = Read(lookup: "selected", version: version)
         case .before(let version): read = Read(lookup: "before", version: version)
         }
@@ -101,7 +100,6 @@ public struct FlowCheck: Decodable, Sendable, Equatable {
           guard flow.version.compare(value, options: .numeric) == .orderedAscending else {
             throw ClientError.mismatch
           }
-        case .installed: break
         }
       }
       return flow
