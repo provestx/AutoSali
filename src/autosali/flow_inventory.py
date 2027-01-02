@@ -36,7 +36,7 @@ class InventoryRound(Round):
 
 
 def evaluate(orders, account, book, market, extra, now, positions, counts):
-    from .flow_directional import costs
+    from .flow_directional import costs, entry_depth, tradable
 
     run = orders.run
     w = run.exploration
@@ -51,7 +51,8 @@ def evaluate(orders, account, book, market, extra, now, positions, counts):
         and run.pair["moduleChoice"]["explore"]["pin"] == w.pin,
         INVALID,
     )
-    r = InventoryRound(Snapshot(orders.cap, run.rule, run.seats), t, orders.pool)
+    selected = tradable(orders.pool, market, extra, orders.sent, counts, tape)
+    r = InventoryRound(Snapshot(orders.cap, run.rule, run.seats), t, selected)
     equity = account.balance.equity
     locked = D(0)
     held = {}
@@ -68,9 +69,7 @@ def evaluate(orders, account, book, market, extra, now, positions, counts):
     rows = {}
     orders.cost = {}
     orders.reviews = {}
-    for name, (p, row) in orders.pool.items():
-        if name in orders.sent or name not in market or name not in extra or name not in tape:
-            continue
+    for name, (p, row) in selected.items():
         q = market[name]
         try:
             p.check(orders.cap, name, t)
@@ -87,7 +86,7 @@ def evaluate(orders, account, book, market, extra, now, positions, counts):
             )
             capacity = min(
                 capacity,
-                min(volume, q.ask_units, q.bid_units) * unit,
+                min(volume, entry_depth(q, p.mean)) * unit,
                 equity * w.review.perSymbolBps / 10000,
             )
             capacity = capacity // (unit * q.lot) * (unit * q.lot)
@@ -101,6 +100,13 @@ def evaluate(orders, account, book, market, extra, now, positions, counts):
             and net >= -w.loss_bps
             and capacity >= q.minimum * unit
         )
+        if name not in book:
+            if (p.probability - D(".5")) * p.mean <= 0:
+                counts["合约·方向不一致"] += 1
+            elif net < -w.loss_bps:
+                counts["合约·净收益不足"] += 1
+            elif capacity < q.minimum * unit:
+                counts["合约·容量不足"] += 1
         rows[name] = (p, q, unit, friction, net, capacity, strong, total)
         orders.cost[name] = (ongoing, capacity)
     alternative = max((v[4] for s, v in rows.items() if s not in book and v[6]), default=None)

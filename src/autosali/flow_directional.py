@@ -12,7 +12,7 @@ from .abi.pair_inputs import CONTRACT, valid
 from .abi.pair_review import Journal, Leg
 from .abi.runtime import Round, Snapshot
 from .demo_session_orders import QUOTE_MS, amount, intent
-from .flow_orders import EXPIRED, INVALID, UNSAFE, Orders, _row, number
+from .flow_orders import EXPIRED, INVALID, UNSAFE, Orders, _row, known_cost, number
 from .strategies.contract import encode
 from .strategies.intent import BUFFER, IMPACT
 from .updates.payload import require, sha
@@ -121,15 +121,46 @@ def inputs(material, module, forecast, prior, now, committed):
     return cap, result
 
 
+def entry_depth(q, side):
+    # 这里只冻结入场量。二次定价按限价内入场量及保护范围内退出量取小。
+    return q.ask_units if side > 0 else q.bid_units
+
+
+def repriced_cost(ongoing, fee, spread, slip, order):
+    # slip 为相对标记价的单侧偏离，已含半价差。仍以实际不利限价兜底。
+    mark = order.signal.terms.mark
+    drag = max(D(0), (order.price - mark) * order.side) * 10000 / mark
+    return ongoing + BUFFER + 2 * max(
+        fee + max(spread / 2 + IMPACT, slip), drag + fee * order.price / mark
+    )
+
+
+def tradable(pool, market, extra, sent, counts, tape=None):
+    """每轮由新鲜交集生成策略输入，不改变原预测、观察样本和持仓。"""
+    selected = {}
+    for name, item in pool.items():
+        if name in sent:
+            continue
+        if name not in market:
+            counts["合约·目录或报价缺失"] += 1
+        elif not known_cost(extra.get(name)):
+            counts["合约·费用缺失"] += 1
+        elif item[1]["exit_risk"] is None:
+            counts["合约·退出风险未知"] += 1
+        elif tape is not None and name not in tape:
+            counts["合约·复评行情缺失"] += 1
+        else:
+            selected[name] = item
+    counts["策略·交集候选"] = len(selected)
+    return selected
+
+
 def costs(p, row, q, extra, now, notional):
     require(
         q.symbol == p.symbol
         and 0 <= now - q.at_ms < QUOTE_MS
         and row["exit_risk"] is not None
-        and type(extra) is D
-        and extra.is_finite()
-        and 0 <= extra < 10000
-        and extra.as_tuple().exponent >= -24,
+        and known_cost(extra),
         UNSAFE,
     )
     capacity = min(
@@ -139,7 +170,7 @@ def costs(p, row, q, extra, now, notional):
     ongoing = tail * D(str(max(row["exit_risk"], row["tail_any"]))) + extra
     unit = q.face * q.mark
     size = (notional / unit // q.lot) * q.lot
-    require(q.minimum <= size <= min(q.bid_units, q.ask_units) and size * unit <= capacity, UNSAFE)
+    require(q.minimum <= size <= entry_depth(q, p.mean) and size * unit <= capacity, UNSAFE)
     floor = max(10, 2 * q.fee_bps) + (q.ask - q.bid) * 10000 / q.mark + 2 * IMPACT
     gross = max(floor, (q.side(1)[3] + q.side(-1)[3]) * 10000 / unit)
     return ongoing, ongoing + BUFFER + gross, capacity
@@ -227,18 +258,11 @@ class Directional(Orders):
             counts = Counter()
             r = evaluate(self, account, book, market, extra, now, positions, counts)
         else:
-            r = Round(Snapshot(self.cap, run.rule, run.seats), self._last, self.pool)
             counts = Counter()
+            selected = tradable(self.pool, market, extra, self.sent, counts)
+            r = Round(Snapshot(self.cap, run.rule, run.seats), self._last, selected)
             self.cost = {}
-            for name, (p, row) in self.pool.items():
-                if name in self.sent:
-                    continue
-                if row["exit_risk"] is None:
-                    counts["合约·退出风险未知"] += 1
-                    continue
-                if name not in market or name not in extra:
-                    counts["合约·报价或费用缺失"] += 1
-                    continue
+            for name, (p, row) in selected.items():
                 nominal = inv.equity * abs(positions.get(name, run.rule.targetBps)) / 10000
                 try:
                     ongoing, total, limit = costs(p, row, market[name], extra[name], now, nominal)
@@ -484,18 +508,12 @@ class Directional(Orders):
             and not order.reduce_only
             and not self._priced
             and fee <= 5
-            and q.minimum <= order.quantity <= min(q.bid_units, q.ask_units)
+            and q.minimum <= order.quantity <= entry_depth(q, order.side)
             and order.quantity % q.lot == 0,
             UNSAFE,
         )
         self.run.api._entry_stage = "二次成本"
-        mark = order.signal.terms.mark
-        fill_cost = max(D(0), (order.price - mark) * order.side) * 10000 / mark
-        cost = (
-            ongoing
-            + BUFFER
-            + 2 * max(fee + spread + max(IMPACT, slip), fill_cost + fee * order.price / mark)
-        )
+        cost = repriced_cost(ongoing, fee, spread, slip, order)
         w = getattr(self.run, "exploration", None)
         if w:
             net = abs(d.prediction.mean) - max(d.cost, cost)

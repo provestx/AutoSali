@@ -175,3 +175,43 @@ def test_empty_or_ineligible_single_contract_is_named_local_refusal(exchange, ro
             api.place(ENTRY)
         assert e.value.diagnostic == "entry_catalog"
         assert not exchange.posts and api._running and api._verified and not api._unknown
+
+
+@pytest.mark.parametrize("side", [1, -1])
+def test_full_spread_once_with_adverse_limit_floor(side):
+    from types import SimpleNamespace as NS
+
+    from autosali.flow_directional import repriced_cost
+
+    order = NS(side=side, price=D(100), signal=NS(terms=NS(mark=D(100))))
+    # 3 持续风险 + 2 缓冲 + 10 费用 + 6 全价差 + 2 冲击。
+    assert repriced_cost(D(3), D(5), D(6), D(3), order) == 23
+    assert repriced_cost(D(3), D(5), D(6), D(8), order) == 31
+    order.price += side * D(".10")
+    assert repriced_cost(D(3), D(5), D(6), D(3), order) == 35 + side * D(".01")
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize("side", [1, -1])
+def test_entry_uses_own_side_but_exit_still_limits_size(host, venues, clock, side):
+    old = venues.transport.handler
+    for row in venues.products:
+        venues.quotes[row["instId"]] = {"bidSz" if side > 0 else "askSz": "1"}
+
+    def send(req):
+        if req.url.path.endswith("/market/books"):
+            return response(
+                [
+                    {
+                        "asks": [["100.01", "10" if side > 0 else "1", "0", "1"]],
+                        "bids": [["99.99", "1" if side > 0 else "10", "0", "1"]],
+                        "ts": str(clock[0]),
+                    }
+                ]
+            )
+        return old(req)
+
+    venues.transport.handler = send
+    book = host.tick(0, side=side, vol=300)
+    assert book and all(v > 200 for v in host.run.orders.frozen_plan.values())
+    assert all(D(leg["holding"]["net"]) == side for leg in book.values())

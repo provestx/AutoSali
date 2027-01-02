@@ -71,6 +71,9 @@ def host():
             return {Endpoint.PUBLIC: public, Endpoint.PRODUCTS: private}[route]
 
         api._reader.get = read
+        api._pair_catalog = lambda: [
+            read(route, "SWAP") for route in (Endpoint.PUBLIC, Endpoint.PRODUCTS)
+        ]
         yield api, public, private, batches, calls
         assert not api._submitted
 
@@ -245,3 +248,47 @@ def test_plan_outside_forecast_expires_before_decision(host):
     assert calls[Endpoint.TICKERS] == 2 and counts["补读恢复"] == 0
     assert counts["待复核·总数"] == 2 and counts["待复核·决策时过期"] == 1
     assert counts["待复核·有效报价"] == 1 and counts["预测·有效报价"] == 1
+
+
+def test_parallel_catalog_is_one_batch_only():
+    from threading import Barrier
+
+    from test_demo_api import response
+
+    exchange = Exchange()
+    barrier = Barrier(2)
+
+    def catalog(request):
+        barrier.wait(timeout=3)
+        return response([product(A)])
+
+    exchange.data["public/instruments"] = exchange.data["account/instruments"] = catalog
+    with exchange.api() as api:
+        api.verify()
+        assert api._pair_catalog() == [[product(A)], [product(A)]]
+        exchange.data["account/instruments"] = []
+        exchange.data["public/instruments"] = [product(B)]
+        assert api._pair_catalog() == [[product(B)], []]
+    assert not exchange.posts
+
+
+def test_prediction_coverage_is_distinct_from_tradable(host):
+    from autosali.flow_directional import tradable
+
+    api, public, private, batches, _ = host
+    public.pop(0)
+    private.pop(1)
+    names = NAMES[:6]
+    batches.append([ticker(n) for n in names if n != C])
+    report = {}
+    quotes = api.pair_quotes(set(names), set(), T + 5000, report)
+    market = {q.symbol: q for q in quotes}
+    forecast = NS(groups=[NS(receipt=NS(symbol=k)) for k in names], auxiliary=[])
+    counts = Counter(flow_orders._quote_counts(report, forecast, {}, {}, set()))
+    pool = dict.fromkeys(names, (None, {"exit_risk": 0}))
+    fees = {names[3]: D(1), names[4]: D(1), names[5]: D("NaN")}
+    selected = tradable(pool, market, fees, {}, counts, {names[4], names[5]})
+    assert list(selected) == [names[4]] and tuple(pool) == names
+    assert counts["预测·总数"] == 6 and counts["预测·目录交集"] == 4
+    assert counts["预测·有效报价"] == 3 and counts["策略·交集候选"] == 1
+    assert counts["预测·公开清单缺失"] == counts["预测·专户清单缺失"] == 1

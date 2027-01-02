@@ -7,11 +7,10 @@ from . import demo_portfolio as portfolio
 from .abi.contracts import Portfolio
 from .abi.explore import ERROR, Window
 from .demo_experiment_risk import FULL, QUOTE_MS, proposal
-from .flow_directional import costs, inputs, journal
+from .flow_directional import costs, entry_depth, inputs, journal, repriced_cost
 from .models import Side
 from .risk.portfolio import DEMO_EXIT_COST
 from .risk.sizing import add_limit, break_even, covered
-from .strategies.intent import BUFFER, IMPACT
 from .updates.payload import require
 
 
@@ -94,7 +93,7 @@ def preview(
                 funds.equity * w.gross_bps / 10000 - held.notional,
                 funds.equity * (w.review.perSymbolBps if w.review else 2500) / 10000,
                 capacity,
-                unit * min(q.ask_units, q.bid_units),
+                unit * entry_depth(q, p.mean),
             )
             bps = int(ceiling * 10000 / funds.equity)
             sizing = {}
@@ -123,17 +122,10 @@ def preview(
             portfolio.budget(
                 funds, held, order.reservation, slots=w.seats, cash=True, settled=settled
             )
-            mark = order.signal.terms.mark
             fee, spread, slip = (
                 D(sizing[k]) for k in ("entryFeeBps", "entrySpreadBps", "entrySlipBps")
             )
-            drag = max(D(0), (order.price - mark) * order.side) * 10000 / mark
-            actual = max(
-                total,
-                ongoing
-                + BUFFER
-                + 2 * max(fee + spread + max(IMPACT, slip), drag + fee * order.price / mark),
-            )
+            actual = max(total, repriced_cost(ongoing, fee, spread, slip, order))
             net = abs(p.mean) - actual
             require(net >= -w.loss_bps, "超出探索成本差额")
             choices[name] = (

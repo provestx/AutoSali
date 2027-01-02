@@ -1320,7 +1320,11 @@ class DemoAPI:
                 except (ValueError, Rejected, KeyError, TypeError):
                     rows = DemoError(
                         "protocol",
-                        "无法解析保护清单" if endpoint == Endpoint.ALGOS else "无法解析原单回报",
+                        {
+                            Endpoint.PUBLIC: "无法解析模拟公开清单",
+                            Endpoint.PRODUCTS: "无法解析专户清单",
+                            Endpoint.ALGOS: "无法解析保护清单",
+                        }.get(key[0], "无法解析原单回报"),
                     )
                 pages[key] = reader.trace, rows
         return pages
@@ -1577,6 +1581,7 @@ class DemoAPI:
         issues = dict.fromkeys(names, "")
         products, _, _, eligible = self._scan_catalog(issues)
         selected = {s: eligible[s] for s in sorted(names) if s in eligible}
+        report["eligible"] = frozenset(selected)
         for s in names - selected.keys():
             if not issues[s]:
                 issues[s] = {
@@ -1608,6 +1613,18 @@ class DemoAPI:
         self._scan_products = {s: products[s] for s in prices}
         return products, universe, unsupported, prices
 
+    def _pair_catalog(self):
+        # 仅本次筛选共用这两页。最终发单仍逐币重取，绝不复用上一轮的专户权限。
+        queries = [(route, {"instType": "SWAP"}) for route in (Endpoint.PUBLIC, Endpoint.PRODUCTS)]
+        pages = self._read_heads(queries, workers=2)
+        result = []
+        for route, query in queries:
+            self._reader.trace, rows = pages[route, frozenset(query.items())]
+            if isinstance(rows, DemoError):
+                raise rows
+            result.append(rows)
+        return result
+
     def _scan_catalog(self, issues=None):
         from ..demo_scan import discover
 
@@ -1615,7 +1632,11 @@ class DemoAPI:
         if not self._running or self._exits_only:
             raise Rejected("未核实扫描时钟或会话")
         products, universe, unsupported = discover(
-            self._reader, features=self.features, isolate=self._fifteen is not None, issues=issues
+            self._reader,
+            features=self.features,
+            isolate=self._fifteen is not None,
+            issues=issues,
+            pages=self._pair_catalog() if issues is not None else None,
         )
         if self.features:
             self.features.match(products, self.account_clock(), isolate=self._fifteen is not None)
