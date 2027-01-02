@@ -1074,6 +1074,15 @@ class DemoAPI:
         )
 
     def _entry_cap(self, symbol, account, book, other):
+        if getattr(self._fifteen, "bounded", None):
+            from ..flow_bounded import gross_limit
+
+            run = self._fifteen
+            left = gross_limit(run) - other.notional * 10000 / account.balance.equity
+            cap = min(run.rule.targetBps, run.bounded.review.perSymbolBps, int(left))
+            if symbol in book or len(book) >= run.seats or cap <= 0:
+                raise EntryCheck("entry_target")
+            return cap
         w = self._inventory_window()
         if not w:
             return self._fifteen.rule.targetBps

@@ -37,7 +37,9 @@ def host(venues, clock, tmp_path, monkeypatch, pg_db, request):
     import test_demo_modules
     import test_explore
 
-    fixed = getattr(request, "param", None) == "fixed"
+    param = getattr(request, "param", None)
+    fixed = param == "fixed" or isinstance(param, tuple)
+    seats, maximum, gross = param if isinstance(param, tuple) else (1, 1, 400)
     start = t if fixed else t - getattr(request, "param", 0) * STEP
     monkeypatch.setattr(test_demo_modules, "t", start)
     monkeypatch.setattr(test_explore, "t", start)
@@ -52,7 +54,7 @@ def host(venues, clock, tmp_path, monkeypatch, pg_db, request):
 
         row = s["entries"][0]
         row["policy"].update(
-            maxPositions=1, floorBps=0, longProbBps=5001, shortProbBps=4999, tailBps=100
+            maxPositions=maximum, floorBps=0, longProbBps=5001, shortProbBps=4999, tailBps=100
         )
         row["module"].update(
             sizing=[m.DEFAULT],
@@ -65,7 +67,7 @@ def host(venues, clock, tmp_path, monkeypatch, pg_db, request):
         item = decode(args[role][0]) | {"inventory": PROFILE2.copy(), "maxGrossBps": 9750}
         if fixed:
             del item["inventory"]
-            item.update(operations=FIXED, maxAdds=0, maxGrossBps=400)
+            item.update(operations=FIXED, maxAdds=0, maxGrossBps=gross)
             if role == "strategy":
                 item["parent"] = args["choice"]["module"]
         if role == "strategy":
@@ -150,7 +152,7 @@ def host(venues, clock, tmp_path, monkeypatch, pg_db, request):
             root=tmp_path,
             version="example",
             manifest=mat.digest,
-            seats=1 if fixed else 5,
+            seats=seats if fixed else 5,
             choice=choice,
         )
         api.start(public_input=True, target_percent=run.target, fifteen=run)
@@ -489,3 +491,91 @@ def test_bounded_requires_both_grants_and_strictest_deficit(host, venues):
     model["entries"][0]["operations"] = sorted(BASE)
     assert key not in host.lib.check(host.mat, t)[0]
     assert not venues.posts
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize("five", [True])
+@pytest.mark.parametrize("host", [(5, 5, 2000), (2, 5, 2000), (5, 5, 600)], indirect=True)
+@pytest.mark.parametrize("side", [1, -1])
+def test_bounded_seats(host, venues, five, side):
+    offer = host.choice["bounded"]
+    assert offer["maxSeats"] == 5
+    assert len(venues.products) == 5
+    names = sorted(x["instId"] for x in venues.products)
+    for name in names[1:]:
+        venues.quotes[name] = {"bidSz": "0"}
+    assert set(host.tick(0, side)) == {names[0]}
+    venues.quotes.clear()
+    book = host.tick(1, side)
+    assert len(book) == (2 if offer["grossBps"] == 600 else host.run.seats), (
+        host.run.orders.screen,
+        host.session._view,
+    )
+    assert len(venues.posts) == len(book) == len(venues.protection)
+    assert len({body["instId"] for _, body in venues.posts}) == len(book)
+    assert all(body["side"] == ("buy" if side > 0 else "sell") for _, body in venues.posts)
+    amounts = [D(b["sz"]) * max(D(100), D(b["px"])) for _, b in venues.posts]
+    equity = host.account().balance.equity
+    assert max(amounts) <= equity * D(".04")
+    assert sum(amounts) <= equity * min(host.run.seats * 400, offer["grossBps"]) / 10000
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize("five", [True])
+@pytest.mark.parametrize("host", [(5, 5, 2000)], indirect=True)
+def test_bounded_mixed_side_rejection(host, venues, five):
+    names = sorted(x["instId"] for x in venues.products)
+    sides = {s: (1 if i % 2 else -1) for i, s in enumerate(names)}
+    old = venues.transport.handler
+
+    def send(req):
+        if (
+            req.url.path.endswith("/account/leverage-info")
+            and req.url.params.get("instId") == names[0]
+        ):
+            return response(
+                [{"instId": names[0], "mgnMode": "isolated", "posSide": "net", "lever": "2"}]
+            )
+        return old(req)
+
+    venues.transport.handler = send
+    book = host.tick(0, sides)
+    assert set(book) == set(names[1:])
+    assert len(venues.posts) == 4
+    assert all(D(leg["holding"]["net"]) * sides[s] > 0 for s, leg in book.items())
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize("five", [True])
+@pytest.mark.parametrize("host", [(5, 5, 2000)], indirect=True)
+def test_bounded_unknown_blocks_new_risk(host, venues, five):
+    venues.unknown = min(x["instId"] for x in venues.products)
+    host.tick(0, review_only=True)
+    host.run.step(host.session, host.account())
+    for _ in range(3):
+        host.run.step(host.session, host.account())
+    assert len(venues.posts) == 1
+    body = venues.posts[0][1]
+    assert body["instId"] == venues.unknown
+    assert body["clOrdId"] in host.run.api._unresolved_ids
+
+
+def test_remaining_cap_rechecked_from_latest_equity():
+    from autosali.okx.demo import DemoAPI, EntryCheck
+
+    run = NS(
+        seats=5,
+        rule=NS(targetBps=400),
+        bounded=NS(gross_bps=600, review=NS(perSymbolBps=400)),
+    )
+    api = NS(_fifteen=run)
+    account = NS(balance=NS(equity=D(10000)))
+    used = NS(notional=D(390))
+    assert DemoAPI._entry_cap(api, "B", account, {"A": {}}, used) == 210
+    account.balance.equity = D(8000)
+    assert DemoAPI._entry_cap(api, "B", account, {"A": {}}, used) == 112
+    with pytest.raises(EntryCheck):
+        DemoAPI._entry_cap(api, "A", account, {"A": {}}, used)
+    account.balance.equity = D(6500)
+    with pytest.raises(EntryCheck):
+        DemoAPI._entry_cap(api, "B", account, {"A": {}}, used)

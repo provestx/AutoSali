@@ -54,7 +54,7 @@
             .font(.callout).foregroundStyle(.secondary)
         }
         if let bounded = model.demo.moduleOption?.choice.bounded {
-          Text(bounded.summary).font(.callout)
+          Text(bounded.summary(seats: model.demo.pairSeats)).font(.callout)
         } else {
           Toggle("满仓探索 · 仅限模拟专户", isOn: $model.demo.moduleCash)
             .disabled(!model.demo.canChooseModuleCash || model.demoStatus?.processing == true)

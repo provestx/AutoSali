@@ -223,7 +223,7 @@ def negotiate(material, registry, grants, module, target, strategies, models):
             "scope": SCOPE,
             "budget": SCHEMA,
             "fullBudget": not module.fixed,
-            "seats": 1,
+            "seats": min(module.rule.maxPositions, material.binding.seats) if module.fixed else 1,
             "target": target,
             "modelPin": model[1],
             "strategyPin": strategy[1],

@@ -250,7 +250,9 @@ def fixture(side, edge, *, t=t, names=names, prior=None):
         source_scope="okx-demo",
     )
     groups, rows, marks = [], [], []
+    directions = side
     for name in names:
+        side = directions[name] if isinstance(directions, dict) else directions
         receipt = ForecastReceipt(
             symbol=name,
             input_sha256=pin,

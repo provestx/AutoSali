@@ -224,7 +224,7 @@ class Directional(Orders):
         positions = {}
         for leg in prior.positions:
             name = leg.symbol
-            if w and name in self.sent:
+            if (w or bounded) and name in self.sent:
                 client, units = self.sent[name]
                 held = book[name]["holding"]
                 base = self.original.get(name, 0)
@@ -251,7 +251,7 @@ class Directional(Orders):
             )
         require(
             set(positions) == self.original.keys() | self.sent.keys()
-            or w
+            or (w or bounded)
             and self.original.keys() <= positions.keys() <= self.original.keys() | self.sent.keys(),
             INVALID,
         )
@@ -401,7 +401,7 @@ class Directional(Orders):
         )
         if not skipped:
             self.run.entered += 1
-        elif getattr(self.run, "exploration", None):
+        elif getattr(self.run, "exploration", None) or getattr(self.run, "bounded", None):
             self.sent.pop(name, None)
         return ()
 

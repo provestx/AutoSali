@@ -107,7 +107,7 @@ class PairRun:
                 self.pair["moduleChoice"] = self.module.confirmed(choice)
                 self.bounded = self.module.bounded
                 if self.bounded:
-                    require(self.bounded.target == target and seats == 1, INVALID)
+                    require(self.bounded.target == target and seats <= self.bounded.seats, INVALID)
                 if "explore" in choice:
                     from dataclasses import replace
 

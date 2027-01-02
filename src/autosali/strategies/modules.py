@@ -113,7 +113,7 @@ def check_entry(row, grant):
             or _strings(x["requires"]) == FEATURES | {BOUNDED}
             and x["engine"] == "directional.v1"
             and x["sizing"] == [DEFAULT]
-            and rule.maxPositions == 1
+            and 1 <= rule.maxPositions <= 5
             and rule.floorBps == 0
         )
         and x["engine"] in ENGINES
@@ -257,6 +257,11 @@ class Module:
                         "pin": self.bounded.pin,
                         "deficitBps": self.bounded.loss_bps,
                         "targetBps": self.rule.targetBps,
+                        **(
+                            {"maxSeats": self.bounded.seats, "grossBps": self.bounded.gross_bps}
+                            if self.bounded.seats > 1
+                            else {}
+                        ),
                     }
                 }
                 if self.bounded
@@ -466,13 +471,21 @@ def valid_choice(row):
                 row["budget"] == DEFAULT
                 and row["engine"] == "directional.v1"
                 and type(row["bounded"]) is dict
-                and set(row["bounded"]) == {"pin", "deficitBps", "targetBps"}
+                and set(row["bounded"]) - {"maxSeats", "grossBps"}
+                == {"pin", "deficitBps", "targetBps"}
                 and type(row["bounded"]["pin"]) is str
                 and re.fullmatch(PIN, row["bounded"]["pin"])
                 and type(row["bounded"]["deficitBps"]) is int
                 and 0 <= row["bounded"]["deficitBps"] <= 10000
                 and type(row["bounded"]["targetBps"]) is int
                 and 1 <= row["bounded"]["targetBps"] <= 400
+                and (
+                    not {"maxSeats", "grossBps"}.intersection(row["bounded"])
+                    or type(row["bounded"].get("maxSeats")) is int
+                    and 2 <= row["bounded"]["maxSeats"] <= 5
+                    and type(row["bounded"].get("grossBps")) is int
+                    and row["bounded"]["targetBps"] <= row["bounded"]["grossBps"] <= 10000
+                )
             )
         )
         and ("explore" not in row or row["budget"] == CASH and _offer(row["explore"]))

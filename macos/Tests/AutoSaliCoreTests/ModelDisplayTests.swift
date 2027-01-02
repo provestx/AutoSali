@@ -122,6 +122,13 @@ extension ModelDisplayTests {
     XCTAssertEqual(try JSONDecoder().decode(ModuleChoice.self, from: JSONEncoder().encode(choice)), choice)
     plan = PairPlan(version: "0.2.2", manifest: pin, strategy: "example", seats: 2, module: choice)
     XCTAssertFalse(plan.valid)
+    choice.bounded?.maxSeats = 5
+    XCTAssertFalse(choice.valid)
+    choice.bounded?.grossBps = 1600
+    plan.module = choice
+    XCTAssertTrue(plan.valid)
+    XCTAssertTrue(plan.budget.contains("8.00%"))
+    XCTAssertTrue(choice.bounded!.summary.contains("16.00%"))
     choice.budget = DemoSessionStatus.cashContract
     XCTAssertFalse(choice.valid)
   }
