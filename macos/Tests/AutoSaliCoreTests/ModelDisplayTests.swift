@@ -132,4 +132,24 @@ extension ModelDisplayTests {
     choice.budget = DemoSessionStatus.cashContract
     XCTAssertFalse(choice.valid)
   }
+
+  func testLocalDisplayOnly() async throws {
+    let raw = try JSONSerialization.data(withJSONObject: [
+      "ok": true, "flow": ["version": "0.2.2", "commit": "",
+        "manifest": String(repeating: "b", count: 64), "strategy": "example 1.0.0",
+        "operators": true] as [String: Any]
+    ] as [String: Any])
+    let local = try await FlowCheck.load(installing: nil, lookup: .local("0.2.2")) { request in
+      let query = try JSONSerialization.jsonObject(with: request) as? [String: String]
+      XCTAssertEqual(query, ["op": "checkFlow", "lookup": "local", "version": "0.2.2"])
+      return raw
+    }
+    XCTAssertEqual(local.name, "ProvMO 0.2.2")
+    for lookup in [FlowCheck.Lookup.selected("0.2.2"), .local("0.2.3")] {
+      do {
+        _ = try await FlowCheck.load(installing: nil, lookup: lookup) { _ in raw }
+        XCTFail("本机展示数据不能用于切换或替代已选版本")
+      } catch ClientError.mismatch {}
+    }
+  }
 }

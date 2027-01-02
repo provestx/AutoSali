@@ -21,7 +21,7 @@
     @Published var failed = false
     @Published var lastChannel: Channel?
 
-    // 两个模型页面共用一次核验结果，不持有更新任务、选版或交易权限。
+    // 两个模型页面共用本机安装信息，不持有更新任务、选版或交易权限。
     @Published private(set) var flow: FlowCheck?
     @Published private(set) var flowProgress: String?
     @Published private(set) var flowIssue: String?
@@ -76,7 +76,7 @@
           defer { loadingInstalled = false }
           do {
             let saved = UserDefaults.standard.string(forKey: preference)
-            let lookup: FlowCheck.Lookup = saved.map { .selected($0) } ?? .installed
+            let lookup: FlowCheck.Lookup = .local(saved ?? "")
             select(try await Client().checkFlow(lookup: lookup))
           } catch ClientError.rejected(let hint) {
             flowIssue = hint
@@ -113,8 +113,9 @@
             candidate = try await Client().checkFlow(lookup: .before(active.version))
           } else {
             result = try await Client().checkFlow()
-            if result == flow { select(result); flowNotice = "已是最新版本。" }
-            else { candidate = result }
+            if result.operators, result.manifest == flow?.manifest {
+              flowNotice = "已是最新版本。"
+            } else { candidate = result }
           }
         } catch ClientError.rejected(let hint) {
           flowIssue = hint
@@ -440,7 +441,7 @@
           DisclosureGroup("版本详情") {
             VStack(alignment: .leading, spacing: 5) {
               Text("策略 " + flow.strategy)
-              Text("ProvMO 提交 " + flow.commit)
+              if !flow.commit.isEmpty { Text("ProvMO 提交 " + flow.commit) }
               Text("清单 SHA-256 " + flow.manifest)
             }.font(.caption.monospaced()).textSelection(.enabled)
           }
