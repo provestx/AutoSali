@@ -301,18 +301,21 @@ class PairRun:
                 and not exit_signal(self, position.net, position.average, position.mark)
             )
 
-        if (
-            not blocked
-            and self._ready(session)
-            and self._progress
-            and self._progress.get("issuedMs") == target
-            and self.valid(target)
-            and self.valid(target + REVIEW.step)
-            and target <= session._now() < target + GRACE
-            and all(book[s]["holding"]["exitAt"] == target for s in due)
-        ):
+        unavailable = None
+        if blocked or not self._ready(session):
+            unavailable = "账户、保护或会话未就绪"
+        elif not self._progress or self._progress.get("issuedMs") != target:
+            unavailable = "缺少本轮已签发预测"
+        elif not self.valid(target) or not self.valid(target + REVIEW.step):
+            unavailable = "授权不能覆盖下一轮"
+        elif not target <= session._now() < target + GRACE:
+            unavailable = "错过复评窗口"
+        elif not all(book[s]["holding"]["exitAt"] == target for s in due):
+            unavailable = "复评时点不一致"
+        else:
             exits = self.orders.step(session, account, additional_bps=self.market.additional_bps)
         if exits is None or not self._ready(session):
+            unavailable = unavailable or "未通过本轮行情或风险复核"
             exits = tuple(due)
         groups = {group_of(s) for s in exits if s in book}
         groups.update(group_of(s) for s in due if s not in exits and not may_renew(s))
@@ -335,6 +338,7 @@ class PairRun:
                     or not portfolio.scoped(account, name).covered(held, now)
                 ):
                     exiting.update(kept)
+                    unavailable = "续持时限、分组或保护未核实"
                     break
                 updated[name] = dict(
                     leg,
@@ -356,7 +360,21 @@ class PairRun:
                 )
             else:
                 session._save(*events, book=updated)
-        self._exit(session, account, exiting, "到期后未满足继续持有的条件，只减仓退出。")
+        if not getattr(self, "bounded", None):
+            self._exit(session, account, exiting, "到期后未满足继续持有的条件，只减仓退出。")
+            return
+        labels = {
+            "neutral": "方向信号归零",
+            "weak": "信号弱于续持条件",
+            "confirmed": "反向信号连续确认",
+            "reverse-net": "反向净收益达标",
+            "replacement-net": "替代信号覆盖换仓成本",
+        }
+        for name in sorted(exiting):
+            review = getattr(self.orders, "reviews", {}).get(name, {})
+            code = review.get("reviewReason") if review.get("lastTarget") == target else None
+            reason = unavailable or labels.get(code, "本币预测、报价或续持条件未核实")
+            self._exit(session, account, (name,), reason + "，只减仓退出。")
 
     def step(self, session, account):
         if self._handled is account or self.closed.is_set():

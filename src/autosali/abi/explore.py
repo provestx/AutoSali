@@ -38,6 +38,14 @@ class Window:
     levels: tuple[int, ...] = (1,)
 
 
+def fixed_limits(levels, target, review, gross, deficit):
+    """兼容已有一倍授权。多倍仅改变逐仓保证金，不能扩大名义风险。"""
+    return valid_levels(levels) and (
+        levels == [1]
+        or (target <= 80 and review.perSymbolBps <= 80 and gross <= 400 and deficit <= 60)
+    )
+
+
 def bind(material, registry, grants, target, choice, *, confirmation, model, strategy, revoked):
     """model、strategy 分别传入 (规范正文, 独立可信摘要)。离线固定输入不能升为执行授权。"""
     module = resolve(material, registry, grants, target).get(choice["module"])
@@ -132,6 +140,13 @@ def bind(material, registry, grants, target, choice, *, confirmation, model, str
         require(
             model_adds == strategy_adds == 0
             and "review" in caps[1]
+            and fixed_limits(
+                levels,
+                module.rule.targetBps,
+                Review.parse(caps[1]["review"]),
+                limit("maxGrossBps"),
+                limit("maxDeficitBps"),
+            )
             and all("inventory" not in c for c in caps)
             and module.rule.targetBps
             <= min(limit("maxGrossBps"), Review.parse(caps[1]["review"]).perSymbolBps),

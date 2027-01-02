@@ -131,7 +131,14 @@ extension ModelDisplayTests {
     XCTAssertTrue(choice.bounded!.summary.contains("16.00%"))
     XCTAssertTrue(choice.bounded!.summary.contains("1 倍逐仓"))
     choice.bounded?.existingIsolatedLeverage = [1, 2, 3]
+    XCTAssertFalse(choice.valid)
+    choice.bounded = BoundedOffer(pin: pin, deficitBps: 60, targetBps: 80)
+    choice.bounded?.maxSeats = 5
+    choice.bounded?.grossBps = 400
+    choice.bounded?.existingIsolatedLeverage = [1, 2, 3]
     XCTAssertTrue(choice.valid)
+    XCTAssertTrue(choice.bounded!.summary.contains("4.00%"))
+    XCTAssertTrue(choice.bounded!.summary.contains("0.80%"))
     XCTAssertTrue(choice.bounded!.summary.contains("1、2、3 倍逐仓"))
     XCTAssertEqual(try JSONDecoder().decode(ModuleChoice.self, from: JSONEncoder().encode(choice)), choice)
     for levels in [[], [1, 1], [3, 1], [0], [4]] {

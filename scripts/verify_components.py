@@ -104,11 +104,11 @@ def checked_catalog(kind, root, digest):
             data = file_bytes(root / "modules.json", 524288)
             registry = validate_registry(data, sha(data), index)
             if "explore.json" in extra:
-                from autosali.abi.explore import ADD, BASE, CONFIRMED, FIXED, SCHEMA
+                from autosali.abi.explore import ADD, BASE, CONFIRMED, FIXED, SCHEMA, fixed_limits
                 from autosali.strategies.contract import encode
                 from autosali.strategies.explore_review import Review
                 from autosali.strategies.inventory import InventoryRule
-                from autosali.strategies.modules import BOUNDED, CONFIRM, _index, valid_levels
+                from autosali.strategies.modules import BOUNDED, CONFIRM, _index
                 from autosali.updates.payload import fields
 
                 raw = file_bytes(root / "explore.json", 524288)
@@ -162,7 +162,13 @@ def checked_catalog(kind, root, digest):
                     )
                     if fixed:
                         require(
-                            valid_levels(item.get("existingIsolatedLeverage", [1]))
+                            fixed_limits(
+                                item.get("existingIsolatedLeverage", [1]),
+                                parent["policy"]["targetBps"],
+                                review,
+                                item["maxGrossBps"],
+                                item["maxDeficitBps"],
+                            )
                             and item["maxAdds"] == 0
                             and item["operations"]
                             == (CONFIRMED if CONFIRM in parent["module"]["requires"] else FIXED)

@@ -44,6 +44,8 @@ def host(venues, clock, tmp_path, monkeypatch, pg_db, request):
     if confirm:
         seats, maximum = 5, 5
     start = t if fixed else t - getattr(request, "param", 0) * STEP
+    if param == "levels":
+        start = t - 12 * STEP  # 留足连续复评和反向退出窗口，保持签名截止点不变。
     monkeypatch.setattr(test_demo_modules, "t", start)
     monkeypatch.setattr(test_explore, "t", start)
     clock[0] = start - 100
@@ -729,15 +731,20 @@ def test_existing_isolated_levels(host, venues, lever, side):
         if req.url.path.endswith("/account/leverage-info"):
             return response(
                 [
-                    dict(
-                        instId=req.url.params["instId"],
-                        mgnMode="isolated",
-                        posSide="net",
-                        lever=lever,
-                    )
+                    {
+                        "instId": req.url.params["instId"],
+                        "mgnMode": "isolated",
+                        "posSide": "net",
+                        "lever": lever,
+                    }
                 ]
             )
-        return old(req)
+        result = old(req)
+        if req.method == "POST" and req.url.path.endswith("/trade/order"):
+            body = json.loads(req.content)
+            if not body["reduceOnly"]:
+                venues.positions[body["instId"]]["margin"] = str(D(body["sz"]) * 100 / D(lever))
+        return result
 
     venues.transport.handler = handle
     book = host.tick(0, side)
@@ -750,6 +757,24 @@ def test_existing_isolated_levels(host, venues, lever, side):
         assert all(D(r["sz"]) == (D(".7") if side > 0 else D(".8")) for _, r in venues.posts), (
             amounts
         )
+        if enabled and lever == "3":
+            account = host.account()
+            for name, leg in book.items():
+                reserve = leg["reserve"]
+                amount = D(reserve["notional"])
+                assert amount / 3 <= D(reserve["margin"]) <= amount / 3 + amount * D(".001")
+                assert account.positions[name].margin == abs(D(leg["holding"]["net"])) * 100 / 3
+                assert venues.protection[name]["reduceOnly"] == "true"
+            for grid in range(1, 13):
+                held = host.tick(grid, side)
+                assert set(held) == set(book) and len(venues.posts) == 4
+                assert all(leg["extensions"] == grid for leg in held.values())
+            assert host.tick(13, -side)
+            assert not host.tick(14, -side, review_only=True)
+            assert len(venues.posts) == 8 and all(
+                body["reduceOnly"] for _, body in venues.posts[4:]
+            )
+            assert not venues.positions and not venues.protection
     else:
         assert not venues.posts and not book
 
@@ -775,3 +800,51 @@ def test_level_format():
         assert m.valid_levels(levels)
     for levels in ([True], [1.0], [2, 1], [], [0], [4], [1, 2, 2], "3"):
         assert not m.valid_levels(levels)
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize("host", ["levels"], indirect=True)
+@pytest.mark.parametrize("issuer", [0, 1])
+def test_existing_requires_unchanged_scope(host, venues, issuer):
+    from autosali.settings import Rejected
+
+    doc = host.docs[issuer]
+    item = doc["entries"][0]
+    for add in (
+        [{"existingIsolatedLeverage": [1, 2, 3]}]
+        if issuer
+        else [
+            {"existingIsolatedLeverage": [1]},
+            {"existingIsolatedLeverage": [3, 2]},
+            {"maxGrossBps": 401},
+            {"maxDeficitBps": 61},
+        ]
+    ):
+        doc["entries"] = [item | add]
+        doc["revision"] += 1
+        with pytest.raises(Rejected):
+            host.lib.load(host.mat, t, host.choice)
+    doc["entries"] = []
+    doc["revision"] += 1
+    with pytest.raises(Rejected):
+        host.lib.load(host.mat, t, host.choice)
+    assert not venues.posts
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize("host", ["confirm"], indirect=True)
+def test_expiry_not_timer(host, venues):
+    evidence = []
+    close = host.session._close_leg
+
+    def record(symbol, account, held, reason):
+        evidence.append(reason)
+        return close(symbol, account, held, reason)
+
+    host.session._close_leg = record
+    assert host.tick(0)
+    assert host.tick(1) and host.tick(2)
+    assert not evidence
+    assert not host.tick(3, review_only=True)
+    assert evidence and all("授权不能覆盖下一轮" in x for x in evidence)
+    assert not venues.positions
