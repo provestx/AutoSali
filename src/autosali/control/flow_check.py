@@ -99,7 +99,7 @@ def parse(raw, *, local=False):
 def valid_lookup(mode, version):
     if mode == "local":
         return type(version) is str and (not version or re.fullmatch(_VERSION, version) is not None)
-    return (mode == "installed" and version == "") or (
+    return (
         mode in ("selected", "before")
         and type(version) is str
         and re.fullmatch(_VERSION, version) is not None

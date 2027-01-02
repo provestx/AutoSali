@@ -3540,7 +3540,7 @@ class DemoSession:
         ):
             self._fifteen.poll(self)
         if self._active.is_set() and self._state.get("book"):
-            self._review_positions(account, reviews, recovering)
+            self._review_positions(account, reviews, recovering, initial_book=book)
         self._account(account)
         book = self._state.get("book", {})
         if self._state.get("finishing"):
@@ -3565,7 +3565,7 @@ class DemoSession:
         )
         return self.snapshot()
 
-    def _review_positions(self, account, symbols, recovering):
+    def _review_positions(self, account, symbols, recovering, *, initial_book=None):
         # 先处理触发保护的仓位，再核对组合。多币同轮共用一次账户基准，不因排在前面的币退出而误判余仓。
         self._stage = "protect"
         book = self._state["book"]
@@ -3605,6 +3605,21 @@ class DemoSession:
         if not symbols:
             return
         if self._view.get("pairManifest") and self._fifteen:
+            # 只允许本次快照后新受理的单币只减仓进入独立续持检查。未知、旧在途仍全局阻断。
+            if (
+                getattr(self._fifteen, "bounded", None)
+                and initial_book
+                and not recovering
+                and self._state.get("pending")
+                and (problem == "pending_order" or (not problem and reductions))
+                and not any(leg.get("pending") for leg in initial_book.values())
+                and not self._review
+                and not self._binding.api._unknown
+            ):
+                self._fifteen.review_due(
+                    self, account, symbols, blocked=False, initial_book=initial_book
+                )
+                return
             self._fifteen.review_due(
                 self,
                 account,
@@ -4117,6 +4132,9 @@ class DemoSession:
             self._journal.session_id,
         )
         close.update(threeExit=True, exitAt=holding["exitAt"])
+        if getattr(self._fifteen, "bounded", None):
+            # 风险减仓可能发生在 poll 刚提交原账本之后。下一次签发必须等终态对账。
+            self._fifteen.market.suspend_journal()
         self._submit(
             close,
             {

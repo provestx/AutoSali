@@ -235,6 +235,7 @@ def proposal(
     exact_units=None,
     entry_limits=None,
     bounded=False,
+    allowed_levels=(1,),
 ):
     if (
         type(target_percent) is not int
@@ -250,7 +251,11 @@ def proposal(
         raise Rejected(UNSAFE)
     direction = SIDES[side]
     product, leverage, mmr, fee, caps = _spec(reader, symbol, target_percent)
-    if bounded and leverage != 1:
+    if bounded and not (
+        type(allowed_levels) is tuple
+        and all(type(v) is int and 1 <= v <= 3 for v in allowed_levels)
+        and leverage in allowed_levels
+    ):
         raise LeverageMismatch(leverage)
     depths, ladder = {}, []
     mark, edge, quote, _, spread = _quote(
@@ -295,7 +300,13 @@ def proposal(
 
         held = other or Exposure()
         unit = max(mark, price) * product.contract_value
-        margin = unit * (D(1) / leverage + risk_fee)
+        # 名义限额不随杠杆上调。按一倍给既有敞口及新增量留足资金。
+        margin = unit * ((D(1) if bounded else D(1) / leverage) + risk_fee)
+        if bounded:
+            shadow = max(D(0), held.notional - held.margin)
+            if funds.available - shadow <= funds.equity * LIMITS.reserve_rate:
+                raise Rejected(UNSAFE)
+            committed = shadow
         if target_percent == FULL:
             _, seat, left = cash_plan(funds, held, slots, settled)
             cash_unit = margin + unit * DEMO_EXIT_COST
@@ -355,7 +366,7 @@ def proposal(
             available=(
                 funds.available / cash_unit
                 if target_percent == FULL
-                else (funds.available - funds.equity * LIMITS.reserve_rate) / margin
+                else (funds.available - committed - funds.equity * LIMITS.reserve_rate) / margin
             ),
             margin=margin_cap,
         )

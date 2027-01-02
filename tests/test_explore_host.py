@@ -38,12 +38,14 @@ def host(venues, clock, tmp_path, monkeypatch, pg_db, request):
     import test_explore
 
     param = getattr(request, "param", None)
-    confirm = param == "confirm"
+    confirm = param in ("confirm", "levels")
     fixed = confirm or param == "fixed" or isinstance(param, tuple)
     seats, maximum, gross = param if isinstance(param, tuple) else (1, 1, 400)
     if confirm:
         seats, maximum = 5, 5
     start = t if fixed else t - getattr(request, "param", 0) * STEP
+    if param == "levels":
+        start = t - 12 * STEP  # 留足连续复评和反向退出窗口，保持签名截止点不变。
     monkeypatch.setattr(test_demo_modules, "t", start)
     monkeypatch.setattr(test_explore, "t", start)
     clock[0] = start - 100
@@ -75,6 +77,8 @@ def host(venues, clock, tmp_path, monkeypatch, pg_db, request):
             item.update(operations=CONFIRMED if confirm else FIXED, maxAdds=0, maxGrossBps=gross)
             if role == "strategy":
                 item["parent"] = args["choice"]["module"]
+                if param == "levels":
+                    item["existingIsolatedLeverage"] = [1, 2, 3]
         if role == "strategy":
             item["review"] = dict(PROFILE, perSymbolBps=80) if confirm else PROFILE
         return {"entries": [item], "revoked": [], "revision": 1}
@@ -147,6 +151,7 @@ def host(venues, clock, tmp_path, monkeypatch, pg_db, request):
         api.verify()
         feed = NS(
             materials=mat,
+            suspend_journal=lambda: None,
             close=lambda: None,
             clock=lambda: (clock[0], 0),
             take_group=lambda f: f.target_ms - 1000,
@@ -711,3 +716,346 @@ def test_legacy_does_not_confirm(host, venues, monkeypatch):
     monkeypatch.setattr(group_host, "_group", conflict)
     assert not host.tick(0)
     assert not venues.posts
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize("host", ["levels", "confirm"], indirect=True)
+@pytest.mark.parametrize("lever", ["1", "2", "3", "4", "1.5"])
+@pytest.mark.parametrize("side", [1, -1])
+def test_existing_isolated_levels(host, venues, lever, side):
+    offer = host.choice["bounded"]
+    enabled = "existingIsolatedLeverage" in offer
+    old = venues.transport.handler
+
+    def handle(req):
+        assert not req.url.path.endswith("set-leverage")
+        if req.url.path.endswith("/account/leverage-info"):
+            return response(
+                [
+                    {
+                        "instId": req.url.params["instId"],
+                        "mgnMode": "isolated",
+                        "posSide": "net",
+                        "lever": lever,
+                    }
+                ]
+            )
+        result = old(req)
+        if req.method == "POST" and req.url.path.endswith("/trade/order"):
+            body = json.loads(req.content)
+            if not body["reduceOnly"]:
+                venues.positions[body["instId"]]["margin"] = str(D(body["sz"]) * 100 / D(lever))
+        return result
+
+    venues.transport.handler = handle
+    book = host.tick(0, side)
+    if lever == "1" or (enabled and lever in ("2", "3")):
+        assert len(book) == len(venues.protection) == len(venues.posts) == 4, host.run.orders.screen
+        assert all(leg["leverage"] == int(lever) for leg in book.values())
+        amounts = [D(r["sz"]) * max(D(100), D(r["px"])) for _, r in venues.posts]
+        assert max(amounts) <= host.account().balance.equity * D(".008")
+        assert sum(amounts) <= host.account().balance.equity * D(".04")
+        assert all(D(r["sz"]) == (D(".7") if side > 0 else D(".8")) for _, r in venues.posts), (
+            amounts
+        )
+        if enabled and lever == "3":
+            account = host.account()
+            for name, leg in book.items():
+                reserve = leg["reserve"]
+                amount = D(reserve["notional"])
+                assert amount / 3 <= D(reserve["margin"]) <= amount / 3 + amount * D(".001")
+                assert account.positions[name].margin == abs(D(leg["holding"]["net"])) * 100 / 3
+                assert venues.protection[name]["reduceOnly"] == "true"
+            for grid in range(1, 13):
+                held = host.tick(grid, side)
+                assert set(held) == set(book) and len(venues.posts) == 4
+                assert all(leg["extensions"] == grid for leg in held.values())
+            assert host.tick(13, -side)
+            assert not host.tick(14, -side, review_only=True)
+            assert len(venues.posts) == 8 and all(
+                body["reduceOnly"] for _, body in venues.posts[4:]
+            )
+            assert not venues.positions and not venues.protection
+    else:
+        assert not venues.posts and not book
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize("host", ["levels"], indirect=True)
+def test_levels_confirmation_frozen(host):
+    from autosali.settings import Rejected
+
+    assert host.choice["bounded"]["existingIsolatedLeverage"] == [1, 2, 3]
+    for levels in ([1, 2], [True, 2, 3], [1, 2, 4], [], [3, 1], [1, 1], None):
+        altered = host.choice["bounded"].copy()
+        if levels is None:
+            del altered["existingIsolatedLeverage"]
+        else:
+            altered["existingIsolatedLeverage"] = levels
+        with pytest.raises(Rejected):
+            host.lib.load(host.mat, t, host.choice | {"bounded": altered})
+
+
+def test_level_format():
+    for levels in ([1, 2, 3], [1], [2], [3], [1, 3]):
+        assert m.valid_levels(levels)
+    for levels in ([True], [1.0], [2, 1], [], [0], [4], [1, 2, 2], "3"):
+        assert not m.valid_levels(levels)
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize("host", ["levels"], indirect=True)
+@pytest.mark.parametrize("issuer", [0, 1])
+def test_existing_requires_unchanged_scope(host, venues, issuer):
+    from autosali.settings import Rejected
+
+    doc = host.docs[issuer]
+    item = doc["entries"][0]
+    for add in (
+        [{"existingIsolatedLeverage": [1, 2, 3]}]
+        if issuer
+        else [
+            {"existingIsolatedLeverage": [1]},
+            {"existingIsolatedLeverage": [3, 2]},
+            {"maxGrossBps": 401},
+            {"maxDeficitBps": 61},
+        ]
+    ):
+        doc["entries"] = [item | add]
+        doc["revision"] += 1
+        with pytest.raises(Rejected):
+            host.lib.load(host.mat, t, host.choice)
+    doc["entries"] = []
+    doc["revision"] += 1
+    with pytest.raises(Rejected):
+        host.lib.load(host.mat, t, host.choice)
+    assert not venues.posts
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize("host", ["confirm"], indirect=True)
+def test_expiry_not_timer(host, venues):
+    evidence = []
+    close = host.session._close_leg
+
+    def record(symbol, account, held, reason):
+        evidence.append(reason)
+        return close(symbol, account, held, reason)
+
+    host.session._close_leg = record
+    assert host.tick(0)
+    assert host.tick(1) and host.tick(2)
+    assert not evidence
+    assert not host.tick(3, review_only=True)
+    assert evidence and all("授权不能覆盖下一轮" in x for x in evidence)
+    assert not venues.positions
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize("host", ["levels"], indirect=True)
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "quote",
+        "capacity",
+        "protection",
+        "stop",
+        "single",
+        "aggregate",
+        "unknown",
+        "wrong_pin",
+        "settled_old",
+        "settled_fresh",
+        "old_pending",
+        "available",
+        "late_protection",
+        "new_signal",
+        "missing_forecast",
+    ],
+)
+def test_bounded_isolated_review(host, venues, clock, fault):
+    from autosali.demo_session import exploration
+
+    run, session = host.run, host.session
+    assert len(host.tick(0)) == 4
+    session._view["pairManifest"] = host.mat.digest
+    session._state["bookContract"] = exploration.CONTRACT
+    session._proofs = {}
+    session._receipt_faults = {}
+    session._read_account = host.account
+    session._account = lambda account: None
+    session.snapshot = lambda: None
+    before = session._state["book"]
+    names = sorted(before)
+    bad = names[0]
+    now = run.bounded.target + STEP
+    feed = run.market
+    feed.funding_window_ms = (now, now + STEP)
+    feed.step = lambda prior: {
+        "issuedMs": now,
+        "mature": 96,
+        "pool": 4,
+        "ready": 4,
+        "reason": "fixture",
+    }
+    if fault in ("settled_old", "settled_fresh", "old_pending", "new_signal"):
+        clock[0] = now - (10000 if fault in ("old_pending", "settled_old") else 70000)
+        venues.protection.pop(bad)
+        session._portfolio_leg(bad, portfolio.scoped(host.account(), bad), None, [])
+        if fault != "old_pending":
+            host.settle()
+            assert len(session._state["book"]) == 3
+    prior = session._state["book"] if fault in ("settled_fresh", "new_signal") else before
+    if fault == "wrong_pin":
+        prior = {s: before[s] for s in names[1:]}
+    feed.published = fixture(
+        1,
+        5,
+        t=now,
+        names=tuple(sorted(prior)) if fault == "settled_fresh" else tuple(names),
+        prior=journal(prior),
+        capacity={bad: 1} if fault == "capacity" else None,
+    )[3]
+    clock[0] = now
+    if fault == "late_protection":
+        original_step = run.orders.step
+
+        def step(session, account, **kw):
+            run.orders.step = original_step
+            exits = original_step(session, account, **kw)
+            assert exits == ()
+            account.stops = [s for s in account.stops if s["instId"] != bad]
+            return exits
+
+        run.orders.step = step
+    if fault == "missing_forecast":
+        feed.published = None
+        venues.protection.pop(bad)
+    if fault == "quote":
+        venues.quotes[bad] = {"bidSz": "0"}
+    if fault in ("protection", "unknown", "available"):
+        venues.protection.pop(bad)
+    if fault == "stop":
+        venues.positions[bad]["markPx"] = "98"
+    if fault in ("single", "aggregate", "wrong_pin"):
+        session._save(
+            leg=bad,
+            reserve=before[bad]["reserve"] | {"normal": "251" if fault == "aggregate" else "55"},
+        )
+    if fault == "unknown":
+        session._review = True
+    if fault == "available":
+        from dataclasses import replace
+
+        account = host.account()
+        session._read_account = lambda: replace(
+            account, balance=replace(account.balance, available=D(0))
+        )
+    session._portfolio_tick()
+    after = session._state["book"]
+    assert all(body["reduceOnly"] for _, body in venues.posts[4:])
+    if fault in (
+        "aggregate",
+        "unknown",
+        "wrong_pin",
+        "settled_old",
+        "old_pending",
+        "available",
+        "missing_forecast",
+    ):
+        assert all(leg["holding"]["exitAt"] == now for leg in after.values())
+        return
+    if fault not in ("settled_fresh", "new_signal"):
+        assert [s for s in names if after[s].get("pending")] == [bad]
+        assert run.orders.original.keys() == before.keys()
+    assert len(venues.posts) == 5
+    assert all(after[s]["holding"]["exitAt"] == now + STEP for s in names[1:])
+    assert set(venues.positions) == set(names[1:])
+    session._portfolio_tick()
+    if fault == "new_signal":
+        # 上一格已结算，新格以三仓账本签发，第四币有独立新信号才会重新入选。
+        assert len(venues.posts) == 6
+        assert venues.posts[-1][1]["instId"] == bad and not venues.posts[-1][1]["reduceOnly"]
+        return
+    assert set(session._state["book"]) == set(names[1:])
+    assert len(venues.posts) == 5
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize("host", ["levels"], indirect=True)
+@pytest.mark.parametrize("handoff", ["settled", "pending", "late", "unknown"])
+def test_bounded_journal_handoff(host, venues, clock, handoff, monkeypatch):
+    """用实际行情库存交接和宿主轮询，模拟签发前单币减仓、到账与超时。"""
+    from threading import Lock
+
+    from autosali.demo_session import exploration
+    from autosali.flow_market import FlowMarket
+    from autosali.settings import Rejected
+
+    run, session = host.run, host.session
+    book = host.tick(0)
+    names = sorted(book)
+    assert len(names) == 4
+    bad = names[0]
+    target = run.bounded.target + STEP
+    clock[0] = target - 10000
+    session._view["pairManifest"] = host.mat.digest
+    session._state["bookContract"] = exploration.CONTRACT
+    session._proofs = {}
+    session._receipt_faults = {}
+    session._read_account = host.account
+    session._account = lambda account: None
+    session.snapshot = lambda: None
+    feed = run.market
+    market = FlowMarket.__new__(FlowMarket)
+    market._lock, market._stop, market._journal_ready = Lock(), Event(), Event()
+    market._thread = object()
+    market._feed = feed
+    market._price = (0, {}, None)
+    market._last_round = None
+    market._status = {"mature": 96, "pool": 4, "ready": 4, "reason": "fixture"}
+    feed.step = market.step
+    feed.published = None
+    feed.suspend_journal = market.suspend_journal
+    run.poll(session)
+    assert market._journal[0] == journal(book)
+    session._save(leg=bad, reserve=book[bad]["reserve"] | {"normal": "55"})
+    session._portfolio_tick()
+    assert session._state["book"][bad]["pending"]["state"] == "accepted"
+    assert market._journal is None
+    clock[0] = target - 5000
+
+    def settle_during_wait(timeout):
+        assert 0 < timeout < 5
+        if handoff == "pending":
+            return False
+        clock[0] = target - 4500
+        if handoff == "unknown":
+            host.settle()
+            assert len(session._state["book"]) == 3
+            run.api._unknown = True
+            run.poll(session)
+            assert market._journal is None and not market._journal_ready.is_set()
+            return False
+        session._portfolio_tick()
+        assert market._journal_ready.is_set()
+        assert len(session._state["book"]) == 3
+        if handoff == "late":
+            clock[0] = target
+        return True
+
+    monkeypatch.setattr(market._journal_ready, "wait", settle_during_wait)
+    if handoff != "settled":
+        with pytest.raises(Rejected):
+            market._issue_journal(target)
+        assert len(venues.posts) == 5
+        return
+    prior = market._issue_journal(target)
+    assert prior == journal(session._state["book"]) and prior != journal(book)
+    feed.funding_window_ms = (target, target + STEP)
+    feed.published = fixture(1, 5, t=target, names=tuple(names[1:]), prior=prior)[3]
+    market._price = (target, feed.additional_bps, feed.published)
+    clock[0] = target
+    session._portfolio_tick()
+    assert all(session._state["book"][s]["holding"]["exitAt"] == target + STEP for s in names[1:])
+    assert len(venues.posts) == 5

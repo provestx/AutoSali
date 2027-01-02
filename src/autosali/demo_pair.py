@@ -182,6 +182,9 @@ class PairRun:
         return None
 
     def _ready(self, session):
+        return not session._state.get("pending") and self._review_ready(session)
+
+    def _review_ready(self, session):
         return (
             not self.closed.is_set()
             and session._active.is_set()
@@ -189,7 +192,6 @@ class PairRun:
             and not session._review
             and not session._recovery
             and not session._state.get("finishing")
-            and not session._state.get("pending")
             and not self.api._unknown
             and session._binding.executor is self.api
             and self.api._fifteen is self
@@ -201,6 +203,9 @@ class PairRun:
         if self.closed.is_set():
             return
         book = session._state.get("book", {})
+        if self.bounded and (self.api._unknown or session._review or session._recovery):
+            self.market.suspend_journal()
+            return
         if self.orders.plan or any(l.get("pending") for l in book.values()):
             return
         try:
@@ -267,8 +272,8 @@ class PairRun:
                 continue
             session._close_leg(name, scope, holding, reason)
 
-    def review_due(self, session, account, due, *, blocked):
-        # 先处理全部到期组。缺预测、时钟、对账或任一腿保护时不延长有效期。
+    def review_due(self, session, account, due, *, blocked, initial_book=None):
+        # 先处理全部到期组。缺预测、时钟或对账时不续期。独立仓的保护逐币核实。
         self._handled = account
         book = session._state["book"]
         target = min(book[s]["holding"]["exitAt"] for s in due)
@@ -301,22 +306,31 @@ class PairRun:
                 and not exit_signal(self, position.net, position.average, position.mark)
             )
 
-        if (
-            not blocked
-            and self._ready(session)
-            and self._progress
-            and self._progress.get("issuedMs") == target
-            and self.valid(target)
-            and self.valid(target + REVIEW.step)
-            and target <= session._now() < target + GRACE
-            and all(book[s]["holding"]["exitAt"] == target for s in due)
-        ):
+        isolated = initial_book is not None and bool(self.bounded)
+        ready = self._review_ready if isolated else self._ready
+        unavailable = None
+        if blocked or not ready(session):
+            unavailable = "账户、保护或会话未就绪"
+        elif not isolated and (not self._progress or self._progress.get("issuedMs") != target):
+            unavailable = "缺少本轮已签发预测"
+        elif not self.valid(target) or not self.valid(target + REVIEW.step):
+            unavailable = "授权不能覆盖下一轮"
+        elif not target <= session._now() < target + GRACE:
+            unavailable = "错过复评窗口"
+        elif not all(book[s]["holding"]["exitAt"] == target for s in due):
+            unavailable = "复评时点不一致"
+        elif isolated:
+            # poll 遇到在途委托会跳过。仅复用已发布并与原完整持仓摘要一致的本格预测。
+            exits = self.orders.review_remaining(session, account, initial_book, due, target)
+        else:
             exits = self.orders.step(session, account, additional_bps=self.market.additional_bps)
-        if exits is None or not self._ready(session):
+        if exits is None or not ready(session):
+            unavailable = unavailable or "未通过本轮行情或风险复核"
             exits = tuple(due)
         groups = {group_of(s) for s in exits if s in book}
         groups.update(group_of(s) for s in due if s not in exits and not may_renew(s))
         exiting = {s for s in due if group_of(s) in groups}
+        missing_cover = set()
         kept = set(due) - exiting
         if kept:
             # 整组只提交一次续期检查点，崩溃不能让同组两腿跨格。
@@ -328,13 +342,18 @@ class PairRun:
                 now = session._now()
                 group = group_of(name)
                 mates = [s for s in kept if group_of(s) == group]
+                if self.bounded and not portfolio.scoped(account, name).covered(held, now):
+                    missing_cover.add(name)
+                    exiting.add(name)
+                    continue
                 if (
                     not group
                     or len(mates) != self.orders.group_size
                     or now >= target + GRACE
-                    or not portfolio.scoped(account, name).covered(held, now)
+                    or (not self.bounded and not portfolio.scoped(account, name).covered(held, now))
                 ):
                     exiting.update(kept)
+                    unavailable = "续持时限、分组或保护未核实"
                     break
                 updated[name] = dict(
                     leg,
@@ -355,8 +374,25 @@ class PairRun:
                     }
                 )
             else:
-                session._save(*events, book=updated)
-        self._exit(session, account, exiting, "到期后未满足继续持有的条件，只减仓退出。")
+                if events:
+                    session._save(*events, book=updated)
+        if not getattr(self, "bounded", None):
+            self._exit(session, account, exiting, "到期后未满足继续持有的条件，只减仓退出。")
+            return
+        labels = {
+            "neutral": "方向信号归零",
+            "weak": "信号弱于续持条件",
+            "confirmed": "反向信号连续确认",
+            "reverse-net": "反向净收益达标",
+            "replacement-net": "替代信号覆盖换仓成本",
+        }
+        for name in sorted(exiting):
+            review = getattr(self.orders, "reviews", {}).get(name, {})
+            code = review.get("reviewReason") if review.get("lastTarget") == target else None
+            reason = unavailable or labels.get(code, "本币预测、报价或续持条件未核实")
+            if name in missing_cover:
+                reason = "本币保护未核实"
+            self._exit(session, account, (name,), reason + "，只减仓退出。")
 
     def step(self, session, account):
         if self._handled is account or self.closed.is_set():

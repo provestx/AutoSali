@@ -197,22 +197,78 @@ class Directional(Orders):
     def residual(self, session, account):
         return ()
 
-    def _round(self, session, account, book, f, market, extra):
+    def review_remaining(self, session, account, before, due, target):
+        """仅检查本轮其他原仓，不进入报单、补位或加仓路径。"""
+        f = self.run.market.published
+        try:
+            require(
+                self.run.bounded
+                and f
+                and f.target_ms == target
+                and target > self._last
+                and not self.plan
+                and not session._state.get("fullBudget")
+                and f.journal_pin == sha(journal(before).checkpoint()),
+                INVALID,
+            )
+
+            def check():
+                now = self._clock(target)
+                closing = portfolio.local_exits(
+                    account,
+                    before,
+                    session._state["book"],
+                    now,
+                    limit=self.run.seats,
+                    session_id=session._journal.session_id,
+                    strategy=self.run,
+                )
+                require(
+                    set(due).isdisjoint(closing)
+                    and set(due) <= before.keys()
+                    and type(account.read_at_ms) is type(account.read_span_ms) is int
+                    and 0 <= account.read_span_ms < QUOTE_MS
+                    and 0 <= now - account.read_at_ms < QUOTE_MS,
+                    INVALID,
+                )
+                return closing
+
+            closing = check()
+            extra = self.run.market.additional_bps
+            market = self._market(session, account, f, extra)
+            require(check() == closing, INVALID)
+            # 只缩小行情候选集。原预测摘要、风险预占与方向均基于同一完整原账本。
+            held = {s: q for s, q in market.items() if s in before and s not in closing}
+            exits, _ = self._round(session, account, before, f, held, extra, review_only=True)
+            return exits
+        except (ArithmeticError, ValueError, TypeError, KeyError) as exc:
+            if getattr(exc, "unknown", False) or self.run.api._unknown:
+                raise
+            return None
+        finally:
+            if f and self._last == target:
+                self.done = True
+
+    def _round(self, session, account, book, f, market, extra, *, review_only=False):
         run = self.run
         now = self._clock(f.target_ms)
         prior = journal(book)
         w = getattr(run, "exploration", None)
         bounded = getattr(run, "bounded", None)
         require(
-            run._ready(session)
+            (run._review_ready(session) if review_only else run._ready(session))
             and set(account.positions) == set(book)
             and run.market.published is f
             and run.market.additional_bps == extra,
             INVALID,
         )
-        inv = self._inventory(account, book, prior, market, now)
+        if review_only:
+            require(bounded and market.keys() <= book.keys(), INVALID)
+            equity = account.balance.equity
+        else:
+            equity = self._inventory(account, book, prior, market, now).equity
         if self._last != f.target_ms:
-            require(f.target_ms > self._last, INVALID)
+            require(f.target_ms > self._last and f.journal_pin == sha(prior.checkpoint()), INVALID)
             committed = run.market.take_group(f)
             self.cap, self.pool = inputs(run.market.materials, run.module, f, prior, now, committed)
             require(
@@ -259,7 +315,7 @@ class Directional(Orders):
                 continue
             q = market[name]
             positions[name] = (1 if leg.units > 0 else -1) * max(
-                1, int(abs(leg.units) * q.face * q.mark * 10000 / inv.equity)
+                1, int(abs(leg.units) * q.face * q.mark * 10000 / equity)
             )
         require(
             set(positions) == self.original.keys() | self.sent.keys()
@@ -283,7 +339,7 @@ class Directional(Orders):
             r = Round(Snapshot(self.cap, run.rule, run.seats), self._last, selected)
             self.cost = {}
             for name, (p, row) in selected.items():
-                nominal = inv.equity * abs(positions.get(name, run.rule.targetBps)) / 10000
+                nominal = equity * abs(positions.get(name, run.rule.targetBps)) / 10000
                 try:
                     ongoing, total, limit = costs(p, row, market[name], extra[name], now, nominal)
                 except ValueError:
@@ -314,7 +370,7 @@ class Directional(Orders):
         names = [s for s in r.ranked() if s not in self.attempts]
         if w:
             names = [s for s in self.caps if s not in self.attempts]
-        possible = names and (w or len(book) < run.seats) and not exits
+        possible = not review_only and names and (w or len(book) < run.seats) and not exits
         self.screen = self.quote_counts | dict(counts)
         run.market._show(
             screenTarget=self._last,
@@ -443,7 +499,8 @@ class Directional(Orders):
         elif str(exc) == EXPIRED:
             reason = "已过报价或签发窗口"
         elif stage == "逐仓杠杆":
-            reason = "签名要求 1 倍逐仓"
+            allowed = getattr(getattr(self.run, "bounded", None), "levels", (1,))
+            reason = "签名要求 " + "、".join(map(str, allowed)) + " 倍逐仓"
         elif stage == "意图授权":
             reason = "开仓动作或签名摘要不符"
         elif stage == "净收益复核":
@@ -567,7 +624,7 @@ class Directional(Orders):
             )
             if bounded:
                 self.run.api._entry_stage = "逐仓杠杆"
-                require(order.leverage == 1, UNSAFE)
+                require(type(order.leverage) is int and order.leverage in bounded.levels, UNSAFE)
                 self.run.api._entry_stage = "意图授权"
                 require(d.intent.action == "enter" and d.intent.strategy == w.pin, UNSAFE)
             self.run.api._entry_stage = "净收益复核"

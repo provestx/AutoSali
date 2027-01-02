@@ -10,7 +10,7 @@ from autosali.okx.reviews import quarantined
 from autosali.strategies.contract import encode
 from autosali.strategies.explore_review import Review
 from autosali.strategies.inventory import InventoryRule
-from autosali.strategies.modules import CASH, DEFAULT, SCOPE, resolve
+from autosali.strategies.modules import CASH, DEFAULT, SCOPE, resolve, valid_levels
 from autosali.updates.payload import decode, fields, require, sha, trusted
 
 SCHEMA = "okx-demo.explore.v1"
@@ -35,6 +35,15 @@ class Window:
     review: Review | None = None
     until: int = 0
     inventory: InventoryRule | None = None
+    levels: tuple[int, ...] = (1,)
+
+
+def fixed_limits(levels, target, review, gross, deficit):
+    """兼容已有一倍授权。多倍仅改变逐仓保证金，不能扩大名义风险。"""
+    return valid_levels(levels) and (
+        levels == [1]
+        or (target <= 80 and review.perSymbolBps <= 80 and gross <= 400 and deficit <= 60)
+    )
 
 
 def bind(material, registry, grants, target, choice, *, confirmation, model, strategy, revoked):
@@ -85,6 +94,11 @@ def bind(material, registry, grants, target, choice, *, confirmation, model, str
             "maxGrossBps",
             "maxDeficitBps",
             "maxAdds",
+            *(
+                ["existingIsolatedLeverage"]
+                if role == "strategy" and module.fixed and "existingIsolatedLeverage" in item
+                else []
+            ),
             *(["inventory"] if "inventory" in item else []),
             *(["review"] if role == "strategy" and "review" in item else []),
         )
@@ -120,10 +134,19 @@ def bind(material, registry, grants, target, choice, *, confirmation, model, str
         return min(c[key] for c in caps)
 
     model_adds, strategy_adds = (item["maxAdds"] for item in caps)
+    levels = caps[1].get("existingIsolatedLeverage", [1])
+    require(valid_levels(levels), ERROR)
     if module.fixed:
         require(
             model_adds == strategy_adds == 0
             and "review" in caps[1]
+            and fixed_limits(
+                levels,
+                module.rule.targetBps,
+                Review.parse(caps[1]["review"]),
+                limit("maxGrossBps"),
+                limit("maxDeficitBps"),
+            )
             and all("inventory" not in c for c in caps)
             and module.rule.targetBps
             <= min(limit("maxGrossBps"), Review.parse(caps[1]["review"]).perSymbolBps),
@@ -153,6 +176,7 @@ def bind(material, registry, grants, target, choice, *, confirmation, model, str
         Review.parse(caps[1]["review"]) if "review" in caps[1] else None,
         min(limit("until"), module.until, material.binding.until),
         inventory,
+        tuple(levels),
     )
 
 

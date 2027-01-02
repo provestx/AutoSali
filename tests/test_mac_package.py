@@ -162,6 +162,7 @@ def test_strategy_center_and_brand_are_accessible_before_configuration(source):
     browser = (app / "DemoObservePage.swift").read_text()
     assert "全部会话" in browser and "query.forModel(scope)" in browser
     flow = (source / "Sources/AutoSaliCore/FlowCheck.swift").read_text()
+    assert ".installed" not in flow and 'lookup: "installed"' not in flow
     assert "displayedVersion" not in flow + updates + page
     assert ".before(active.version)" in updates and "result == item" in updates
     assert "flow = result" in updates and "candidate = result" in updates

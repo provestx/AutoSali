@@ -132,6 +132,7 @@ class PairSession:
         expected,
         recorded_pin=None,
         history=None,
+        check_journal=None,
     ):
         """T 前只登记完整预测和风险记录。调用方在外部保存返回的原件摘要与连续估值。"""
         with self._lock:
@@ -159,6 +160,9 @@ class PairSession:
                 receipts = self.store.receipts(window=window, expected=expected, history=history)
                 anchor = receipts.anchors(t, flow_runtime.risk_key(self.materials, window))
                 self._available(t, anchor.observed_ms, anchor.uncertainty_ms)
+                # 观察与历史回执独立于持仓。仅在首次生成库存摘要前读取已核实的终态。
+                if check_journal is not None:
+                    journal = check_journal(journal)
                 result = flow_runtime._evaluate(
                     self.materials,
                     journal,

@@ -190,6 +190,7 @@ def _materials(origin, write, expected_commit=None, expected_manifest=None):
 
 def _installed_origin(mode, version):
     # 本机目录只是查找提示。旧版仍需通过当前签名目录、撤销、原件和算子校验。
+    require(mode in ("selected", "before"), "不支持的模型查询")
     if mode == "selected":
         return flow_source.source(version)
     latest = flow_source.source()
@@ -198,7 +199,7 @@ def _installed_origin(mode, version):
     refs[data["version"]] = sha(latest.manifest)
     root = directory().parent.parent / "PairModels"
     for name in sorted(refs, key=semver, reverse=True):
-        if mode == "before" and semver(name) >= semver(version):
+        if semver(name) >= semver(version):
             continue
         if not (root / refs[name]).is_dir():
             continue

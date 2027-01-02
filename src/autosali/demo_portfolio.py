@@ -225,6 +225,81 @@ def _inventory(account, book, now, *, limit, reconciling):
     return positions
 
 
+def local_exits(account, before, live, now, *, limit, session_id, strategy):
+    """仅供续持。完整原仓计风险，禁止将本轮受理的减仓当作已释放资金。"""
+    if (
+        type(limit) is not int
+        or not 0 < len(before) <= limit <= MAX_SIGNED
+        or before.keys() != live.keys()
+        or set(account.positions) != set(before)
+        or account.orders
+        or any(stop["instId"] not in before for stop in account.stops)
+    ):
+        raise PortfolioCheck("position_set")
+    closing = set()
+    total = Exposure()
+    equity = account.balance.equity
+    for s, leg in before.items():
+        h = leg["holding"]
+        pos = account.positions[s]
+        if (
+            leg.get("pending")
+            or leg.get("issue")
+            or leg.get("exitBlocked")
+            or h["instId"] != s
+            or pos.net != number(h["net"], signed=True)
+            or pos.average != number(h["average"], positive=True)
+        ):
+            raise PortfolioCheck("leg_issue")
+        risk = exposure(leg, pos)
+        total += risk
+        scope = scoped(account, s)
+        if len(scope.stops) > 1 or any(
+            stop.get("algoClOrdId") != h["clOrdId"] for stop in scope.stops
+        ):
+            raise PortfolioCheck("protection_count")
+        missing = not scope.covered(h, now)
+        stopped = pos.net * (pos.mark - number(h["normal"], positive=True)) <= 0
+        over = risk.normal > equity * SINGLE_NORMAL or risk.backup > equity * SINGLE_BACKUP
+        if not (
+            missing or stopped or over or exit_signal(strategy, pos.net, pos.average, pos.mark)
+        ):
+            if live[s] != leg:
+                raise PortfolioCheck("leg_issue")
+            continue
+        pending = live[s].get("pending") or {}
+        body = pending.get("body", {})
+        if not (
+            live[s].get("holding") == h
+            and live[s].get("reserve") == leg["reserve"]
+            and not live[s].get("issue")
+            and live[s].get("exitBlocked")
+            and pending.get("sessionId") == session_id
+            and pending.get("threeExit") is True
+            and pending.get("exitAt") == h["exitAt"]
+            and pending.get("state") == "accepted"
+            and pending.get("ordId")
+            and not pending.get("cancelRequested")
+            and pending.get("decisionId") == h["decisionId"]
+            and body.get("reduceOnly") is True
+            and body.get("instId") == s
+            and body.get("side") == ("sell" if pos.net > 0 else "buy")
+            and number(body.get("sz"), positive=True) == abs(pos.net)
+        ):
+            raise PortfolioCheck("pending_order")
+        closing.add(s)
+    if (
+        not closing
+        or total.normal > equity * TOTAL_NORMAL
+        or total.backup > equity * TOTAL_BACKUP
+        or total.margin > equity * GROSS
+        or total.notional > equity * GROSS * DRIFT_FACTOR
+        or account.balance.available < equity * LIMITS.reserve_rate
+    ):
+        raise PortfolioCheck("risk_cap")
+    return closing
+
+
 def validate(account, book, now, *, limit=MAX_COINS, strategy=None):
     """新增意图和提交前两次检查均用严格原上限，绝不使用续持余量。"""
     positions = _inventory(account, book, now, limit=limit, reconciling=False)

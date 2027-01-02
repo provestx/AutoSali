@@ -78,6 +78,7 @@ class FlowMarket:
         self._lock = Lock()
         self._thread = None
         self._journal = None
+        self._journal_ready = Event()
         self._feed = Public(self._stop)
         self._last_round = None
         self._status = {
@@ -215,10 +216,64 @@ class FlowMarket:
         require(self._evidence and self._evidence[0] == t, "评估格次不符")
         return self._evidence[1]
 
+    def suspend_journal(self):
+        """撤下待签发的库存，不触碰已经签发的预测或观察。"""
+        with self._lock:
+            self._journal = None
+            self._journal_ready.clear()
+            self._bounded_handoff = True
+
+    def _issue_journal(self, target):
+        # 仅行情线程等待。给后续风险检查和登记预留时间，不推迟目标格。
+        with self._lock:
+            pending = self._journal is None
+        if pending:
+            now, uncertainty = self.clock()
+            budget = min(ISSUE, target - now - uncertainty) - 1000
+            require(
+                budget > 0 and self._journal_ready.wait(budget / 1000),
+                "等待库存复核，已保留观察",
+            )
+            now, uncertainty = self.clock()
+            require(now + uncertainty < target, "本格已过签发时刻")
+        with self._lock:
+            require(self._journal is not None, "等待库存复核，已保留观察")
+            journal, last = self._journal
+            self._bounded_handoff = False
+        require(
+            time.monotonic() - last < 60 and not self._stop.is_set(), "等待库存复核，已保留观察"
+        )
+        return journal
+
+    def _before_evaluation(self, sampled):
+        # 只在常规独立仓减仓后启用。历史回执读取期间可能已经完成结算。
+        with self._lock:
+            if not self._bounded_handoff:
+                return sampled
+            require(
+                self._journal is not None and not self._stop.is_set(), "等待库存复核，已保留观察"
+            )
+            latest, last = self._journal
+        require(
+            time.monotonic() - last < 60
+            and (
+                latest == sampled
+                or (
+                    latest.positions
+                    and not latest.pending
+                    and not latest.residual
+                    and set(latest.positions) < set(sampled.positions)
+                )
+            ),
+            "签发前库存发生变化",
+        )
+        return latest
+
     def step(self, journal):
         require(type(journal) is Journal and not self._stop.is_set(), "行情已停止或库存无效")
         with self._lock:
             self._journal = (journal, time.monotonic())
+            self._journal_ready.set()
             if self._thread is None:
                 self._thread = Thread(target=self._loop, name="flow-observation", daemon=True)
                 self._thread.start()
@@ -238,6 +293,7 @@ class FlowMarket:
 
     def close(self):
         self._stop.set()
+        self._journal_ready.set()
         if self.observer is not None:
             try:
                 self.observer.close()
@@ -677,12 +733,11 @@ class FlowMarket:
             )
             return
         require(extra, "本格缺少可核定的资金费上界")
-        with self._lock:
-            journal, last = self._journal
-        require(
-            time.monotonic() - last < 60 and not self._stop.is_set(), "等待库存复核，已保留观察"
-        )
-        pair.issue(
+        self._publish(t, data, proof, state, state_pin, expected, pin, historical, extra)
+
+    def _publish(self, t, data, proof, state, state_pin, expected, pin, historical, extra):
+        journal = self._issue_journal(t)
+        self._pair.issue(
             journal,
             data,
             **proof,
@@ -691,8 +746,9 @@ class FlowMarket:
             expected=expected,
             recorded_pin=pin,
             history=historical,
+            check_journal=self._before_evaluation,
         )
-        self._price = (t, extra, pair.published)
+        self._price = (t, extra, self._pair.published)
         self._show(status="issued", issueTarget=t, reason="已检查预测和风险，正在核对持仓")
 
     def _loop(self):
