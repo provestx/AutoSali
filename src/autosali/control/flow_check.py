@@ -58,7 +58,7 @@ def inspect(check):
         return {"issue": issue}
 
 
-def parse(raw):
+def parse(raw, *, local=False):
     try:
         if not 0 < len(raw) <= 1024:
             raise ValueError
@@ -81,7 +81,12 @@ def parse(raw):
                 type(row) is dict
                 and row.keys() == {*_FIELDS, "operators"}
                 and type(row["operators"]) is bool
-                and all(type(row[k]) is str and re.fullmatch(p, row[k]) for k, p in _FIELDS.items())
+                and (not local or row["operators"])
+                and all(
+                    type(row[k]) is str
+                    and re.fullmatch("" if local and k == "commit" else p, row[k])
+                    for k, p in _FIELDS.items()
+                )
             ):
                 return result
     except Failure:
@@ -92,6 +97,8 @@ def parse(raw):
 
 
 def valid_lookup(mode, version):
+    if mode == "local":
+        return type(version) is str and (not version or re.fullmatch(_VERSION, version) is not None)
     return (mode == "installed" and version == "") or (
         mode in ("selected", "before")
         and type(version) is str
@@ -121,7 +128,7 @@ async def run(install=None, *, lookup=None):
         raw, _ = await asyncio.wait_for(proc.communicate(), TIMEOUT)
         if proc.returncode != 0:
             raise Failure("flowInternal")
-        result = parse(raw)
+        result = parse(raw, local=lookup is not None and lookup[0] == "local")
         if install and result["flow"] != {**install, "operators": True}:
             raise Failure("flowChanged")
         return result

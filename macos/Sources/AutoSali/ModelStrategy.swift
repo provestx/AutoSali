@@ -28,7 +28,7 @@
           Text("模型载入后可查看对应的策略。").foregroundStyle(.secondary)
           Button("查看模型") { console.page = .provmo }
         }
-        Text("从符合条件的合约中选择多仓和空仓。预计收益不足以覆盖费用时不开仓。")
+        Text(console.demo.selectedPair?.module?.bounded != nil ? "按确认的成本缺口上限筛选，预计净收益为负时也可能开仓。" : "从符合条件的合约中选择多仓和空仓。预计收益不足以覆盖费用时不开仓。")
           .font(.callout).foregroundStyle(.secondary)
       }
     }

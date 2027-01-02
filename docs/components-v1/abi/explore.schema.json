@@ -154,14 +154,54 @@
     }
   },
   "then": {
-    "properties": {
-      "operations": {
-        "const": [
-          "explore.open",
-          "size.elastic"
-        ]
+    "oneOf": [
+      {
+        "properties": {
+          "operations": {
+            "const": [
+              "explore.open",
+              "size.elastic"
+            ]
+          }
+        }
+      },
+      {
+        "properties": {
+          "operations": {
+            "enum": [
+              [
+                "explore.open",
+                "review.continuous",
+                "size.fixed"
+              ],
+              [
+                "confirm.1800",
+                "explore.open",
+                "review.continuous",
+                "size.fixed"
+              ]
+            ]
+          }
+        },
+        "not": {
+          "required": [
+            "inventory"
+          ]
+        },
+        "if": {
+          "properties": {
+            "issuer": {
+              "const": "strategy"
+            }
+          }
+        },
+        "then": {
+          "required": [
+            "review"
+          ]
+        }
       }
-    }
+    ]
   },
   "else": {
     "properties": {

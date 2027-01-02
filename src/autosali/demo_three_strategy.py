@@ -136,6 +136,9 @@ def exit_signal(frozen, net, average, mark):
     with localcontext() as ctx:
         ctx.prec = 72
         move = (mark - average) * (10000 if net > 0 else -10000)
+        # 常规限额探索按格复评。独立的 normal / backup 保护仍由账户层执行。
+        if getattr(frozen, "bounded", None) is not None:
+            return None
         inventory = getattr(getattr(frozen, "exploration", None), "inventory", None)
         if move <= -average * (inventory.stopBps if inventory else frozen.rule.stopLossBps):
             return "strategy_stop"

@@ -100,6 +100,11 @@ class PairSession:
         self._recorded = (pin, window, rows, groups, binding, expected_history, expected_keys)
         return pin
 
+    def recorded_groups(self, pin):
+        """只返回刚封存的不可变预测，不暴露内核、估值或交易状态。"""
+        require(self._recorded and self._recorded[0] == pin, "无本格观察原件")
+        return self._recorded[3]
+
     def advance(self, t, pin, prior, prior_pin):
         # 只推进观察估值，不依赖持仓、风险额度或签发成功。
         trusted(prior, prior_pin)

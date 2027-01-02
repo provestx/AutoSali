@@ -151,7 +151,7 @@ def test_clock(tmp_path, monkeypatch, anchor, fail_issue):
         funding=None,
         tail=None,
         packet=lambda t, *a: (
-            {"target_ms": t, "ready_ms": now, "uncertainty_ms": 0},
+            {"target_ms": t, "ready_ms": now, "uncertainty_ms": 0, "rows": {"BTC-USDT-SWAP": ()}},
             {},
             ["BTC-USDT-SWAP"],
             {},

@@ -9,6 +9,7 @@ from .abi.contracts import Intent
 from .abi.runtime import Decision, Round, Snapshot
 from .demo_experiment_risk import _limit
 from .flow_orders import INVALID, UNSAFE, number
+from .risk.sizing import affordable_lots
 from .strategies.inventory import Opportunity, allocate
 from .updates.payload import require
 
@@ -36,7 +37,7 @@ class InventoryRound(Round):
 
 
 def evaluate(orders, account, book, market, extra, now, positions, counts):
-    from .flow_directional import costs
+    from .flow_directional import costs, entry_depth, tradable
 
     run = orders.run
     w = run.exploration
@@ -51,7 +52,8 @@ def evaluate(orders, account, book, market, extra, now, positions, counts):
         and run.pair["moduleChoice"]["explore"]["pin"] == w.pin,
         INVALID,
     )
-    r = InventoryRound(Snapshot(orders.cap, run.rule, run.seats), t, orders.pool)
+    selected = tradable(orders.pool, market, extra, orders.sent, counts, tape)
+    r = InventoryRound(Snapshot(orders.cap, run.rule, run.seats), t, selected)
     equity = account.balance.equity
     locked = D(0)
     held = {}
@@ -68,9 +70,7 @@ def evaluate(orders, account, book, market, extra, now, positions, counts):
     rows = {}
     orders.cost = {}
     orders.reviews = {}
-    for name, (p, row) in orders.pool.items():
-        if name in orders.sent or name not in market or name not in extra or name not in tape:
-            continue
+    for name, (p, row) in selected.items():
         q = market[name]
         try:
             p.check(orders.cap, name, t)
@@ -87,10 +87,10 @@ def evaluate(orders, account, book, market, extra, now, positions, counts):
             )
             capacity = min(
                 capacity,
-                min(volume, q.ask_units, q.bid_units) * unit,
+                min(volume, entry_depth(q, p.mean)) * unit,
                 equity * w.review.perSymbolBps / 10000,
             )
-            capacity = capacity // (unit * q.lot) * (unit * q.lot)
+            capacity = affordable_lots(capacity, unit, q.lot) * unit
             require(0 <= total <= 10000)
         except (ValueError, ArithmeticError, KeyError, TypeError, IndexError):
             counts["合约·行情或费用不符"] += 1
@@ -101,6 +101,13 @@ def evaluate(orders, account, book, market, extra, now, positions, counts):
             and net >= -w.loss_bps
             and capacity >= q.minimum * unit
         )
+        if name not in book:
+            if (p.probability - D(".5")) * p.mean <= 0:
+                counts["合约·方向不一致"] += 1
+            elif net < -w.loss_bps:
+                counts["合约·净收益不足"] += 1
+            elif capacity < q.minimum * unit:
+                counts["合约·容量不足"] += 1
         rows[name] = (p, q, unit, friction, net, capacity, strong, total)
         orders.cost[name] = (ongoing, capacity)
     alternative = max((v[4] for s, v in rows.items() if s not in book and v[6]), default=None)
@@ -165,6 +172,7 @@ def evaluate(orders, account, book, market, extra, now, positions, counts):
     if not due and orders.frozen_plan is None:
         orders.frozen_plan = plan
     orders.caps = {}
+    orders.entry_limits = {}
     for s, value in (orders.frozen_plan or {}).items():
         if s not in plan:
             continue
@@ -176,7 +184,12 @@ def evaluate(orders, account, book, market, extra, now, positions, counts):
         if not cap:
             continue
         d = r.decisions[s]
-        orders.cost[s] = (orders.cost[s][0], min(value, plan[s]))
+        # 基点上取整只用于意图。二次报价必须同时遵守精确金额和首轮可用张数。
+        amount = min(value, plan[s])
+        unit = rows[s][2]
+        lot = market[s].lot
+        orders.entry_limits[s] = (amount, affordable_lots(amount, unit, lot))
+        orders.cost[s] = (orders.cost[s][0], amount)
         orders.caps[s] = cap
         i = replace(
             d.intent,

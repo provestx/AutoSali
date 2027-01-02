@@ -80,6 +80,9 @@
         }.id("session.top")
         session
         if let status { DemoRiskBanner(status: status) }
+        if let status, status.source == .official, status.state == .running, status.pairName != nil {
+          ObserverPanel().id(status.startedAt)
+        }
         if status?.reviewRequired == true, status?.state != .ended {
           Label("新增已锁定。请复核原委托和余仓，空仓后重新确认。", systemImage: "lock.fill").foregroundStyle(Style.loss)
         }
@@ -107,7 +110,7 @@
       }
       .fixedSize(horizontal: false, vertical: true)
       .onChange(of: status?.resident?.digest) { _, value in
-        if value != desk.info?.deployment?.installed?.digest { desk.refresh() }
+        if sessionMode == .fifteen, value != desk.info?.deployment?.installed?.digest { desk.refresh() }
       }
       .onChange(of: model.connected && !model.replacedWindow && !hasSession, initial: true) { _, ready in
         if ready { desk.loadInstalledIfNeeded() }
@@ -119,9 +122,9 @@
         model.demo.deployment = package
       }
       .onChange(of: strategyPanel.expanded) { _, _ in scrollToTop() }
-      .onAppear {
-        // 回到会话页时须重新核实本机模型，不沿用上次检查成功的副本。
-        if !desk.busy {
+      .onChange(of: sessionMode, initial: true) { _, mode in
+        // 仅恢复旧会话时需要旧版部署信息。
+        if mode != .pair && mode != .monitor && !desk.busy {
           desk.info = nil
           desk.refresh()
         }
@@ -513,7 +516,7 @@
       if action == .monitor { return "启动后记录专户变化。不提交委托。" }
       if model.demo.mode == .pair {
         guard let pair = model.demo.selectedPair else {
-          if desk.loadingInstalled { return "已安装的模型会自动载入。" }
+          if desk.loadingInstalled { return "每 15 分钟评估一次。" }
           return desk.flow == nil ? "请前往 ProvMO 查看安装状态。" : "请查看下方策略状态。"
         }
         return "已选" + pair.sessionLabel + "。确认启动后才会提交模拟委托。"
@@ -602,4 +605,51 @@
     }
   }
 
+  @MainActor private final class CaptureState: ObservableObject {
+    @Published var status: ObserverStatus?
+    @Published var busy = false
+    @Published var failed = false
+
+    func refresh(toggle: ObserverStatus? = nil) async {
+      guard !busy else { return }
+      busy = true
+      defer { busy = false }
+      do {
+        status = try await Client().observer(toggling: toggle)
+        failed = false
+      } catch { failed = true }
+    }
+  }
+
+  @MainActor private struct ObserverPanel: View {
+    @StateObject private var capture = CaptureState()
+
+    var body: some View {
+      VStack(alignment: .leading, spacing: 6) {
+        if let status = capture.status {
+          HStack {
+            Label(status.enabled ? "正在采集公开行情" : "行情采集已暂停", systemImage: "waveform.path")
+            Spacer()
+            Button(status.enabled ? "暂停采集" : "继续采集") {
+              Task { await capture.refresh(toggle: status) }
+            }.disabled(capture.busy || capture.failed)
+          }
+          Text("本次已保存 \(status.samples) 组 · 等待写入 \(status.pending) 组 · 缺测 \(status.missing) 组")
+            .monospacedDigit()
+          if status.errors + status.dropped > 0 {
+            Text("采集异常 \(status.errors) 组 · 队列丢弃 \(status.dropped) 组").foregroundStyle(Style.amber)
+          }
+          if status.enabled && !status.clock { Text("等待交易所校时").foregroundStyle(Style.amber) }
+          Text("仅采集，暂无预测。数据保存在本机，不参与下单。").foregroundStyle(.secondary)
+        }
+        if capture.failed { Text("暂时无法读取采集状态").foregroundStyle(Style.amber) }
+      }.font(.callout)
+        .task {
+          while !Task.isCancelled {
+            await capture.refresh()
+            do { try await Task.sleep(for: .seconds(5)) } catch { return }
+          }
+        }
+    }
+  }
 #endif

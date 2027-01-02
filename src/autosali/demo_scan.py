@@ -71,15 +71,15 @@ def unambiguous(rows):
     return [row for row in unique.values() if row is not None]
 
 
-def discover(reader, *, features=None, isolate=False, issues=None):
-    public = reader.get(Endpoint.PUBLIC, instType="SWAP")
+def discover(reader, *, features=None, isolate=False, issues=None, pages=None):
+    public = reader.get(Endpoint.PUBLIC, instType="SWAP") if pages is None else pages[0]
     if features is not None:
         features.demo_catalog = {
             "received_ms": features.account_clock(),
             "code": "0",
             "data": public,
         }
-    private = reader.get(Endpoint.PRODUCTS, instType="SWAP")
+    private = reader.get(Endpoint.PRODUCTS, instType="SWAP") if pages is None else pages[1]
     at = reader.server_ms()
     if isolate and issues is not None:
         from collections import Counter

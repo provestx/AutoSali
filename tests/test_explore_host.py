@@ -37,7 +37,13 @@ def host(venues, clock, tmp_path, monkeypatch, pg_db, request):
     import test_demo_modules
     import test_explore
 
-    start = t - getattr(request, "param", 0) * STEP
+    param = getattr(request, "param", None)
+    confirm = param == "confirm"
+    fixed = confirm or param == "fixed" or isinstance(param, tuple)
+    seats, maximum, gross = param if isinstance(param, tuple) else (1, 1, 400)
+    if confirm:
+        seats, maximum = 5, 5
+    start = t if fixed else t - getattr(request, "param", 0) * STEP
     monkeypatch.setattr(test_demo_modules, "t", start)
     monkeypatch.setattr(test_explore, "t", start)
     clock[0] = start - 100
@@ -45,10 +51,32 @@ def host(venues, clock, tmp_path, monkeypatch, pg_db, request):
     mat, s, g = (args[k] for k in ("material", "registry", "grants"))
     mat.entries[3]["spec"] = s["entries"][1]["policy"]
 
+    if fixed:
+        from autosali.abi.explore import CONFIRMED, FIXED
+        from autosali.strategies.contract import encode, sha
+
+        row = s["entries"][0]
+        row["policy"].update(
+            maxPositions=maximum, floorBps=0, longProbBps=5001, shortProbBps=4999, tailBps=100
+        )
+        if confirm:
+            row["policy"]["targetBps"] = 80
+        row["module"].update(
+            sizing=[m.DEFAULT],
+            requires=sorted(m.FEATURES | {m.BOUNDED} | ({m.CONFIRM} if confirm else set())),
+            policySha256=sha(encode(row["policy"])),
+        )
+        args["choice"]["module"] = sha(encode(row["module"]))
+
     def doc(role):
         item = decode(args[role][0]) | {"inventory": PROFILE2.copy(), "maxGrossBps": 9750}
+        if fixed:
+            del item["inventory"]
+            item.update(operations=CONFIRMED if confirm else FIXED, maxAdds=0, maxGrossBps=gross)
+            if role == "strategy":
+                item["parent"] = args["choice"]["module"]
         if role == "strategy":
-            item["review"] = PROFILE
+            item["review"] = dict(PROFILE, perSymbolBps=80) if confirm else PROFILE
         return {"entries": [item], "revoked": [], "revision": 1}
 
     docs = [doc("strategy"), doc("model")]
@@ -56,15 +84,28 @@ def host(venues, clock, tmp_path, monkeypatch, pg_db, request):
     lib = m.Library(tmp_path / "modules.db")
     monkeypatch.setattr(m, "Library", lambda: lib)
     opt = lib.check(mat, start)[0][args["choice"]["module"]]
-    assert opt.offer()
+    assert opt.bounded if fixed else opt.offer()
     lib.select(lib.snapshot(), opt)
-    choice = args["choice"] | {"explore": opt.offer()}
+    choice = opt.frozen(m.DEFAULT) if fixed else args["choice"] | {"explore": opt.offer()}
     names = tuple(sorted(r["instId"] for r in venues.products))
     for row in venues.products:
         row.update(ctVal="1", minSz="1")
+        if confirm:
+            row.update(minSz="0.1", lotSz="0.1")
     previous = venues.transport.handler
 
     def send(req):
+        if fixed and req.url.path.endswith("/account/leverage-info"):
+            return response(
+                [
+                    {
+                        "instId": req.url.params["instId"],
+                        "mgnMode": "isolated",
+                        "posSide": "net",
+                        "lever": "1",
+                    }
+                ]
+            )
         if (
             req.url.path.endswith("/public/instruments")
             and "x-simulated-trading" not in req.headers
@@ -114,7 +155,12 @@ def host(venues, clock, tmp_path, monkeypatch, pg_db, request):
         )
         monkeypatch.setattr(demo_pair, "FlowMarket", lambda **kw: feed)
         run = demo_pair.PairRun(
-            api=api, root=tmp_path, version="example", manifest=mat.digest, seats=5, choice=choice
+            api=api,
+            root=tmp_path,
+            version="example",
+            manifest=mat.digest,
+            seats=seats if fixed else 5,
+            choice=choice,
         )
         api.start(public_input=True, target_percent=run.target, fifteen=run)
         session = DemoSession.__new__(DemoSession)
@@ -135,7 +181,13 @@ def host(venues, clock, tmp_path, monkeypatch, pg_db, request):
         assert session._journal.acquire() is None
         session._strategy = session._research = session._results = None
         session._stage = "account"
-        session._state = {"book": {}, "intentRecord": run.record(start), "fifteen": mat.digest}
+        session._state = {
+            "book": {},
+            "pending": None,
+            "holding": None,
+            "intentRecord": run.record(start),
+            "fifteen": mat.digest,
+        }
         session._view = {
             "verified": True,
             "startedAt": start,
@@ -402,3 +454,260 @@ def test_inventory_cost_ceiling_blocks_entries_and_adds(host, venues):
     book = host.tick(2, vol=10000)
     assert book and all(x["adds"] == 0 for x in book.values())
     assert len(venues.posts) == count
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize("host", ["fixed"], indirect=True)
+def test_fixed_one_seat(host, venues):
+    from autosali.settings import Rejected
+
+    assert host.run.target == 5 and host.run.exploration is None
+    assert host.choice["bounded"]["targetBps"] == 400
+    assert host.choice["bounded"]["deficitBps"] == 60
+    stripped = {k: v for k, v in host.choice.items() if k != "bounded"}
+    for bad in (stripped, host.choice | {"budget": m.CASH}):
+        with pytest.raises(Rejected):
+            host.lib.load(host.mat, t, bad)
+    book = host.tick(0)
+    assert len(book) == len(venues.posts) == 1, (host.session._view, host.run.orders.screen)
+    leg = next(iter(book.values()))
+    assert leg["leverage"] == 1 and not leg.get("pending") and venues.protection
+    body = venues.posts[0][1]
+    assert D(body["sz"]) * D(body["px"]) <= host.account().balance.equity * D(".04")
+    book = host.tick(1)
+    assert book and len(venues.posts) == 1
+    assert host.tick(2, -1)
+    assert not host.tick(3, -1, review_only=True) and not venues.positions
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize("host", ["fixed"], indirect=True)
+def test_bounded_requires_both_grants_and_strictest_deficit(host, venues):
+    from autosali.abi.explore import BASE
+    from autosali.settings import Rejected
+
+    _, model = host.docs
+    model["revision"] += 1
+    model["entries"][0]["maxDeficitBps"] = 0
+    key = host.choice["module"]
+    updated = host.lib.check(host.mat, t)[0][key]
+    assert updated.bounded.loss_bps == 0
+    with pytest.raises(Rejected):
+        host.lib.load(host.mat, t, host.choice)
+    model["revision"] += 1
+    model["entries"][0]["operations"] = sorted(BASE)
+    assert key not in host.lib.check(host.mat, t)[0]
+    assert not venues.posts
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize("five", [True])
+@pytest.mark.parametrize("host", [(5, 5, 2000), (2, 5, 2000), (5, 5, 600)], indirect=True)
+@pytest.mark.parametrize("side", [1, -1])
+def test_bounded_seats(host, venues, five, side):
+    offer = host.choice["bounded"]
+    assert offer["maxSeats"] == 5
+    assert len(venues.products) == 5
+    names = sorted(x["instId"] for x in venues.products)
+    for name in names[1:]:
+        venues.quotes[name] = {"bidSz": "0"}
+    assert set(host.tick(0, side)) == {names[0]}
+    venues.quotes.clear()
+    book = host.tick(1, side)
+    assert len(book) == (2 if offer["grossBps"] == 600 else host.run.seats), (
+        host.run.orders.screen,
+        host.session._view,
+    )
+    assert len(venues.posts) == len(book) == len(venues.protection)
+    assert len({body["instId"] for _, body in venues.posts}) == len(book)
+    assert all(body["side"] == ("buy" if side > 0 else "sell") for _, body in venues.posts)
+    amounts = [D(b["sz"]) * max(D(100), D(b["px"])) for _, b in venues.posts]
+    equity = host.account().balance.equity
+    assert max(amounts) <= equity * D(".04")
+    assert sum(amounts) <= equity * min(host.run.seats * 400, offer["grossBps"]) / 10000
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize("five", [True])
+@pytest.mark.parametrize("host", [(5, 5, 2000)], indirect=True)
+def test_bounded_mixed_side_rejection(host, venues, five):
+    names = sorted(x["instId"] for x in venues.products)
+    sides = {s: (1 if i % 2 else -1) for i, s in enumerate(names)}
+    old = venues.transport.handler
+
+    def send(req):
+        if (
+            req.url.path.endswith("/account/leverage-info")
+            and req.url.params.get("instId") == names[0]
+        ):
+            return response(
+                [{"instId": names[0], "mgnMode": "isolated", "posSide": "net", "lever": "2"}]
+            )
+        return old(req)
+
+    venues.transport.handler = send
+    book = host.tick(0, sides)
+    assert set(book) == set(names[1:])
+    assert len(venues.posts) == 4
+    assert all(D(leg["holding"]["net"]) * sides[s] > 0 for s, leg in book.items())
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize("five", [True])
+@pytest.mark.parametrize("host", [(5, 5, 2000)], indirect=True)
+def test_bounded_unknown_blocks_new_risk(host, venues, five):
+    venues.unknown = min(x["instId"] for x in venues.products)
+    host.tick(0, review_only=True)
+    host.run.step(host.session, host.account())
+    for _ in range(3):
+        host.run.step(host.session, host.account())
+    assert len(venues.posts) == 1
+    body = venues.posts[0][1]
+    assert body["instId"] == venues.unknown
+    assert body["clOrdId"] in host.run.api._unresolved_ids
+
+
+def test_remaining_cap_rechecked_from_latest_equity():
+    from autosali.okx.demo import DemoAPI, EntryCheck
+
+    run = NS(
+        seats=5,
+        rule=NS(targetBps=400),
+        bounded=NS(gross_bps=600, review=NS(perSymbolBps=400)),
+    )
+    api = NS(_fifteen=run)
+    account = NS(balance=NS(equity=D(10000)))
+    used = NS(notional=D(390))
+    assert DemoAPI._entry_cap(api, "B", account, {"A": {}}, used) == 210
+    account.balance.equity = D(8000)
+    assert DemoAPI._entry_cap(api, "B", account, {"A": {}}, used) == 112
+    with pytest.raises(EntryCheck):
+        DemoAPI._entry_cap(api, "A", account, {"A": {}}, used)
+    account.balance.equity = D(6500)
+    with pytest.raises(EntryCheck):
+        DemoAPI._entry_cap(api, "B", account, {"A": {}}, used)
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize("host", ["confirm"], indirect=True)
+@pytest.mark.parametrize(
+    "case",
+    [
+        "long",
+        "short",
+        "native",
+        "against",
+        "low",
+        "tail",
+        "cost",
+        "capacity",
+        "tie",
+        "unlisted",
+        "rejected",
+    ],
+)
+def test_same_grid_confirmation(host, venues, case, monkeypatch):
+    from autosali.abi import group_host
+
+    original = group_host._group
+    names = sorted(x["instId"] for x in venues.products)
+    side = -1 if case == "short" else 1
+
+    def group(row, receipt, spec):
+        # 在合成预测登记前调整输入，保持真实的整组核对和有效期。
+        if case not in ("native", "rejected") or receipt.symbol != names[-1]:
+            row["prob15"] = 0.3 if side > 0 else 0.7
+        if case == "unlisted" and receipt.symbol == names[0]:
+            row.update(prob30=0.4)
+        if case == "against":
+            row.update(mean30=-5, direction30=-1)
+        if case == "low":
+            row.update(prob30=0.4)
+        if case == "tie":
+            row.update(prob30=0.5)
+        if case == "tail":
+            row.update(lo15=-101)
+        if case == "cost":
+            row.update(exit_risk=1)
+        if case == "capacity":
+            row.update(capacity_q10_usdt_0=1)
+        return original(row, receipt, spec)
+
+    if case in ("unlisted", "rejected"):
+        old = venues.transport.handler
+
+        def send(req):
+            if case == "unlisted" and req.url.path.endswith("/account/instruments"):
+                return response([r for r in venues.products if r["instId"] == names[0]])
+            if (
+                case == "rejected"
+                and req.url.path.endswith("/account/leverage-info")
+                and req.url.params.get("instId") == names[-1]
+            ):
+                return response(
+                    [
+                        {
+                            "instId": names[-1],
+                            "mgnMode": "isolated",
+                            "posSide": "net",
+                            "lever": "2",
+                        }
+                    ]
+                )
+            return old(req)
+
+        venues.transport.handler = send
+    monkeypatch.setattr(group_host, "_group", group)
+    book = host.tick(0, side)
+    if case in ("long", "short", "native"):
+        assert len(book) == len(venues.posts) == len(venues.protection) == 1, host.run.orders.screen
+        assert venues.posts[0][1]["side"] == ("buy" if side > 0 else "sell")
+        body = venues.posts[0][1]
+        assert D(body["sz"]) * max(D(body["px"]), 100) <= host.account().balance.equity * D(".008")
+        if case == "native":
+            assert set(book) == {names[-1]}
+    else:
+        assert not book and not venues.posts
+
+
+def test_confirmation_same_clock_only():
+    from autosali.settings import Rejected
+
+    f = fixture(1, 5)[3]
+    group = f.groups[0]
+    first, confirm, *_ = group.require_current(target_ms=t, now_ms=t)
+    assert first.target_ms == confirm.target_ms == t
+    assert first.symbol == confirm.symbol
+    assert first.input_sha256 == confirm.input_sha256 == f.input_sha256
+    assert confirm.horizon_seconds == 1800 and confirm.end_ms > group.expires_ms
+    for target, now in ((t, t + STEP), (t + STEP, t + STEP), (t, group.receipt.received_ms - 1)):
+        with pytest.raises(Rejected):
+            group.require_current(target_ms=target, now_ms=now)
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize("host", ["confirm"], indirect=True)
+@pytest.mark.parametrize("issuer", [0, 1])
+def test_same_grid_requires_both_signatures(host, issuer):
+    from autosali.abi.explore import FIXED
+
+    doc = host.docs[issuer]
+    doc["revision"] += 1
+    doc["entries"][0]["operations"] = FIXED
+    assert host.choice["module"] not in host.lib.check(host.mat, t)[0]
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize("host", [(5, 5, 2000)], indirect=True)
+def test_legacy_does_not_confirm(host, venues, monkeypatch):
+    from autosali.abi import group_host
+
+    original = group_host._group
+
+    def conflict(row, receipt, spec):
+        row.update(prob15=0.3)
+        return original(row, receipt, spec)
+
+    monkeypatch.setattr(group_host, "_group", conflict)
+    assert not host.tick(0)
+    assert not venues.posts

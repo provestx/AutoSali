@@ -66,6 +66,7 @@ class Public:
         self.stop = stop
         self.client = httpx.Client(timeout=4, trust_env=False, follow_redirects=False)
         self.time = ExchangeTime(now_ms, _fault)
+        self.clock_view = [self.time.snapshot()]
         self.sync_lock = Lock()
         self.locks = {route: Lock() for route in PACE}
         self.next = {}
@@ -137,6 +138,7 @@ class Public:
                         "校时完成时已过截止时间",
                     )
                 self.time = fresh
+                self.clock_view[0] = fresh.snapshot()
                 return now, fresh.anchor.uncertainty
 
     def wait(self, ms):
@@ -445,6 +447,7 @@ class Book:
     def prepare(self, t, catalog):
         self.recent_fallbacks = set()
         self.hits = {}
+        self.restored = {}
         self.fee_hits = set()
         self.write_errors = set()
         self.dirty.clear()
@@ -511,6 +514,10 @@ class Book:
                         break
                     if not self.cache[name]:
                         self.store.restore_minutes(self, name, now - u)
+                    # 缓存复用不证明首次收件。只标记落在本格增量内的恢复行。
+                    self.restored[name] = tuple(
+                        t for t in range(self.end - STEP, self.end, MINUTE) if t in self.cache[name]
+                    )
                     self.hits[name] = len(self.cache[name])
                     now, u = self.feed.sync()
             # 暖缓存和只差少数页的合约先完成。同缺口时维持目录原顺序。

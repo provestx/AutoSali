@@ -104,19 +104,22 @@ def quotes(reader, products, *, required=frozenset(), deadline=None, report=None
         previous = retry
 
 
+def known_cost(cost):
+    return (
+        type(cost) is D
+        and cost.is_finite()
+        and 0 <= cost < 10000
+        and cost.as_tuple().exponent >= -24
+    )
+
+
 def _quote_counts(report, forecast, held, extra, planned):
     # 仅解释报价覆盖，不改变策略传入的名单或附加成本。
     names = {g.receipt.symbol for g in forecast.groups}
     signals = set()
     for row in forecast.auxiliary:
         cost = extra.get(row["symbol"])
-        if (
-            row["exit_risk"] is not None
-            and type(cost) is D
-            and cost.is_finite()
-            and 0 <= cost < 10000
-            and cost.as_tuple().exponent >= -24
-        ):
+        if row["exit_risk"] is not None and known_cost(cost):
             signals.add(row["symbol"])
     hedge = {row["symbol"] for row in forecast.auxiliary if row.get("hedge") is True}
     counts = {
@@ -125,6 +128,8 @@ def _quote_counts(report, forecast, held, extra, planned):
         "对冲标记·风险及成本已知": len(hedge & signals),
         "对冲标记·风险成本及报价齐全": len((hedge & signals) - report["issues"].keys()),
     }
+    if "eligible" in report:
+        counts["预测·目录交集"] = len(names & report["eligible"])
     if "recovered" in report:
         counts["补读恢复"] = len(report["recovered"] - report["issues"].keys())
     for label, scope in (

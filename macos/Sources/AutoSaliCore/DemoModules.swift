@@ -19,16 +19,41 @@ public struct ExplorationOffer: Codable, Equatable, Sendable {
   }
 }
 
+public struct BoundedOffer: Codable, Sendable, Equatable {
+  public let pin: String
+  public let deficitBps, targetBps: Int
+  public var maxSeats: Int? = nil
+  public var grossBps: Int? = nil
+  public var limit: Int { maxSeats ?? 1 }
+  var valid: Bool {
+    guard validHex(pin, count: 64), (0...10000).contains(deficitBps), (1...400).contains(targetBps)
+    else { return false }
+    if let maxSeats, let grossBps {
+      return (2...5).contains(maxSeats) && (targetBps...10000).contains(grossBps)
+    }
+    return maxSeats == nil && grossBps == nil
+  }
+  public var summary: String { summary(seats: limit) }
+  public func summary(seats: Int) -> String {
+    let cap = String(format: "%.2f", Double(targetBps) / 100)
+    let total = min(grossBps ?? targetBps, min(seats, limit) * targetBps)
+    let gross = String(format: "%.2f", Double(total) / 100)
+    return "仅限模拟盘，1 倍逐仓。每币最多占权益的 \(cap)%，合计最多 \(gross)%。有合格信号即可逐币开仓，不必用满 \(seats) 席。扣费后预计收益最低可至负 \(deficitBps) 个基点，实际亏损可能更大。每 15 分钟复评，不加仓。"
+  }
+}
+
 public struct ModuleChoice: Codable, Sendable, Equatable {
   public let module, policy, engine, grant: String
   public let `protocol`: String
   public var budget: String
   public var explore: ExplorationOffer? = nil
+  public var bounded: BoundedOffer? = nil
   public var directional: Bool { engine == "directional.v1" }
   public var cash: Bool { budget == DemoSessionStatus.cashContract }
   var valid: Bool {
     self.protocol == "1.0.0" && (directional || engine == "relative.v1")
       && (budget == "strategy.default" || (directional && cash))
+      && (bounded == nil || (directional && !cash && bounded?.valid == true))
       && (explore == nil || (cash && explore?.valid == true))
       && [module, policy, grant].allSatisfy { validHex($0, count: 64) }
   }
@@ -106,6 +131,7 @@ public struct DemoModules: Decodable, Sendable {
         Set(p.options.map(\.id)).count == p.options.count,
         p.options.allSatisfy({ $0.choice.valid && !$0.choice.cash && (!$0.cash || $0.choice.directional)
           && ($0.explore == nil || ($0.cash && $0.explore?.valid == true))
+          && ($0.choice.bounded == nil || (!$0.cash && $0.limit == $0.choice.bounded?.limit && $0.choice.bounded?.targetBps == $0.bps))
           && ($0.minimum...5).contains($0.limit) && (1...400).contains($0.bps)
           && $0.label.range(of: #"\A[a-z][a-z0-9-]{0,39} [0-9]+\.[0-9]+\.[0-9]+\z"#, options: .regularExpression) != nil }),
         request.confirmed == nil || (p.active == request.key && p.generation == (request.generation ?? -1) + 1)

@@ -131,7 +131,7 @@ async def dispatch(control, req, window, peer):
                         "choice": x.frozen(DEFAULT),
                         **({"explore":x.offer()} if x.exploration else {}),
                         "cash": CASH in x.sizing,
-                        "limit": x.rule.maxPositions,
+                        "limit": x.bounded.seats if x.bounded else x.rule.maxPositions,
                         "bps": x.rule.targetBps,
                     }
                     for x in options.values()

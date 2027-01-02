@@ -109,3 +109,47 @@ extension ModelDisplayTests {
     XCTAssertFalse(done.recentOrder?.contains("已成交") == true)
   }
 }
+
+extension ModelDisplayTests {
+  func testBoundedChoiceCannotUseCashOrMultipleSeats() throws {
+    let pin = String(repeating: "b", count: 64)
+    var choice = ModuleChoice(module: pin, policy: pin, engine: "directional.v1", grant: pin,
+      protocol: "1.0.0", budget: "strategy.default")
+    choice.bounded = BoundedOffer(pin: pin, deficitBps: 60, targetBps: 400)
+    var plan = PairPlan(version: "0.2.2", manifest: pin, strategy: "example", seats: 1, module: choice)
+    XCTAssertTrue(plan.valid)
+    XCTAssertTrue(plan.budget.contains("负 60"))
+    XCTAssertEqual(try JSONDecoder().decode(ModuleChoice.self, from: JSONEncoder().encode(choice)), choice)
+    plan = PairPlan(version: "0.2.2", manifest: pin, strategy: "example", seats: 2, module: choice)
+    XCTAssertFalse(plan.valid)
+    choice.bounded?.maxSeats = 5
+    XCTAssertFalse(choice.valid)
+    choice.bounded?.grossBps = 1600
+    plan.module = choice
+    XCTAssertTrue(plan.valid)
+    XCTAssertTrue(plan.budget.contains("8.00%"))
+    XCTAssertTrue(choice.bounded!.summary.contains("16.00%"))
+    choice.budget = DemoSessionStatus.cashContract
+    XCTAssertFalse(choice.valid)
+  }
+
+  func testLocalDisplayOnly() async throws {
+    let raw = try JSONSerialization.data(withJSONObject: [
+      "ok": true, "flow": ["version": "0.2.2", "commit": "",
+        "manifest": String(repeating: "b", count: 64), "strategy": "example 1.0.0",
+        "operators": true] as [String: Any]
+    ] as [String: Any])
+    let local = try await FlowCheck.load(installing: nil, lookup: .local("0.2.2")) { request in
+      let query = try JSONSerialization.jsonObject(with: request) as? [String: String]
+      XCTAssertEqual(query, ["op": "checkFlow", "lookup": "local", "version": "0.2.2"])
+      return raw
+    }
+    XCTAssertEqual(local.name, "ProvMO 0.2.2")
+    for lookup in [FlowCheck.Lookup.selected("0.2.2"), .local("0.2.3")] {
+      do {
+        _ = try await FlowCheck.load(installing: nil, lookup: lookup) { _ in raw }
+        XCTFail("本机展示数据不能用于切换或替代已选版本")
+      } catch ClientError.mismatch {}
+    }
+  }
+}

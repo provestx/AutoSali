@@ -10,11 +10,13 @@ from autosali.okx.reviews import quarantined
 from autosali.strategies.contract import encode
 from autosali.strategies.explore_review import Review
 from autosali.strategies.inventory import InventoryRule
-from autosali.strategies.modules import CASH, SCOPE, resolve
+from autosali.strategies.modules import CASH, DEFAULT, SCOPE, resolve
 from autosali.updates.payload import decode, fields, require, sha, trusted
 
 SCHEMA = "okx-demo.explore.v1"
 BASE = {"explore.open", "size.elastic"}
+FIXED = ["explore.open", "review.continuous", "size.fixed"]
+CONFIRMED = ["confirm.1800", *FIXED]
 ADD = "explore.add"
 ERROR = "缺少独立探索授权或已超出确认范围"
 
@@ -38,7 +40,12 @@ class Window:
 def bind(material, registry, grants, target, choice, *, confirmation, model, strategy, revoked):
     """model、strategy 分别传入 (规范正文, 独立可信摘要)。离线固定输入不能升为执行授权。"""
     module = resolve(material, registry, grants, target).get(choice["module"])
-    require(module and module.engine == "directional.v1" and choice == module.frozen(CASH), ERROR)
+    require(
+        module
+        and module.engine == "directional.v1"
+        and choice == module.frozen(DEFAULT if module.fixed else CASH),
+        ERROR,
+    )
     fields(
         confirmation, "scope", "budget", "fullBudget", "seats", "modelPin", "strategyPin", "target"
     )
@@ -46,7 +53,7 @@ def bind(material, registry, grants, target, choice, *, confirmation, model, str
     require(
         confirmation["scope"] == SCOPE
         and confirmation["budget"] == SCHEMA
-        and confirmation["fullBudget"] is True
+        and confirmation["fullBudget"] is (not module.fixed)
         and type(confirmation["target"]) is int
         and confirmation["target"] == target
         and type(target) is int
@@ -97,7 +104,14 @@ def bind(material, registry, grants, target, choice, *, confirmation, model, str
             and 1 <= item["maxGrossBps"] <= 10000
             and 0 <= item["maxDeficitBps"] <= 10000
             and item["maxAdds"] in (0, 1, 2, 4)
-            and item["operations"] == sorted(BASE | ({ADD} if item["maxAdds"] else set())),
+            and item["operations"]
+            == (
+                CONFIRMED
+                if module.confirm
+                else FIXED
+                if module.fixed
+                else sorted(BASE | ({ADD} if item["maxAdds"] else set()))
+            ),
             ERROR,
         )
         caps.append(item)
@@ -106,6 +120,15 @@ def bind(material, registry, grants, target, choice, *, confirmation, model, str
         return min(c[key] for c in caps)
 
     model_adds, strategy_adds = (item["maxAdds"] for item in caps)
+    if module.fixed:
+        require(
+            model_adds == strategy_adds == 0
+            and "review" in caps[1]
+            and all("inventory" not in c for c in caps)
+            and module.rule.targetBps
+            <= min(limit("maxGrossBps"), Review.parse(caps[1]["review"]).perSymbolBps),
+            ERROR,
+        )
     inventory = None
     if any("inventory" in c for c in caps):
         a, b = (InventoryRule.parse(c["inventory"]) for c in caps)
@@ -194,6 +217,8 @@ def negotiate(material, registry, grants, module, target, strategies, models):
                 encode(item)
                 for item in doc["entries"]
                 if item["parent"] == parent
+                and (item["operations"] == CONFIRMED) == module.confirm
+                and (item["operations"] == FIXED) == (module.fixed and not module.confirm)
                 and item["first"] <= target < item["until"]
                 and sha(encode(item)) not in revoked
             ]
@@ -205,8 +230,8 @@ def negotiate(material, registry, grants, module, target, strategies, models):
         confirmation = {
             "scope": SCOPE,
             "budget": SCHEMA,
-            "fullBudget": True,
-            "seats": 1,
+            "fullBudget": not module.fixed,
+            "seats": min(module.rule.maxPositions, material.binding.seats) if module.fixed else 1,
             "target": target,
             "modelPin": model[1],
             "strategyPin": strategy[1],
@@ -216,7 +241,7 @@ def negotiate(material, registry, grants, module, target, strategies, models):
             registry,
             grants,
             target,
-            module.frozen(CASH),
+            module.frozen(DEFAULT if module.fixed else CASH),
             confirmation=confirmation,
             strategy=strategy,
             model=model,

@@ -574,7 +574,7 @@ class DemoAPI:
         return (
             type(run) is PairRun
             and run.api is self
-            and getattr(run, "exploration", None) is not None
+            and (getattr(run, "exploration", None) is not None or getattr(run, "bounded", None) is not None)
             and self._source == "fixture"
             and type(self._mock_transport) is httpx.MockTransport
             and self._client._transport is self._mock_transport
@@ -1074,6 +1074,15 @@ class DemoAPI:
         )
 
     def _entry_cap(self, symbol, account, book, other):
+        if getattr(self._fifteen, "bounded", None):
+            from ..flow_bounded import gross_limit
+
+            run = self._fifteen
+            left = gross_limit(run) - other.notional * 10000 / account.balance.equity
+            cap = min(run.rule.targetBps, run.bounded.review.perSymbolBps, int(left))
+            if symbol in book or len(book) >= run.seats or cap <= 0:
+                raise EntryCheck("entry_target")
+            return cap
         w = self._inventory_window()
         if not w:
             return self._fifteen.rule.targetBps
@@ -1103,11 +1112,11 @@ class DemoAPI:
             if not approval or approval[0] != body or deadline != approval[4]:
                 raise EntryCheck("entry_intent")
             self._identity()
-            balance = funds(self.balance(), self._reader.server_ms())
-            if len(approval) == 5 and (
-                balance.equity != approval[3].equity or balance.available != approval[3].available
-            ):
-                raise Rejected("预算复核时资金发生变化")
+            # 组合委托稍后必定重新读取完整账户（含余额），不重复请求余额。
+            if len(approval) == 5:
+                balance = funds(self.balance(), self._reader.server_ms())
+                if balance.equity != approval[3].equity or balance.available != approval[3].available:
+                    raise Rejected("预算复核时资金发生变化")
         else:
             self.verify()
         symbol = body["instId"]
@@ -1115,8 +1124,13 @@ class DemoAPI:
         at = self._reader.server_ms()
         raw_public = self._reader.get(Endpoint.PUBLIC, **query)
         raw_account = self._reader.get(Endpoint.PRODUCTS, **query)
-        public = catalog(raw_public, at)
-        account = catalog(raw_account, at)
+        # 本次是单币只读核验。空列表、暂停合约、字段不合格及重复
+        # 单币结果均不改变其他币种的账户或保护证据。
+        try:
+            public = catalog(raw_public, at)
+            account = catalog(raw_account, at)
+        except (Rejected, ArithmeticError) as exc:
+            raise EntryCheck("entry_catalog") from exc
         result = intersection(public, account, set(banned_at(at) | quarantined(at)))
         product = result.products.get(symbol)
         if product is None:
@@ -1315,7 +1329,11 @@ class DemoAPI:
                 except (ValueError, Rejected, KeyError, TypeError):
                     rows = DemoError(
                         "protocol",
-                        "无法解析保护清单" if endpoint == Endpoint.ALGOS else "无法解析原单回报",
+                        {
+                            Endpoint.PUBLIC: "无法解析模拟公开清单",
+                            Endpoint.PRODUCTS: "无法解析专户清单",
+                            Endpoint.ALGOS: "无法解析保护清单",
+                        }.get(key[0], "无法解析原单回报"),
                     )
                 pages[key] = reader.trace, rows
         return pages
@@ -1572,6 +1590,7 @@ class DemoAPI:
         issues = dict.fromkeys(names, "")
         products, _, _, eligible = self._scan_catalog(issues)
         selected = {s: eligible[s] for s in sorted(names) if s in eligible}
+        report["eligible"] = frozenset(selected)
         for s in names - selected.keys():
             if not issues[s]:
                 issues[s] = {
@@ -1603,6 +1622,18 @@ class DemoAPI:
         self._scan_products = {s: products[s] for s in prices}
         return products, universe, unsupported, prices
 
+    def _pair_catalog(self):
+        # 仅本次筛选共用这两页。最终发单仍逐币重取，绝不复用上一轮的专户权限。
+        queries = [(route, {"instType": "SWAP"}) for route in (Endpoint.PUBLIC, Endpoint.PRODUCTS)]
+        pages = self._read_heads(queries, workers=2)
+        result = []
+        for route, query in queries:
+            self._reader.trace, rows = pages[route, frozenset(query.items())]
+            if isinstance(rows, DemoError):
+                raise rows
+            result.append(rows)
+        return result
+
     def _scan_catalog(self, issues=None):
         from ..demo_scan import discover
 
@@ -1610,7 +1641,11 @@ class DemoAPI:
         if not self._running or self._exits_only:
             raise Rejected("未核实扫描时钟或会话")
         products, universe, unsupported = discover(
-            self._reader, features=self.features, isolate=self._fifteen is not None, issues=issues
+            self._reader,
+            features=self.features,
+            isolate=self._fifteen is not None,
+            issues=issues,
+            pages=self._pair_catalog() if issues is not None else None,
         )
         if self.features:
             self.features.match(products, self.account_clock(), isolate=self._fifteen is not None)
@@ -1760,19 +1795,27 @@ class DemoAPI:
             ):
                 raise Rejected("15 分钟行情、专户或持仓状态未核实")
             at = self._reader.server_ms()
-            from ..demo_experiment_risk import PriceDrift
+            from ..demo_experiment_risk import LeverageMismatch, PriceDrift
 
+            self._entry_stage = "意图核验"
             direction = self._fifteen.preflight(forecast, at, book)
             try:
                 priced = self._priced_entry(
                     account, forecast, book, symbol, direction, self._fifteen.seats, at
                 )
+            except LeverageMismatch as exc:
+                self._approved_entry = None
+                self._entry_stage = "逐仓杠杆"
+                error = DemoError("validation", str(exc))
+                error.actual_leverage = exc.actual
+                raise error from None
             except PriceDrift as exc:
                 self._approved_entry = None
                 error = DemoError("validation", str(exc))
                 error.price_drift = True
                 raise error from None
             try:
+                self._entry_stage = "意图消费"
                 self._fifteen.consume(forecast, self._reader.server_ms(), book)
             except Exception:
                 self._approved_entry = None
@@ -1852,6 +1895,7 @@ class DemoAPI:
         t = forecast["targetStart"]
         self.sizing = {}
         funds = account.balance
+        self._entry_stage = "持仓核验"
         other = portfolio.validate(
             account, book, at, limit=limit, strategy=self._fifteen or self._strategy
         )
@@ -1859,6 +1903,7 @@ class DemoAPI:
         settled = portfolio.settled_margin(account, book) if cash else Decimal(0)
         side = "buy" if direction == "long" else "sell"
         self._reader._research_top = None
+        self._entry_stage = "合约与定价"
         order, quote = proposal(
             self._reader,
             funds,
@@ -1870,14 +1915,21 @@ class DemoAPI:
             target_percent=self._target_percent,
             slots=limit,
             sizing=self.sizing,
+            bounded=bool(pair and getattr(self._fifteen, "bounded", None)),
             settled=settled,
             target_bps=self._entry_cap(symbol, account, book, other) if self._fifteen else None,
+            **(
+                {"entry_limits": self._fifteen.orders.entry_limits[symbol]}
+                if pair and (self._inventory_window() or getattr(self._fifteen, "bounded", None))
+                else {}
+            ),
             **(
                 {"exact_units": self._fifteen.orders.units(forecast)}
                 if pair and self._fifteen.orders.exact
                 else {}
             ),
         )
+        self._entry_stage = "组合预算"
         portfolio.budget(
             funds,
             other,
@@ -1889,6 +1941,7 @@ class DemoAPI:
         if self._fixture_run(self._fifteen):
             self._fifteen.recheck(forecast, order, self.sizing)
         elif pair:
+            self._entry_stage = "费用与容量"
             self._fifteen.orders.recheck(forecast, order, self.sizing)
         elif self._fifteen and self._fifteen.rule.coverCosts:
             fresh_cost = sum(
@@ -1897,12 +1950,15 @@ class DemoAPI:
             signal = self._fifteen.round.decisions[symbol]
             if not self._fifteen.rule.recheck(signal.prediction, max(signal.cost, fresh_cost * 2)):
                 raise Rejected(portfolio.NO_CAPACITY)
+        self._entry_stage = "最新额度"
         if self._fifteen and order.reservation.notional * 10000 > funds.equity * self._entry_cap(
             symbol, account, book, other
         ):
             raise Rejected(portfolio.NO_CAPACITY)
+        self._entry_stage = "合约复核"
         if order.signal.instrument != self._scan_products[symbol]:
             raise Rejected("扫描后合约规格已变化")
+        self._entry_stage = "委托构造"
         self._approved_entry = (
             order_shape(order),
             order.signal.instrument,

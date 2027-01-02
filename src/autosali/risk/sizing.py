@@ -1,6 +1,6 @@
 """组合回放和风险账本共用。金额为 USDT，数量为张，价差为绝对价格。"""
 
-from decimal import Decimal
+from decimal import Decimal, localcontext
 
 from autosali.models import Instrument, Side
 
@@ -21,6 +21,16 @@ def floor_lot(quantity: Decimal, lot: Decimal) -> Decimal:
     if not lot or not isinstance(quantity, Decimal) or not quantity.is_finite():
         raise ValueError("张数或步长无效")
     return (max(quantity, ZERO) // lot) * lot
+
+
+def affordable_lots(cash: Decimal, unit: Decimal, lot: Decimal) -> Decimal:
+    """按整手金额直接向下取整，避免先除单价舍入到下一手。"""
+    _numbers(cash, unit, lot)
+    if not unit or not lot:
+        raise ValueError("单价或步长无效")
+    with localcontext() as ctx:
+        ctx.prec = 160
+        return cash // (unit * lot) * lot
 
 
 def per_contract(

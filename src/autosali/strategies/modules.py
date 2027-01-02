@@ -20,6 +20,8 @@ BASE = {"probability.900", "mean.900", "quantiles.900", "risk.capacity"}
 ENGINES = {"directional.v1": BASE, "relative.v1": BASE | {"relative.hedge"}}
 OPS = {"open", "hold", "reduce", "exit"}
 FEATURES = {"intent.groups.v1", "journal.cumulative.v1", "risk.isolated.v1"}
+BOUNDED = "net.deficit.v1"
+CONFIRM = "direction.confirm.1800.v1"
 PIN = r"[a-f0-9]{64}"
 SCOPE = "okx-demo"
 STRATEGY = "AutoSali-Modules-SHA256"
@@ -107,7 +109,14 @@ def check_entry(row, grant):
         and rule.digest == x["policySha256"]
         and (rule.id, rule.version) == (x["id"], x["version"])
         and semver(x["minProtocol"]) <= semver(PROTOCOL) < semver(x["beforeProtocol"])
-        and _strings(x["requires"]) == FEATURES
+        and (
+            _strings(x["requires"]) == FEATURES
+            or _strings(x["requires"]) in (FEATURES | {BOUNDED}, FEATURES | {BOUNDED, CONFIRM})
+            and x["engine"] == "directional.v1"
+            and x["sizing"] == [DEFAULT]
+            and 1 <= rule.maxPositions <= 5
+            and rule.floorBps == 0
+        )
         and x["engine"] in ENGINES
         and _strings(x["predictions"]) == ENGINES[x["engine"]]
         and {"open", "hold", "exit"} <= _strings(x["operations"]) <= OPS
@@ -207,6 +216,9 @@ class Module:
     operations: tuple
     data: bytes
     exploration: object = None
+    fixed: bool = False
+    bounded: object = None
+    confirm: bool = False
 
     def offer(self):
         w = self.exploration
@@ -241,6 +253,22 @@ class Module:
             "engine": self.engine,
             "grant": self.grant,
             "budget": budget,
+            **(
+                {
+                    "bounded": {
+                        "pin": self.bounded.pin,
+                        "deficitBps": self.bounded.loss_bps,
+                        "targetBps": self.rule.targetBps,
+                        **(
+                            {"maxSeats": self.bounded.seats, "grossBps": self.bounded.gross_bps}
+                            if self.bounded.seats > 1
+                            else {}
+                        ),
+                    }
+                }
+                if self.bounded
+                else {}
+            ),
         }
 
 
@@ -316,6 +344,8 @@ def resolve(material, strategies, grants, target):
             min(g["until"], rule.validUntilMs),
             tuple(sorted(ops)),
             encode(row),
+            fixed=BOUNDED in m["requires"],
+            confirm=CONFIRM in m["requires"],
         )
     return result
 
@@ -364,10 +394,13 @@ class Library:
             from ..abi.explore import negotiate
 
             for key, module in options.items():
-                if CASH in module.sizing:
+                if module.fixed or CASH in module.sizing:
                     window = negotiate(material, strategies, grants, module, target, *extra)
-                    if window and window.inventory:
+                    if module.fixed and window:
+                        options[key] = replace(module, bounded=window)
+                    elif window and window.inventory:
                         options[key] = replace(module, exploration=window)
+        options = {k: v for k, v in options.items() if not v.fixed or v.bounded}
         with closing(sqlite3.connect(self.path)) as db, db:
             db.execute("BEGIN IMMEDIATE")
             for module in options.values():
@@ -432,8 +465,32 @@ class Library:
 def valid_choice(row):
     return (
         type(row) is dict
-        and set(row) - {"explore"} == {"protocol", "engine", "module", "policy", "budget", "grant"}
-        and all(type(x) is str for k, x in row.items() if k != "explore")
+        and set(row) - {"explore", "bounded"}
+        == {"protocol", "engine", "module", "policy", "budget", "grant"}
+        and all(type(x) is str for k, x in row.items() if k not in ("explore", "bounded"))
+        and (
+            "bounded" not in row
+            or (
+                row["budget"] == DEFAULT
+                and row["engine"] == "directional.v1"
+                and type(row["bounded"]) is dict
+                and set(row["bounded"]) - {"maxSeats", "grossBps"}
+                == {"pin", "deficitBps", "targetBps"}
+                and type(row["bounded"]["pin"]) is str
+                and re.fullmatch(PIN, row["bounded"]["pin"])
+                and type(row["bounded"]["deficitBps"]) is int
+                and 0 <= row["bounded"]["deficitBps"] <= 10000
+                and type(row["bounded"]["targetBps"]) is int
+                and 1 <= row["bounded"]["targetBps"] <= 400
+                and (
+                    not {"maxSeats", "grossBps"}.intersection(row["bounded"])
+                    or type(row["bounded"].get("maxSeats")) is int
+                    and 2 <= row["bounded"]["maxSeats"] <= 5
+                    and type(row["bounded"].get("grossBps")) is int
+                    and row["bounded"]["targetBps"] <= row["bounded"]["grossBps"] <= 10000
+                )
+            )
+        )
         and ("explore" not in row or row["budget"] == CASH and _offer(row["explore"]))
         and row["protocol"] == PROTOCOL
         and row["engine"] in ENGINES
