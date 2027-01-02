@@ -67,6 +67,7 @@
             "enum": [
               "intent.groups.v1",
               "journal.cumulative.v1",
+              "net.deficit.v1",
               "risk.isolated.v1"
             ]
           }
