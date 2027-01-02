@@ -129,6 +129,16 @@ extension ModelDisplayTests {
     XCTAssertTrue(plan.valid)
     XCTAssertTrue(plan.budget.contains("8.00%"))
     XCTAssertTrue(choice.bounded!.summary.contains("16.00%"))
+    XCTAssertTrue(choice.bounded!.summary.contains("1 倍逐仓"))
+    choice.bounded?.existingIsolatedLeverage = [1, 2, 3]
+    XCTAssertTrue(choice.valid)
+    XCTAssertTrue(choice.bounded!.summary.contains("1、2、3 倍逐仓"))
+    XCTAssertEqual(try JSONDecoder().decode(ModuleChoice.self, from: JSONEncoder().encode(choice)), choice)
+    for levels in [[], [1, 1], [3, 1], [0], [4]] {
+      choice.bounded?.existingIsolatedLeverage = levels
+      XCTAssertFalse(choice.valid)
+    }
+    choice.bounded?.existingIsolatedLeverage = nil
     choice.budget = DemoSessionStatus.cashContract
     XCTAssertFalse(choice.valid)
   }

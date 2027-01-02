@@ -10,7 +10,7 @@ from autosali.okx.reviews import quarantined
 from autosali.strategies.contract import encode
 from autosali.strategies.explore_review import Review
 from autosali.strategies.inventory import InventoryRule
-from autosali.strategies.modules import CASH, DEFAULT, SCOPE, resolve
+from autosali.strategies.modules import CASH, DEFAULT, SCOPE, resolve, valid_levels
 from autosali.updates.payload import decode, fields, require, sha, trusted
 
 SCHEMA = "okx-demo.explore.v1"
@@ -35,6 +35,7 @@ class Window:
     review: Review | None = None
     until: int = 0
     inventory: InventoryRule | None = None
+    levels: tuple[int, ...] = (1,)
 
 
 def bind(material, registry, grants, target, choice, *, confirmation, model, strategy, revoked):
@@ -85,6 +86,11 @@ def bind(material, registry, grants, target, choice, *, confirmation, model, str
             "maxGrossBps",
             "maxDeficitBps",
             "maxAdds",
+            *(
+                ["existingIsolatedLeverage"]
+                if role == "strategy" and module.fixed and "existingIsolatedLeverage" in item
+                else []
+            ),
             *(["inventory"] if "inventory" in item else []),
             *(["review"] if role == "strategy" and "review" in item else []),
         )
@@ -120,6 +126,8 @@ def bind(material, registry, grants, target, choice, *, confirmation, model, str
         return min(c[key] for c in caps)
 
     model_adds, strategy_adds = (item["maxAdds"] for item in caps)
+    levels = caps[1].get("existingIsolatedLeverage", [1])
+    require(valid_levels(levels), ERROR)
     if module.fixed:
         require(
             model_adds == strategy_adds == 0
@@ -153,6 +161,7 @@ def bind(material, registry, grants, target, choice, *, confirmation, model, str
         Review.parse(caps[1]["review"]) if "review" in caps[1] else None,
         min(limit("until"), module.until, material.binding.until),
         inventory,
+        tuple(levels),
     )
 
 

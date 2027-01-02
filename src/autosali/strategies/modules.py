@@ -257,6 +257,11 @@ class Module:
                 {
                     "bounded": {
                         "pin": self.bounded.pin,
+                        **(
+                            {"existingIsolatedLeverage": list(self.bounded.levels)}
+                            if self.bounded.levels != (1,)
+                            else {}
+                        ),
                         "deficitBps": self.bounded.loss_bps,
                         "targetBps": self.rule.targetBps,
                         **(
@@ -462,6 +467,16 @@ class Library:
         return module
 
 
+def valid_levels(levels):
+    """仅识别签名明示的既有逐仓档位，拒绝布尔值、重复和未知档位。"""
+    return (
+        type(levels) is list
+        and 1 <= len(levels) <= 3
+        and all(type(v) is int and 1 <= v <= 3 for v in levels)
+        and levels == sorted(set(levels))
+    )
+
+
 def valid_choice(row):
     return (
         type(row) is dict
@@ -474,8 +489,12 @@ def valid_choice(row):
                 row["budget"] == DEFAULT
                 and row["engine"] == "directional.v1"
                 and type(row["bounded"]) is dict
-                and set(row["bounded"]) - {"maxSeats", "grossBps"}
+                and set(row["bounded"]) - {"maxSeats", "grossBps", "existingIsolatedLeverage"}
                 == {"pin", "deficitBps", "targetBps"}
+                and (
+                    "existingIsolatedLeverage" not in row["bounded"]
+                    or valid_levels(row["bounded"]["existingIsolatedLeverage"])
+                )
                 and type(row["bounded"]["pin"]) is str
                 and re.fullmatch(PIN, row["bounded"]["pin"])
                 and type(row["bounded"]["deficitBps"]) is int

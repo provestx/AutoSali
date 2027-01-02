@@ -443,7 +443,8 @@ class Directional(Orders):
         elif str(exc) == EXPIRED:
             reason = "已过报价或签发窗口"
         elif stage == "逐仓杠杆":
-            reason = "签名要求 1 倍逐仓"
+            allowed = getattr(getattr(self.run, "bounded", None), "levels", (1,))
+            reason = "签名要求 " + "、".join(map(str, allowed)) + " 倍逐仓"
         elif stage == "意图授权":
             reason = "开仓动作或签名摘要不符"
         elif stage == "净收益复核":
@@ -567,7 +568,7 @@ class Directional(Orders):
             )
             if bounded:
                 self.run.api._entry_stage = "逐仓杠杆"
-                require(order.leverage == 1, UNSAFE)
+                require(type(order.leverage) is int and order.leverage in bounded.levels, UNSAFE)
                 self.run.api._entry_stage = "意图授权"
                 require(d.intent.action == "enter" and d.intent.strategy == w.pin, UNSAFE)
             self.run.api._entry_stage = "净收益复核"
