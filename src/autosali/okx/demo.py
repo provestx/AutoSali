@@ -1916,6 +1916,7 @@ class DemoAPI:
             slots=limit,
             sizing=self.sizing,
             bounded=bool(pair and getattr(self._fifteen, "bounded", None)),
+            allowed_levels=self._fifteen.bounded.levels if pair and getattr(self._fifteen,"bounded",None) else (1,),
             settled=settled,
             target_bps=self._entry_cap(symbol, account, book, other) if self._fifteen else None,
             **(

@@ -22,12 +22,16 @@ public struct ExplorationOffer: Codable, Equatable, Sendable {
 public struct BoundedOffer: Codable, Sendable, Equatable {
   public let pin: String
   public let deficitBps, targetBps: Int
+  public var existingIsolatedLeverage: [Int]? = nil
   public var maxSeats: Int? = nil
   public var grossBps: Int? = nil
   public var limit: Int { maxSeats ?? 1 }
   var valid: Bool {
     guard validHex(pin, count: 64), (0...10000).contains(deficitBps), (1...400).contains(targetBps)
     else { return false }
+    if let levels = existingIsolatedLeverage {
+      guard !levels.isEmpty, levels == Set(levels).sorted(), levels.allSatisfy({ (1...3).contains($0) }) else { return false }
+    }
     if let maxSeats, let grossBps {
       return (2...5).contains(maxSeats) && (targetBps...10000).contains(grossBps)
     }
@@ -38,7 +42,8 @@ public struct BoundedOffer: Codable, Sendable, Equatable {
     let cap = String(format: "%.2f", Double(targetBps) / 100)
     let total = min(grossBps ?? targetBps, min(seats, limit) * targetBps)
     let gross = String(format: "%.2f", Double(total) / 100)
-    return "仅限模拟盘，1 倍逐仓。每币最多占权益的 \(cap)%，合计最多 \(gross)%。有合格信号即可逐币开仓，不必用满 \(seats) 席。扣费后预计收益最低可至负 \(deficitBps) 个基点，实际亏损可能更大。每 15 分钟复评，不加仓。"
+    let levels = (existingIsolatedLeverage ?? [1]).map { String($0) }.joined(separator: "、")
+    return "仅限模拟盘，沿用已有的 \(levels) 倍逐仓，不调整杠杆。每币名义金额最多占权益的 \(cap)%，合计最多 \(gross)%。有合格信号即可逐币开仓，不必用满 \(seats) 席。扣费后预计收益最低可至负 \(deficitBps) 个基点，实际亏损可能更大。每 15 分钟复评，不加仓。"
   }
 }
 

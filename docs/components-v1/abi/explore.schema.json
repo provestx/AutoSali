@@ -144,6 +144,36 @@
           "maximum": 100
         }
       }
+    },
+    "existingIsolatedLeverage": {
+      "enum": [
+        [
+          1
+        ],
+        [
+          2
+        ],
+        [
+          3
+        ],
+        [
+          1,
+          2
+        ],
+        [
+          1,
+          3
+        ],
+        [
+          2,
+          3
+        ],
+        [
+          1,
+          2,
+          3
+        ]
+      ]
     }
   },
   "if": {
@@ -220,6 +250,39 @@
         "issuer": {
           "const": "strategy"
         }
+      }
+    },
+    "existingIsolatedLeverage": {
+      "properties": {
+        "issuer": {
+          "const": "strategy"
+        },
+        "maxAdds": {
+          "const": 0
+        },
+        "operations": {
+          "enum": [
+            [
+              "explore.open",
+              "review.continuous",
+              "size.fixed"
+            ],
+            [
+              "confirm.1800",
+              "explore.open",
+              "review.continuous",
+              "size.fixed"
+            ]
+          ]
+        }
+      },
+      "required": [
+        "review"
+      ],
+      "not": {
+        "required": [
+          "inventory"
+        ]
       }
     }
   }

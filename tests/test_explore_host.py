@@ -38,7 +38,7 @@ def host(venues, clock, tmp_path, monkeypatch, pg_db, request):
     import test_explore
 
     param = getattr(request, "param", None)
-    confirm = param == "confirm"
+    confirm = param in ("confirm", "levels")
     fixed = confirm or param == "fixed" or isinstance(param, tuple)
     seats, maximum, gross = param if isinstance(param, tuple) else (1, 1, 400)
     if confirm:
@@ -75,6 +75,8 @@ def host(venues, clock, tmp_path, monkeypatch, pg_db, request):
             item.update(operations=CONFIRMED if confirm else FIXED, maxAdds=0, maxGrossBps=gross)
             if role == "strategy":
                 item["parent"] = args["choice"]["module"]
+                if param == "levels":
+                    item["existingIsolatedLeverage"] = [1, 2, 3]
         if role == "strategy":
             item["review"] = dict(PROFILE, perSymbolBps=80) if confirm else PROFILE
         return {"entries": [item], "revoked": [], "revision": 1}
@@ -711,3 +713,65 @@ def test_legacy_does_not_confirm(host, venues, monkeypatch):
     monkeypatch.setattr(group_host, "_group", conflict)
     assert not host.tick(0)
     assert not venues.posts
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize("host", ["levels", "confirm"], indirect=True)
+@pytest.mark.parametrize("lever", ["1", "2", "3", "4", "1.5"])
+@pytest.mark.parametrize("side", [1, -1])
+def test_existing_isolated_levels(host, venues, lever, side):
+    offer = host.choice["bounded"]
+    enabled = "existingIsolatedLeverage" in offer
+    old = venues.transport.handler
+
+    def handle(req):
+        assert not req.url.path.endswith("set-leverage")
+        if req.url.path.endswith("/account/leverage-info"):
+            return response(
+                [
+                    dict(
+                        instId=req.url.params["instId"],
+                        mgnMode="isolated",
+                        posSide="net",
+                        lever=lever,
+                    )
+                ]
+            )
+        return old(req)
+
+    venues.transport.handler = handle
+    book = host.tick(0, side)
+    if lever == "1" or (enabled and lever in ("2", "3")):
+        assert len(book) == len(venues.protection) == len(venues.posts) == 4, host.run.orders.screen
+        assert all(leg["leverage"] == int(lever) for leg in book.values())
+        amounts = [D(r["sz"]) * max(D(100), D(r["px"])) for _, r in venues.posts]
+        assert max(amounts) <= host.account().balance.equity * D(".008")
+        assert sum(amounts) <= host.account().balance.equity * D(".04")
+        assert all(D(r["sz"]) == (D(".7") if side > 0 else D(".8")) for _, r in venues.posts), (
+            amounts
+        )
+    else:
+        assert not venues.posts and not book
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize("host", ["levels"], indirect=True)
+def test_levels_confirmation_frozen(host):
+    from autosali.settings import Rejected
+
+    assert host.choice["bounded"]["existingIsolatedLeverage"] == [1, 2, 3]
+    for levels in ([1, 2], [True, 2, 3], [1, 2, 4], [], [3, 1], [1, 1], None):
+        altered = host.choice["bounded"].copy()
+        if levels is None:
+            del altered["existingIsolatedLeverage"]
+        else:
+            altered["existingIsolatedLeverage"] = levels
+        with pytest.raises(Rejected):
+            host.lib.load(host.mat, t, host.choice | {"bounded": altered})
+
+
+def test_level_format():
+    for levels in ([1, 2, 3], [1], [2], [3], [1, 3]):
+        assert m.valid_levels(levels)
+    for levels in ([True], [1.0], [2, 1], [], [0], [4], [1, 2, 2], "3"):
+        assert not m.valid_levels(levels)

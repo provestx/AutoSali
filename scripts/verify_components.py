@@ -108,7 +108,7 @@ def checked_catalog(kind, root, digest):
                 from autosali.strategies.contract import encode
                 from autosali.strategies.explore_review import Review
                 from autosali.strategies.inventory import InventoryRule
-                from autosali.strategies.modules import BOUNDED, CONFIRM, _index
+                from autosali.strategies.modules import BOUNDED, CONFIRM, _index, valid_levels
                 from autosali.updates.payload import fields
 
                 raw = file_bytes(root / "explore.json", 524288)
@@ -136,6 +136,11 @@ def checked_catalog(kind, root, digest):
                         "maxDeficitBps",
                         "maxAdds",
                         "review",
+                        *(
+                            ["existingIsolatedLeverage"]
+                            if fixed and "existingIsolatedLeverage" in item
+                            else []
+                        ),
                         *([] if fixed else ["inventory"]),
                     )
                     require(
@@ -157,7 +162,8 @@ def checked_catalog(kind, root, digest):
                     )
                     if fixed:
                         require(
-                            item["maxAdds"] == 0
+                            valid_levels(item.get("existingIsolatedLeverage", [1]))
+                            and item["maxAdds"] == 0
                             and item["operations"]
                             == (CONFIRMED if CONFIRM in parent["module"]["requires"] else FIXED)
                             and parent["policy"]["targetBps"]
