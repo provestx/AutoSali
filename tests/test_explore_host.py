@@ -591,7 +591,20 @@ def test_remaining_cap_rechecked_from_latest_equity():
 @pytest.mark.postgres
 @pytest.mark.parametrize("host", ["confirm"], indirect=True)
 @pytest.mark.parametrize(
-    "case", ["long", "short", "native", "against", "low", "tail", "cost", "capacity", "tie"]
+    "case",
+    [
+        "long",
+        "short",
+        "native",
+        "against",
+        "low",
+        "tail",
+        "cost",
+        "capacity",
+        "tie",
+        "unlisted",
+        "rejected",
+    ],
 )
 def test_same_grid_confirmation(host, venues, case, monkeypatch):
     from autosali.abi import group_host
@@ -602,8 +615,10 @@ def test_same_grid_confirmation(host, venues, case, monkeypatch):
 
     def group(row, receipt, spec):
         # 在合成预测登记前调整输入，保持真实的整组核对和有效期。
-        if case != "native" or receipt.symbol != names[-1]:
+        if case not in ("native", "rejected") or receipt.symbol != names[-1]:
             row["prob15"] = 0.3 if side > 0 else 0.7
+        if case == "unlisted" and receipt.symbol == names[0]:
+            row.update(prob30=0.4)
         if case == "against":
             row.update(mean30=-5, direction30=-1)
         if case == "low":
@@ -618,11 +633,37 @@ def test_same_grid_confirmation(host, venues, case, monkeypatch):
             row.update(capacity_q10_usdt_0=1)
         return original(row, receipt, spec)
 
+    if case in ("unlisted", "rejected"):
+        old = venues.transport.handler
+
+        def send(req):
+            if case == "unlisted" and req.url.path.endswith("/account/instruments"):
+                return response([r for r in venues.products if r["instId"] == names[0]])
+            if (
+                case == "rejected"
+                and req.url.path.endswith("/account/leverage-info")
+                and req.url.params.get("instId") == names[-1]
+            ):
+                return response(
+                    [
+                        {
+                            "instId": names[-1],
+                            "mgnMode": "isolated",
+                            "posSide": "net",
+                            "lever": "2",
+                        }
+                    ]
+                )
+            return old(req)
+
+        venues.transport.handler = send
     monkeypatch.setattr(group_host, "_group", group)
     book = host.tick(0, side)
     if case in ("long", "short", "native"):
         assert len(book) == len(venues.posts) == len(venues.protection) == 1, host.run.orders.screen
         assert venues.posts[0][1]["side"] == ("buy" if side > 0 else "sell")
+        body = venues.posts[0][1]
+        assert D(body["sz"]) * max(D(body["px"]), 100) <= host.account().balance.equity * D(".008")
         if case == "native":
             assert set(book) == {names[-1]}
     else:
@@ -631,6 +672,7 @@ def test_same_grid_confirmation(host, venues, case, monkeypatch):
 
 def test_confirmation_same_clock_only():
     from autosali.settings import Rejected
+
     f = fixture(1, 5)[3]
     group = f.groups[0]
     first, confirm, *_ = group.require_current(target_ms=t, now_ms=t)
@@ -641,3 +683,31 @@ def test_confirmation_same_clock_only():
     for target, now in ((t, t + STEP), (t + STEP, t + STEP), (t, group.receipt.received_ms - 1)):
         with pytest.raises(Rejected):
             group.require_current(target_ms=target, now_ms=now)
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize("host", ["confirm"], indirect=True)
+@pytest.mark.parametrize("issuer", [0, 1])
+def test_same_grid_requires_both_signatures(host, issuer):
+    from autosali.abi.explore import FIXED
+
+    doc = host.docs[issuer]
+    doc["revision"] += 1
+    doc["entries"][0]["operations"] = FIXED
+    assert host.choice["module"] not in host.lib.check(host.mat, t)[0]
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize("host", [(5, 5, 2000)], indirect=True)
+def test_legacy_does_not_confirm(host, venues, monkeypatch):
+    from autosali.abi import group_host
+
+    original = group_host._group
+
+    def conflict(row, receipt, spec):
+        row.update(prob15=0.3)
+        return original(row, receipt, spec)
+
+    monkeypatch.setattr(group_host, "_group", conflict)
+    assert not host.tick(0)
+    assert not venues.posts

@@ -83,21 +83,7 @@ def evaluate(orders, account, book, market, extra, now, positions, counts):
             and net >= -w.loss_bps
             and (-p.q05 if long else p.q95) <= rule.tailBps
         ):
-            aux = orders.confirmation.get(name)
-            if (
-                aux is not None
-                and aux.symbol == name
-                and aux.target_ms == t
-                and aux.horizon_seconds == 1800
-                and aux.mean_bps * p.mean > 0
-                and (aux.probability * 10000 - 5000) * p.mean > 0
-                and (
-                    aux.probability * 10000 >= rule.longProbBps
-                    if long
-                    else aux.probability * 10000 <= rule.shortProbBps
-                )
-            ):
-                reserve[name] = net
+            reserve[name] = net
         if why:
             counts["合约·" + why] += 1
         if name not in positions and not why:
@@ -150,8 +136,14 @@ def evaluate(orders, account, book, market, extra, now, positions, counts):
         )
         r.decisions[name] = replace(d, intent=intent)
         counts["续持" if keep else "退出"] += 1
+    if getattr(w.module, "confirm", False):
+        counts["原生候选"] = len(candidates)
+        if candidates:
+            orders.native_target = t
+        counts["辅助确认入选"] = 0
     if (
         not candidates
+        and getattr(orders, "native_target", None) != t
         and reserve
         and len(positions) < run.seats
         and not any(
@@ -159,12 +151,38 @@ def evaluate(orders, account, book, market, extra, now, positions, counts):
         )
     ):
         # 每格最多一次辅助尝试；原生通过后复价或账户拒绝不触发替补。
-        name = min(reserve, key=lambda s: (-reserve[s], r.decisions[s].cost, s))
-        d = r.decisions[name]
-        target = rule.targetBps if d.prediction.mean > 0 else -rule.targetBps
-        r.decisions[name] = replace(
-            d, intent=replace(d.intent, action="enter", target_bps=target, reason="accepted")
-        )
-        counts["辅助确认入选"] += 1
+        forecast = orders.frozen_forecast
+        confirmed = {}
+        for group in forecast.groups:
+            name = group.receipt.symbol
+            if name not in reserve:
+                continue
+            p = r.decisions[name].prediction
+            try:
+                _, aux, *_ = group.require_current(
+                    target_ms=t, now_ms=now, uncertainty_ms=group.receipt.uncertainty_ms
+                )
+            except ValueError:
+                continue
+            vote = aux.probability * 10000
+            if (
+                aux.symbol == name == p.symbol
+                and aux.target_ms == p.target == t
+                and aux.input_sha256 == forecast.input_sha256
+                and aux.horizon_seconds == 1800
+                and aux.mean_bps * p.mean > 0
+                and (vote - 5000) * p.mean > 0
+                and (vote >= rule.longProbBps if p.mean > 0 else vote <= rule.shortProbBps)
+            ):
+                confirmed[name] = reserve[name]
+        counts["同格双确认"] = len(confirmed)
+        if confirmed:
+            name = min(confirmed, key=lambda s: (-confirmed[s], r.decisions[s].cost, s))
+            d = r.decisions[name]
+            target = rule.targetBps if d.prediction.mean > 0 else -rule.targetBps
+            r.decisions[name] = replace(
+                d, intent=replace(d.intent, action="enter", target_bps=target, reason="accepted")
+            )
+            counts["辅助确认入选"] = 1
     counts["可新增"] = len(r.ranked())
     return r
