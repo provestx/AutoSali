@@ -230,7 +230,45 @@ def _inspect(install_operators, expected_commit=None, expected_manifest=None, *,
         raise Rejected("配对原件或本机算子不可用，原会话与选择未变") from None
 
 
+def local_display(version):
+    """只读取本机展示信息。没有签名提交，不能用作安装或会话授权。"""
+    root = directory().parent.parent / "PairModels"
+    missing = "没有可用的已安装版本"
+    require(root.is_dir() and not root.is_symlink() and directory().is_dir(), missing)
+    _private(directory())
+    require(all((directory() / name).is_file() for name in demo_flow.OPERATORS), missing)
+    rows = []
+    for folder in root.iterdir():
+        if len(folder.name) != 64:
+            continue
+        try:
+            _private(folder)
+            raw = read(folder / "manifest.json", _LIMIT)
+            trusted(raw, folder.name)
+            data = decode(raw)
+            name = data["version"]
+            if version and version != name:
+                continue
+            strategy = decode(read(folder / "strategy.json", _LIMIT))
+            label = strategy["id"] + " " + strategy["version"]
+            rows.append((semver(name), name, label, folder.name))
+        except (Rejected, OSError, ValueError, TypeError, KeyError, RecursionError):
+            continue
+    require(rows, missing)
+    rank, name, label, digest = max(rows)
+    require(sum(row[0] == rank for row in rows) == 1, missing)
+    return {
+        "version": name,
+        "strategy": label,
+        "manifest": digest,
+        "operators": True,
+        "commit": "",
+    }
+
+
 def check(lookup=None):
+    if lookup and lookup[0] == "local":
+        return local_display(lookup[1])
     return _inspect(False, lookup=lookup)
 
 

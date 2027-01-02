@@ -295,3 +295,36 @@ def test_installed_lookup_is_signed_and_rollback_is_read_only(repo, tmp_path, mo
     repo.release("0.2.4", history=old.ref, revoked=[old.digest])
     with pytest.raises(Rejected):
         flow_install._installed_origin("before", "0.2.3")
+
+
+def test_local_display_never_contacts_source_or_authorizes_install(tmp_path, monkeypatch):
+    from autosali.abi import flow_install
+    from autosali.control import flow_check
+
+    operators = tmp_path / "Operators" / "x"
+    operators.mkdir(parents=True, mode=0o700)
+    for name in flow_install.demo_flow.OPERATORS:
+        (operators / name).touch()
+    monkeypatch.setattr(flow_install, "directory", lambda: operators)
+    monkeypatch.setattr(flow, "source", lambda *args: pytest.fail("页面恢复不得联网"))
+    for version in ("0.2.2", "0.2.10"):
+        raw = encode({"version": version})
+        folder = tmp_path / "PairModels" / sha(raw)
+        folder.mkdir(parents=True, mode=0o700)
+        (folder / "manifest.json").write_bytes(raw)
+        (folder / "strategy.json").write_bytes(encode({"id": "demo", "version": "1.0.0"}))
+
+    assert flow_check.valid_lookup("local", "")
+    assert not flow_check.valid_lookup("local", "../escape")
+    assert flow_install.check(("local", ""))["version"] == "0.2.10"
+    row = flow_install.check(("local", "0.2.2"))
+    assert row["version"] == "0.2.2" and row["commit"] == ""
+    reply = encode({"flow": row})
+    assert flow_check.parse(reply, local=True)["flow"] == row
+    with pytest.raises(flow_check.Failure):
+        flow_check.parse(reply)
+    with pytest.raises(Rejected):
+        flow_install.check(("local", "0.2.3"))
+    (tmp_path / "PairModels" / row["manifest"] / "manifest.json").write_bytes(b"{}")
+    with pytest.raises(Rejected):
+        flow_install.check(("local", "0.2.2"))

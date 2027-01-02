@@ -176,7 +176,9 @@ def test_strategy_center_and_brand_are_accessible_before_configuration(source):
     assert "guard !modelBusy" in updates and "else if !desk.loadingInstalled" in page
     assert "desk.loadInstalledIfNeeded()" in updates
     assert "flow == nil, candidate == nil, flowProgress == nil" in updates
-    assert "saved.map { .selected($0) } ?? .installed" in updates
+    assert '.local(saved ?? "")' in restore and ".selected(" not in restore
+    assert "mode != .pair && mode != .monitor" in page
+    assert "result.manifest == flow?.manifest" in updates
     assert 'Button("检查更新") { desk.requestFlow(latest: true) }' in updates
     for control in ("install", "confirm"):
         assert f'accessibilityIdentifier("model.flow.{control}")' in updates

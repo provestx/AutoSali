@@ -1,11 +1,11 @@
 import Foundation
 
-/// 只报告签名原件、配套策略和本机算子。没有选择、启动或交易能力。
+/// 本机展示项没有提交号。安装和切换使用签名来源的结果。
 public struct FlowCheck: Decodable, Sendable, Equatable {
   public var name: String { "ProvMO " + version }
 
   public enum Lookup: Sendable {
-    case installed, selected(String), before(String)
+    case local(String), installed, selected(String), before(String)
   }
   private struct Read: Encodable {
     let op = "checkFlow"
@@ -60,6 +60,7 @@ public struct FlowCheck: Decodable, Sendable, Equatable {
       } else if let lookup {
         let read: Read
         switch lookup {
+        case .local(let version): read = Read(lookup: "local", version: version)
         case .installed: read = Read(lookup: "installed", version: "")
         case .selected(let version): read = Read(lookup: "selected", version: version)
         case .before(let version): read = Read(lookup: "before", version: version)
@@ -79,9 +80,11 @@ public struct FlowCheck: Decodable, Sendable, Equatable {
       func valid(_ text: String, _ pattern: String) -> Bool {
         text.range(of: #"\A"# + pattern + #"\z"#, options: .regularExpression) != nil
       }
+      let local: Bool
+      if case .local = lookup, item == nil { local = true } else { local = false }
       guard let flow = reply.flow, reply.kind == nil, reply.message == nil,
         valid(flow.version, version), valid(flow.strategy, "[a-z][a-z0-9-]{0,39} " + version),
-        valid(flow.commit, "[0-9a-f]{40}"), valid(flow.manifest, "[0-9a-f]{64}")
+        (local ? flow.commit.isEmpty : valid(flow.commit, "[0-9a-f]{40}")), valid(flow.manifest, "[0-9a-f]{64}")
       else { throw ClientError.mismatch }
       if let item {
         guard flow.operators, flow.commit == item.commit, flow.manifest == item.manifest,
@@ -91,6 +94,8 @@ public struct FlowCheck: Decodable, Sendable, Equatable {
       if let lookup {
         guard flow.operators else { throw ClientError.mismatch }
         switch lookup {
+        case .local(let value):
+          guard value.isEmpty || flow.version == value else { throw ClientError.mismatch }
         case .selected(let value): guard flow.version == value else { throw ClientError.mismatch }
         case .before(let value):
           guard flow.version.compare(value, options: .numeric) == .orderedAscending else {

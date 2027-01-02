@@ -110,7 +110,7 @@
       }
       .fixedSize(horizontal: false, vertical: true)
       .onChange(of: status?.resident?.digest) { _, value in
-        if value != desk.info?.deployment?.installed?.digest { desk.refresh() }
+        if sessionMode == .fifteen, value != desk.info?.deployment?.installed?.digest { desk.refresh() }
       }
       .onChange(of: model.connected && !model.replacedWindow && !hasSession, initial: true) { _, ready in
         if ready { desk.loadInstalledIfNeeded() }
@@ -122,9 +122,9 @@
         model.demo.deployment = package
       }
       .onChange(of: strategyPanel.expanded) { _, _ in scrollToTop() }
-      .onAppear {
-        // 回到会话页时须重新核实本机模型，不沿用上次检查成功的副本。
-        if !desk.busy {
+      .onChange(of: sessionMode, initial: true) { _, mode in
+        // 仅恢复旧会话时需要旧版部署信息。
+        if mode != .pair && mode != .monitor && !desk.busy {
           desk.info = nil
           desk.refresh()
         }
@@ -516,7 +516,7 @@
       if action == .monitor { return "启动后记录专户变化。不提交委托。" }
       if model.demo.mode == .pair {
         guard let pair = model.demo.selectedPair else {
-          if desk.loadingInstalled { return "已安装的模型会自动载入。" }
+          if desk.loadingInstalled { return "每 15 分钟评估一次。" }
           return desk.flow == nil ? "请前往 ProvMO 查看安装状态。" : "请查看下方策略状态。"
         }
         return "已选" + pair.sessionLabel + "。确认启动后才会提交模拟委托。"
