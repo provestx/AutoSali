@@ -203,6 +203,9 @@ class PairRun:
         if self.closed.is_set():
             return
         book = session._state.get("book", {})
+        if self.bounded and (self.api._unknown or session._review or session._recovery):
+            self.market.suspend_journal()
+            return
         if self.orders.plan or any(l.get("pending") for l in book.values()):
             return
         try:

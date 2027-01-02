@@ -4132,6 +4132,9 @@ class DemoSession:
             self._journal.session_id,
         )
         close.update(threeExit=True, exitAt=holding["exitAt"])
+        if getattr(self._fifteen, "bounded", None):
+            # 风险减仓可能发生在 poll 刚提交原账本之后。下一次签发必须等终态对账。
+            self._fifteen.market.suspend_journal()
         self._submit(
             close,
             {

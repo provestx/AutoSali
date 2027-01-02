@@ -151,6 +151,7 @@ def host(venues, clock, tmp_path, monkeypatch, pg_db, request):
         api.verify()
         feed = NS(
             materials=mat,
+            suspend_journal=lambda: None,
             close=lambda: None,
             clock=lambda: (clock[0], 0),
             take_group=lambda f: f.target_ms - 1000,
@@ -977,4 +978,84 @@ def test_bounded_isolated_review(host, venues, clock, fault):
         assert venues.posts[-1][1]["instId"] == bad and not venues.posts[-1][1]["reduceOnly"]
         return
     assert set(session._state["book"]) == set(names[1:])
+    assert len(venues.posts) == 5
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize("host", ["levels"], indirect=True)
+@pytest.mark.parametrize("handoff", ["settled", "pending", "late", "unknown"])
+def test_bounded_journal_handoff(host, venues, clock, handoff, monkeypatch):
+    """用实际行情库存交接和宿主轮询，模拟签发前单币减仓、到账与超时。"""
+    from threading import Lock
+
+    from autosali.demo_session import exploration
+    from autosali.flow_market import FlowMarket
+    from autosali.settings import Rejected
+
+    run, session = host.run, host.session
+    book = host.tick(0)
+    names = sorted(book)
+    assert len(names) == 4
+    bad = names[0]
+    target = run.bounded.target + STEP
+    clock[0] = target - 10000
+    session._view["pairManifest"] = host.mat.digest
+    session._state["bookContract"] = exploration.CONTRACT
+    session._proofs = {}
+    session._receipt_faults = {}
+    session._read_account = host.account
+    session._account = lambda account: None
+    session.snapshot = lambda: None
+    feed = run.market
+    market = FlowMarket.__new__(FlowMarket)
+    market._lock, market._stop, market._journal_ready = Lock(), Event(), Event()
+    market._thread = object()
+    market._feed = feed
+    market._price = (0, {}, None)
+    market._last_round = None
+    market._status = {"mature": 96, "pool": 4, "ready": 4, "reason": "fixture"}
+    feed.step = market.step
+    feed.published = None
+    feed.suspend_journal = market.suspend_journal
+    run.poll(session)
+    assert market._journal[0] == journal(book)
+    session._save(leg=bad, reserve=book[bad]["reserve"] | {"normal": "55"})
+    session._portfolio_tick()
+    assert session._state["book"][bad]["pending"]["state"] == "accepted"
+    assert market._journal is None
+    clock[0] = target - 5000
+
+    def settle_during_wait(timeout):
+        assert 0 < timeout < 5
+        if handoff == "pending":
+            return False
+        clock[0] = target - 4500
+        if handoff == "unknown":
+            host.settle()
+            assert len(session._state["book"]) == 3
+            run.api._unknown = True
+            run.poll(session)
+            assert market._journal is None and not market._journal_ready.is_set()
+            return False
+        session._portfolio_tick()
+        assert market._journal_ready.is_set()
+        assert len(session._state["book"]) == 3
+        if handoff == "late":
+            clock[0] = target
+        return True
+
+    monkeypatch.setattr(market._journal_ready, "wait", settle_during_wait)
+    if handoff != "settled":
+        with pytest.raises(Rejected):
+            market._issue_journal(target)
+        assert len(venues.posts) == 5
+        return
+    prior = market._issue_journal(target)
+    assert prior == journal(session._state["book"]) and prior != journal(book)
+    feed.funding_window_ms = (target, target + STEP)
+    feed.published = fixture(1, 5, t=target, names=tuple(names[1:]), prior=prior)[3]
+    market._price = (target, feed.additional_bps, feed.published)
+    clock[0] = target
+    session._portfolio_tick()
+    assert all(session._state["book"][s]["holding"]["exitAt"] == target + STEP for s in names[1:])
     assert len(venues.posts) == 5
