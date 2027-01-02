@@ -126,3 +126,49 @@ def test_observation_example_is_verifiable_and_blocked_from_publication(tmp_path
     body = tmp_path / "commit.txt"
     body.write_text(out)
     cli("model", path, digest, "--initial", "--message-file", body, expected="E_EXAMPLE")
+
+
+def test_bounded_strategy_catalog(tmp_path):
+    from test_demo_modules import entry
+    from test_explore_transport import PROFILE
+
+    from autosali.abi.explore import FIXED
+    from autosali.strategies import modules as m
+    from autosali.strategies.contract import encode
+
+    row = entry("bounded-test")
+    row["policy"].update(maxPositions=1, floorBps=0)
+    row["module"].update(
+        policySha256=sha(encode(row["policy"])),
+        requires=sorted(m.FEATURES | {m.BOUNDED}),
+        sizing=[m.DEFAULT],
+    )
+    path = tmp_path / "new"
+    digest, _ = fixture(path, "strategy", [row["policy"]])
+    base = dict(scope="okx-demo", entries=[row], revoked=[], revision=1)
+    (path / "modules.json").write_bytes(encode(dict(base, schema="strategy.registry.v1")))
+    grant = dict(
+        schema="okx-demo.explore.v1",
+        scope="okx-demo",
+        issuer="strategy",
+        parent=sha(encode(row["module"])),
+        first=1,
+        until=2,
+        operations=FIXED,
+        maxGrossBps=400,
+        maxDeficitBps=60,
+        maxAdds=0,
+        review=dict(PROFILE, perSymbolBps=400),
+    )
+    for change in (
+        {},
+        {"maxAdds": 1},
+        {"inventory": {}},
+        {"operations": ["explore.open", "size.elastic"]},
+        {"maxGrossBps": 399},
+        {"review": dict(PROFILE, perSymbolBps=399)},
+        {"parent": "a" * 64},
+    ):
+        doc = dict(base, schema="explore.registry.v1", entries=[grant | change])
+        (path / "explore.json").write_bytes(encode(doc))
+        cli("strategy", path, digest, "--initial", expected="E_MODULE" if change else "OK")
