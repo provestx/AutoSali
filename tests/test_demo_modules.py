@@ -226,7 +226,7 @@ def test_scope_digest_and_budget():
         m.resolve(mat, s, g, t)
 
 
-def fixture(side, edge, *, t=t, names=names, prior=None, capacity=None):
+def fixture(side, edge, *, t=t, names=names, prior=None, capacity=None, raw=False):
     from autosali.abi import flow_runtime
     from autosali.abi.forecast_group import HORIZONS, ForecastReceipt, ForecastSpec
     from autosali.abi.group_host import _group
@@ -304,6 +304,8 @@ def fixture(side, edge, *, t=t, names=names, prior=None, capacity=None):
                 "c31_usdt": 5000,
             }
         )
+    if raw:
+        return rows, marks
     j = prior if prior is not None else Journal()
     aux, digest = supplement(
         selection=selection,

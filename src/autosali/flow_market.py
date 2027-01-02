@@ -221,6 +221,7 @@ class FlowMarket:
         with self._lock:
             self._journal = None
             self._journal_ready.clear()
+            self._bounded_handoff = True
 
     def _issue_journal(self, target):
         # 仅行情线程等待。给后续风险检查和登记预留时间，不推迟目标格。
@@ -238,10 +239,35 @@ class FlowMarket:
         with self._lock:
             require(self._journal is not None, "等待库存复核，已保留观察")
             journal, last = self._journal
+            self._bounded_handoff = False
         require(
             time.monotonic() - last < 60 and not self._stop.is_set(), "等待库存复核，已保留观察"
         )
         return journal
+
+    def _before_evaluation(self, sampled):
+        # 只在常规独立仓减仓后启用。历史回执读取期间可能已经完成结算。
+        with self._lock:
+            if not self._bounded_handoff:
+                return sampled
+            require(
+                self._journal is not None and not self._stop.is_set(), "等待库存复核，已保留观察"
+            )
+            latest, last = self._journal
+        require(
+            time.monotonic() - last < 60
+            and (
+                latest == sampled
+                or (
+                    latest.positions
+                    and not latest.pending
+                    and not latest.residual
+                    and set(latest.positions) < set(sampled.positions)
+                )
+            ),
+            "签发前库存发生变化",
+        )
+        return latest
 
     def step(self, journal):
         require(type(journal) is Journal and not self._stop.is_set(), "行情已停止或库存无效")
@@ -707,8 +733,11 @@ class FlowMarket:
             )
             return
         require(extra, "本格缺少可核定的资金费上界")
+        self._publish(t, data, proof, state, state_pin, expected, pin, historical, extra)
+
+    def _publish(self, t, data, proof, state, state_pin, expected, pin, historical, extra):
         journal = self._issue_journal(t)
-        pair.issue(
+        self._pair.issue(
             journal,
             data,
             **proof,
@@ -717,8 +746,9 @@ class FlowMarket:
             expected=expected,
             recorded_pin=pin,
             history=historical,
+            check_journal=self._before_evaluation,
         )
-        self._price = (t, extra, pair.published)
+        self._price = (t, extra, self._pair.published)
         self._show(status="issued", issueTarget=t, reason="已检查预测和风险，正在核对持仓")
 
     def _loop(self):

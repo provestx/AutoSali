@@ -268,7 +268,7 @@ class Directional(Orders):
         else:
             equity = self._inventory(account, book, prior, market, now).equity
         if self._last != f.target_ms:
-            require(f.target_ms > self._last, INVALID)
+            require(f.target_ms > self._last and f.journal_pin == sha(prior.checkpoint()), INVALID)
             committed = run.market.take_group(f)
             self.cap, self.pool = inputs(run.market.materials, run.module, f, prior, now, committed)
             require(
