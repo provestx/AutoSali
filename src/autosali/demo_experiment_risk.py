@@ -13,7 +13,7 @@ from .okx.products import catalog, intersection
 from .okx.reviews import quarantined
 from .okx.wire import Endpoint, Rejected, number, objects, single, timestamp
 from .risk.portfolio import DEMO_ENTRY_FEE, DEMO_EXIT_COST, Exposure, StudyLimits, Terms, allocate
-from .risk.sizing import floor_lot, per_contract, risk_units
+from .risk.sizing import affordable_lots, floor_lot, per_contract, risk_units
 
 TARGETS = (0, 5, 10, 15, 20, 25)
 SIZE_REASONS = (
@@ -208,6 +208,12 @@ def _quote(reader, product, direction, *, daily=False, depths=None, ladder=None)
     return mark, edge, first, depth, (ask - bid) * 10000 / mark
 
 
+class LeverageMismatch(Rejected):
+    def __init__(self, actual):
+        super().__init__("逐仓杠杆不符合签名要求")
+        self.actual = actual
+
+
 class PriceDrift(Rejected):
     """交易所价格暂时偏离。此时尚未生成或批准任何委托。"""
 
@@ -228,6 +234,7 @@ def proposal(
     target_bps=None,
     exact_units=None,
     entry_limits=None,
+    bounded=False,
 ):
     if (
         type(target_percent) is not int
@@ -243,6 +250,8 @@ def proposal(
         raise Rejected(UNSAFE)
     direction = SIDES[side]
     product, leverage, mmr, fee, caps = _spec(reader, symbol, target_percent)
+    if bounded and leverage != 1:
+        raise LeverageMismatch(leverage)
     depths, ladder = {}, []
     mark, edge, quote, _, spread = _quote(
         reader, product, direction, daily=reference is None, depths=depths, ladder=ladder
@@ -313,7 +322,19 @@ def proposal(
             cash_limit, units_limit = entry_limits
             if not all(type(x) is Decimal and x.is_finite() and x > 0 for x in entry_limits):
                 raise Rejected(UNSAFE)
-            exposure_cap = min(exposure_cap, cash_limit / unit, units_limit)
+            lots = affordable_lots(cash_limit, unit, product.lot)
+            if target_bps is not None:
+                current = affordable_lots(funds.equity * target_bps / 10000, unit, product.lot)
+                exposure_cap = min(exposure_cap, current)
+            if sizing is not None and min(exposure_cap, lots, units_limit) < product.minimum:
+                sizing["entryShortfall"] = (
+                    "units"
+                    if units_limit < product.minimum
+                    else "cash"
+                    if lots < product.minimum
+                    else "budget"
+                )
+            exposure_cap = min(exposure_cap, lots, units_limit)
         # 两套风险预算与 allocate 使用同一公式；最终仍由 allocate 复核。
         risk = risk_units(
             funds.equity,
@@ -396,8 +417,8 @@ def proposal(
             entryImpactBps=format(abs(vwap - edge) * 10000 / mark, ".10f"),
             entryDriftBps=format((mark - reference) * 10000 / reference, ".10f"),
             entryFeeBps=format(fee * 10000, "f"),
-            entrySpreadBps=format(spread, ".10f"),
-            entrySlipBps=format(slip, ".10f"),
+            entrySpreadBps=format(spread, "f" if entry_limits else ".10f"),
+            entrySlipBps=format(slip, "f" if entry_limits else ".10f"),
         )
     order = Order(
         uuid4().hex,

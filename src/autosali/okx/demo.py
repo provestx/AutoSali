@@ -1795,7 +1795,7 @@ class DemoAPI:
             ):
                 raise Rejected("15 分钟行情、专户或持仓状态未核实")
             at = self._reader.server_ms()
-            from ..demo_experiment_risk import PriceDrift
+            from ..demo_experiment_risk import LeverageMismatch, PriceDrift
 
             self._entry_stage = "意图核验"
             direction = self._fifteen.preflight(forecast, at, book)
@@ -1803,6 +1803,12 @@ class DemoAPI:
                 priced = self._priced_entry(
                     account, forecast, book, symbol, direction, self._fifteen.seats, at
                 )
+            except LeverageMismatch as exc:
+                self._approved_entry = None
+                self._entry_stage = "逐仓杠杆"
+                error = DemoError("validation", str(exc))
+                error.actual_leverage = exc.actual
+                raise error from None
             except PriceDrift as exc:
                 self._approved_entry = None
                 error = DemoError("validation", str(exc))
@@ -1909,6 +1915,7 @@ class DemoAPI:
             target_percent=self._target_percent,
             slots=limit,
             sizing=self.sizing,
+            bounded=bool(pair and getattr(self._fifteen, "bounded", None)),
             settled=settled,
             target_bps=self._entry_cap(symbol, account, book, other) if self._fifteen else None,
             **(

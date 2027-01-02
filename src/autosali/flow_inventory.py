@@ -9,6 +9,7 @@ from .abi.contracts import Intent
 from .abi.runtime import Decision, Round, Snapshot
 from .demo_experiment_risk import _limit
 from .flow_orders import INVALID, UNSAFE, number
+from .risk.sizing import affordable_lots
 from .strategies.inventory import Opportunity, allocate
 from .updates.payload import require
 
@@ -89,7 +90,7 @@ def evaluate(orders, account, book, market, extra, now, positions, counts):
                 min(volume, entry_depth(q, p.mean)) * unit,
                 equity * w.review.perSymbolBps / 10000,
             )
-            capacity = capacity // (unit * q.lot) * (unit * q.lot)
+            capacity = affordable_lots(capacity, unit, q.lot) * unit
             require(0 <= total <= 10000)
         except (ValueError, ArithmeticError, KeyError, TypeError, IndexError):
             counts["合约·行情或费用不符"] += 1
@@ -187,7 +188,7 @@ def evaluate(orders, account, book, market, extra, now, positions, counts):
         amount = min(value, plan[s])
         unit = rows[s][2]
         lot = market[s].lot
-        orders.entry_limits[s] = (amount, amount // (unit * lot) * lot)
+        orders.entry_limits[s] = (amount, affordable_lots(amount, unit, lot))
         orders.cost[s] = (orders.cost[s][0], amount)
         orders.caps[s] = cap
         i = replace(

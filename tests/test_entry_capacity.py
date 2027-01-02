@@ -215,3 +215,102 @@ def test_entry_uses_own_side_but_exit_still_limits_size(host, venues, clock, sid
     book = host.tick(0, side=side, vol=300)
     assert book and all(v > 200 for v in host.run.orders.frozen_plan.values())
     assert all(D(leg["holding"]["net"]) == side for leg in book.values())
+
+
+@pytest.mark.parametrize("side,limit,expected", [(1, "100.06", "27.006"), (-1, "99.95", "24.995")])
+def test_same_ioc_cost(side, limit, expected):
+    from types import SimpleNamespace as NS
+
+    from autosali.abi.pair_review import Quote
+    from autosali.flow_directional import costs, repriced_cost
+
+    q = Quote(
+        "BTC-USDT-SWAP",
+        D(1),
+        D(1),
+        D(1),
+        D(".01"),
+        D(100),
+        D("99.99"),
+        D("100.01"),
+        D(3),
+        D(3),
+        D(5),
+        D(5),
+        venue.t,
+    )
+    row = dict.fromkeys(("c31_usdt", "capacity_q10_usdt_0", "capacity_q10_usdt_5", "q15"), 500)
+    row.update(exit_risk=0.1, tail_any=0.2)
+    p = NS(symbol=q.symbol, mean=D(side), q05=D(-10), q95=D(10))
+    ongoing, total, _ = costs(p, row, q, D(1), venue.t, D(100))
+    order = NS(side=side, price=D(limit), signal=NS(terms=NS(mark=q.mark)))
+    assert ongoing == 3
+    assert total == D(expected) == repriced_cost(ongoing, D(5), D(2), D(1), order)
+    assert total == repriced_cost(ongoing, D(4), D(2), D(1), order)
+
+
+def test_frozen_cash_whole_lots():
+    from autosali.risk.sizing import affordable_lots
+
+    assert affordable_lots(D("300.18"), D("100.06"), D(1)) == 3
+    assert affordable_lots(D("300.18"), D("100.07"), D(1)) == 2
+    assert affordable_lots(D("10.006"), D("100.07"), D(".1")) == 0
+    assert affordable_lots(D("10.007"), D("100.07"), D(".1")) == D(".1")
+    assert affordable_lots(D("10.00699999999999999999999999999"), D("100.07"), D(".1")) == 0
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize("host", ["confirm"], indirect=True)
+def test_bounded_3x_stops_before_book(host, venues):
+    old = venues.transport.handler
+    evidence, priced = [], []
+    save = host.session._save
+
+    def capture(*events, **kw):
+        evidence.extend(x["reason"] for x in events if x["kind"] == "risk")
+        return save(*events, **kw)
+
+    def send(req):
+        if req.url.path.endswith("/account/leverage-info"):
+            return response(
+                [
+                    {
+                        "instId": req.url.params["instId"],
+                        "mgnMode": "isolated",
+                        "posSide": "net",
+                        "lever": "3",
+                    }
+                ]
+            )
+        if req.url.path.endswith("/market/books"):
+            priced.append(req.url.params["instId"])
+        return old(req)
+
+    host.session._save = capture
+    venues.transport.handler = send
+    assert not host.tick(0, 1)
+    assert not priced and not venues.posts
+    assert evidence and all(
+        "签名要求 1 倍逐仓" in s
+        and "当前 3 倍" in s
+        and "首筛" in s
+        and "复价成本未计算" in s
+        and "二次成本" not in s
+        for s in evidence
+    ), evidence
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize("host", ["confirm"], indirect=True)
+def test_bounded_net_refusal_reports_costs(host, venues, monkeypatch):
+    from autosali import flow_directional
+
+    monkeypatch.setattr(flow_directional, "repriced_cost", lambda *args: D("999.01"))
+    assert not host.tick(0)
+    assert not venues.posts
+    reason = host.run.orders.last_refusal
+    assert all(
+        key in reason
+        for key in ("净收益复核", "扣费后低于签名下限", "首筛", "复价 999.0100", "净收益", "下限")
+    ), reason
+    assert "逐仓杠杆" not in reason

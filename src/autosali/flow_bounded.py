@@ -8,6 +8,7 @@ from . import demo_portfolio as portfolio
 from .abi.runtime import Round, Snapshot
 from .demo_experiment_risk import _limit
 from .flow_orders import INVALID
+from .risk.sizing import affordable_lots
 from .updates.payload import require
 
 
@@ -51,7 +52,7 @@ def evaluate(orders, account, book, market, extra, now, positions, counts):
             cap = min(budget, capacity, entry_depth(q, p.mean) * unit)
             if name not in positions:
                 cap = min(cap, remaining)
-            units = cap // (unit * q.lot) * q.lot
+            units = affordable_lots(cap, unit, q.lot)
             i = r.register(name, p, orders.committed, positions, total)
         except (ValueError, ArithmeticError, KeyError, TypeError):
             counts["合约·行情或费用不符"] += 1
