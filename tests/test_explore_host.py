@@ -848,3 +848,133 @@ def test_expiry_not_timer(host, venues):
     assert not host.tick(3, review_only=True)
     assert evidence and all("授权不能覆盖下一轮" in x for x in evidence)
     assert not venues.positions
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize("host", ["levels"], indirect=True)
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "quote",
+        "capacity",
+        "protection",
+        "stop",
+        "single",
+        "aggregate",
+        "unknown",
+        "wrong_pin",
+        "settled_old",
+        "settled_fresh",
+        "old_pending",
+        "available",
+        "late_protection",
+        "new_signal",
+        "missing_forecast",
+    ],
+)
+def test_bounded_isolated_review(host, venues, clock, fault):
+    from autosali.demo_session import exploration
+
+    run, session = host.run, host.session
+    assert len(host.tick(0)) == 4
+    session._view["pairManifest"] = host.mat.digest
+    session._state["bookContract"] = exploration.CONTRACT
+    session._proofs = {}
+    session._receipt_faults = {}
+    session._read_account = host.account
+    session._account = lambda account: None
+    session.snapshot = lambda: None
+    before = session._state["book"]
+    names = sorted(before)
+    bad = names[0]
+    now = run.bounded.target + STEP
+    feed = run.market
+    feed.funding_window_ms = (now, now + STEP)
+    feed.step = lambda prior: {
+        "issuedMs": now,
+        "mature": 96,
+        "pool": 4,
+        "ready": 4,
+        "reason": "fixture",
+    }
+    if fault in ("settled_old", "settled_fresh", "old_pending", "new_signal"):
+        clock[0] = now - (10000 if fault in ("old_pending", "settled_old") else 70000)
+        venues.protection.pop(bad)
+        session._portfolio_leg(bad, portfolio.scoped(host.account(), bad), None, [])
+        if fault != "old_pending":
+            host.settle()
+            assert len(session._state["book"]) == 3
+    prior = session._state["book"] if fault in ("settled_fresh", "new_signal") else before
+    if fault == "wrong_pin":
+        prior = {s: before[s] for s in names[1:]}
+    feed.published = fixture(
+        1,
+        5,
+        t=now,
+        names=tuple(sorted(prior)) if fault == "settled_fresh" else tuple(names),
+        prior=journal(prior),
+        capacity={bad: 1} if fault == "capacity" else None,
+    )[3]
+    clock[0] = now
+    if fault == "late_protection":
+        original_step = run.orders.step
+
+        def step(session, account, **kw):
+            run.orders.step = original_step
+            exits = original_step(session, account, **kw)
+            assert exits == ()
+            account.stops = [s for s in account.stops if s["instId"] != bad]
+            return exits
+
+        run.orders.step = step
+    if fault == "missing_forecast":
+        feed.published = None
+        venues.protection.pop(bad)
+    if fault == "quote":
+        venues.quotes[bad] = {"bidSz": "0"}
+    if fault in ("protection", "unknown", "available"):
+        venues.protection.pop(bad)
+    if fault == "stop":
+        venues.positions[bad]["markPx"] = "98"
+    if fault in ("single", "aggregate", "wrong_pin"):
+        session._save(
+            leg=bad,
+            reserve=before[bad]["reserve"] | {"normal": "251" if fault == "aggregate" else "55"},
+        )
+    if fault == "unknown":
+        session._review = True
+    if fault == "available":
+        from dataclasses import replace
+
+        account = host.account()
+        session._read_account = lambda: replace(
+            account, balance=replace(account.balance, available=D(0))
+        )
+    session._portfolio_tick()
+    after = session._state["book"]
+    assert all(body["reduceOnly"] for _, body in venues.posts[4:])
+    if fault in (
+        "aggregate",
+        "unknown",
+        "wrong_pin",
+        "settled_old",
+        "old_pending",
+        "available",
+        "missing_forecast",
+    ):
+        assert all(leg["holding"]["exitAt"] == now for leg in after.values())
+        return
+    if fault not in ("settled_fresh", "new_signal"):
+        assert [s for s in names if after[s].get("pending")] == [bad]
+        assert run.orders.original.keys() == before.keys()
+    assert len(venues.posts) == 5
+    assert all(after[s]["holding"]["exitAt"] == now + STEP for s in names[1:])
+    assert set(venues.positions) == set(names[1:])
+    session._portfolio_tick()
+    if fault == "new_signal":
+        # 上一格已结算，新格以三仓账本签发，第四币有独立新信号才会重新入选。
+        assert len(venues.posts) == 6
+        assert venues.posts[-1][1]["instId"] == bad and not venues.posts[-1][1]["reduceOnly"]
+        return
+    assert set(session._state["book"]) == set(names[1:])
+    assert len(venues.posts) == 5

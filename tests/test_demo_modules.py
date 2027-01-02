@@ -226,7 +226,7 @@ def test_scope_digest_and_budget():
         m.resolve(mat, s, g, t)
 
 
-def fixture(side, edge, *, t=t, names=names, prior=None):
+def fixture(side, edge, *, t=t, names=names, prior=None, capacity=None):
     from autosali.abi import flow_runtime
     from autosali.abi.forecast_group import HORIZONS, ForecastReceipt, ForecastSpec
     from autosali.abi.group_host import _group
@@ -276,7 +276,7 @@ def fixture(side, edge, *, t=t, names=names, prior=None):
             "tail_source": "B9",
             "btc_rank_known": True,
             "short_score": -side * 100,
-            "capacity_q10_usdt_0": 5000,
+            "capacity_q10_usdt_0": (capacity or {}).get(name, 5000),
             "capacity_q10_usdt_5": 5000,
         }
         for h in HORIZONS:
